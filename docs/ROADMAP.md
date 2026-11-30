@@ -702,6 +702,12 @@ verifying the local terminal, runner and issuer separation, and database
 privileges.
 [Local authentication feasibility audit](audit/MRML_B2_S4D2A_LOCAL_AUTH_FEASIBILITY.md).
 
+**B2-S4D2A-DB — Restricted PostgreSQL roles (provisioning prepared).**
+The reviewed PostgreSQL 16 profile separates database maintenance from
+ordinary runtime and reserves a read-only, NOLOGIN issuer role. The
+workstation cutover and verification remain operator-controlled.
+[PostgreSQL privilege runbook](audit/MRML_B2_S4D2A_POSTGRES_ROLES.md).
+
 **Next bounded steps:** Verify the Mini dealing and margin inputs alongside
 the D2A workstation checks. Then implement protected approval issuance in
 D2B, followed by trusted broker acquisition and atomic admission, one-shot

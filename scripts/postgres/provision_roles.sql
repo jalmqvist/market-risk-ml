@@ -1,0 +1,100 @@
+-- Run explicitly as the bootstrap/migration owner on the dedicated MRML
+-- database after upgrading to the reviewed Alembic revision. See the runbook.
+BEGIN;
+SET LOCAL search_path = pg_catalog, public;
+
+DO $$
+DECLARE
+    role_name name;
+    role_row pg_roles%ROWTYPE;
+BEGIN
+    IF NOT EXISTS (
+        SELECT FROM pg_database WHERE datname = current_database()
+            AND datdba = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+    ) OR NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+        RAISE EXCEPTION 'Connect as the MRML database-owning administrator';
+    END IF;
+    IF EXISTS (
+        SELECT FROM pg_namespace
+        WHERE nspname NOT IN ('public', 'information_schema')
+            AND nspname !~ '^pg_'
+    ) THEN
+        RAISE EXCEPTION 'Expected a dedicated MRML database with only the public schema';
+    END IF;
+    IF (SELECT count(*) FROM public.alembic_version) <> 1
+        OR NOT EXISTS (
+            SELECT FROM public.alembic_version
+            WHERE version_num = '0008_successive_claims'
+        ) THEN
+        RAISE EXCEPTION 'Privilege inventory requires Alembic revision 0008_successive_claims';
+    END IF;
+
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'mrml_runtime') THEN
+        CREATE ROLE mrml_runtime LOGIN;
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'mrml_issuer') THEN
+        CREATE ROLE mrml_issuer NOLOGIN;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY['mrml_runtime', 'mrml_issuer']::name[] LOOP
+        SELECT * INTO STRICT role_row FROM pg_roles WHERE rolname = role_name;
+        IF role_row.rolsuper OR role_row.rolcreatedb OR role_row.rolcreaterole
+            OR role_row.rolreplication OR role_row.rolbypassrls
+            OR role_row.rolcanlogin <> (role_name = 'mrml_runtime')
+            OR EXISTS (
+                SELECT FROM pg_auth_members
+                WHERE member = role_row.oid OR roleid = role_row.oid
+            ) OR EXISTS (
+                SELECT FROM pg_shdepend
+                WHERE refclassid = 'pg_authid'::regclass
+                    AND refobjid = role_row.oid AND deptype = 'o'
+            ) THEN
+            RAISE EXCEPTION 'Unsafe existing role: %', role_name;
+        END IF;
+    END LOOP;
+
+    EXECUTE format(
+        'REVOKE ALL ON DATABASE %I FROM PUBLIC, mrml_runtime, mrml_issuer',
+        current_database()
+    );
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO mrml_runtime', current_database());
+END
+$$;
+
+-- Reset privileges in this dedicated schema before applying the allowlist.
+-- Keep the administrator's ownership and existing data intact.
+REVOKE ALL ON SCHEMA public FROM PUBLIC, mrml_runtime, mrml_issuer;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC, mrml_runtime, mrml_issuer;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, mrml_runtime, mrml_issuer;
+REVOKE ALL ON ALL ROUTINES IN SCHEMA public FROM PUBLIC, mrml_runtime, mrml_issuer;
+
+GRANT USAGE ON SCHEMA public TO mrml_runtime, mrml_issuer;
+GRANT SELECT, INSERT ON
+    public.runs, public.signals, public.risk_decisions, public.orders,
+    public.fills, public.config_snapshots,
+    public.market_data_products, public.market_data_mappings,
+    public.market_data_retrievals, public.market_data_observations,
+    public.market_data_timestamp_policies, public.market_data_h1_interpretations,
+    public.market_data_ig_ingestion_attempts,
+    public.execution_accounts, public.execution_intents, public.execution_evidence,
+    public.broker_observations, public.broker_assessments,
+    public.broker_assessment_inputs, public.broker_gate_transitions
+TO mrml_runtime;
+GRANT SELECT ON public.execution_claims TO mrml_runtime;
+GRANT UPDATE (status, summary) ON public.runs TO mrml_runtime;
+GRANT UPDATE (status, payload) ON public.orders TO mrml_runtime;
+GRANT UPDATE (state, received_at, committed_at, retrieval_id, staged_response,
+    outcome, failure, retry_after) ON public.market_data_ig_ingestion_attempts
+TO mrml_runtime;
+-- PostgreSQL requires UPDATE on at least one column for SELECT FOR UPDATE.
+-- The execution_immutable trigger rejects actual updates to this table.
+GRANT UPDATE (id) ON public.execution_accounts TO mrml_runtime;
+GRANT USAGE ON SEQUENCE public.market_data_products_id_seq,
+    public.market_data_mappings_id_seq, public.market_data_timestamp_policies_id_seq
+TO mrml_runtime;
+
+-- The issuer remains NOLOGIN. These are the read privileges for future exact
+-- intent rendering. There is no issuance or consumption interface yet.
+GRANT SELECT ON public.execution_accounts, public.execution_intents TO mrml_issuer;
+
+COMMIT;

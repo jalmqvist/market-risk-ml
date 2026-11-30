@@ -82,13 +82,19 @@ docker compose ps
 docker compose down
 ```
 
-The service uses Postgres 16, a named persistent volume, and a readiness
-healthcheck. Apply the current Alembic schema (through `0008_successive_claims` as of
-2026-11-28) after starting the database:
+The service uses Postgres 16, a named persistent volume, a loopback-only
+host port, and a readiness healthcheck. After starting the database, apply
+the current Alembic schema through `0008_successive_claims`. Supply the
+separate maintenance connection to Alembic in its process environment.
 
 ``` sh
 alembic upgrade head
 ```
+
+For fresh or existing workstation databases, follow the
+[restricted PostgreSQL deployment runbook](docs/audit/MRML_B2_S4D2A_POSTGRES_ROLES.md)
+to provision the runtime login and verify the cutover. The sample application
+URL selects the restricted runtime and expects a private libpq passfile.
 
 `JournalRepository.create_schema()` exists for isolated tests and local
 experiments; deployed schemas should use Alembic.
