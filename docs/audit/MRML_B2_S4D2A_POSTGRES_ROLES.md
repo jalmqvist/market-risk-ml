@@ -4,7 +4,62 @@ The workstation inventory reported by the maintainer is PostgreSQL 16 in
 Compose with an existing persistent volume, one application-defined login
 (`mrml`, a superuser), a password-free application URL, and port 5432
 published on all interfaces. The repository changes prepare a cutover.
-Workstation deployment and verification are operator-controlled.
+**A running PostgreSQL container is not proof that the target database is
+migrated.** See the explicit database mapping below. Workstation deployment
+and verification are operator-controlled.
+
+## Verified workstation database inventory (2026-11-30)
+
+Operator-performed read-only inspection (not reproduced by CI) established:
+
+| Database in the same PostgreSQL 16 cluster | Observed state | Disposition for MRML v0.1 |
+| --- | --- | --- |
+| `mrml` | Connected as `mrml` in schema `public`; **0 user tables**, hence no `public.alembic_version` | **Only intended v0.1 platform target**. Requires separate admin-run Alembic initialization through `0008_successive_claims` before provisioning |
+| `mrml_a3_s3` | 14 `public` tables; Alembic `0004_ig_gap_revisit`; existing historical IG ingestion and market-data entries | **Preserve unchanged**. Neither migrate to `0008` nor provision restricted roles there as part of the v0.1 cutover |
+| `postgres` | Database name exists; contents not inspected | PostgreSQL maintenance database; not an MRML target |
+
+The older database's `pg_stat_user_tables` estimates included 4 ingestion
+attempts, 4 observations, 2 products and 1 retrieval; these are **estimates**,
+not an independently verified exact inventory or row-by-row backup comparison.
+The operator reports backups of both `mrml` and `mrml_a3_s3` complete. Their
+file integrity, complete restoration into a separate disposable PostgreSQL 16
+instance, and post-restore data checks **have not yet been verified**.
+Preserve both archives privately. Neither target has been reported upgraded,
+provisioned, or cut over after this inventory.
+
+The maintainer launches the Compose `db` service using
+`scripts/mrml_postgres.py start`. This calls `docker compose up -d
+--no-recreate db` and waits for health; it **does not run Alembic** and will
+**not apply** the merged localhost port mapping to an existing container.
+The helper's `test` command constructs a privileged test connection from
+`POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD` in the repository's
+`.env`; it runs selected pytest integration tests and is **not** an
+operational runtime connection or a platform-schema initializer. Do not
+interpret passing integration tests as evidence that `mrml` was initialized.
+The first attempt to connect with `MRML_DATABASE_URL` also failed because
+that URL contained no password; successful in-container administrator `psql`
+access is distinct from a verified restricted host runtime login.
+
+**Database-selection rule for every subsequent PR and deployment command:**
+name the intended database explicitly. The **platform** is `mrml`, the
+**historical** database is `mrml_a3_s3`, and the admin account is **also
+named** `mrml`; the role name and database name are independent. Treat
+`POSTGRES_DB` (Compose bootstrap default), `MRML_DATABASE_URL` (application
+or Alembic target), and `MRML_TEST_POSTGRES_URL` (test-only target) as
+separate settings. Never infer the runtime's actual database from the
+container name, successful tests, or the `mrml` role name. Before an
+Alembic or provisioning operation, inspect the sanitized target database
+and active role; reject `mrml_a3_s3` as the v0.1 deployment target.
+
+**Next controlled gates (not yet executed):** (1) verify the already-created
+backups by restoring into an independent disposable PostgreSQL 16 instance;
+(2) inspect baseline data/versions after restore; (3) initialize the
+previously empty **`mrml`** database through `0008_successive_claims` as the
+administrator; (4) verify its schema and Alembic revision; (5) provision
+restricted roles against **`mrml` only**; (6) configure distinct credentials,
+verify runtime denials and journal access; (7) safely recreate only the
+Compose container with the original named volume to apply loopback binding.
+None of these gates authorizes broker writes or operator approval issuance.
 
 ## Roles and grants
 
@@ -56,9 +111,14 @@ objects or dependencies before applying it. It resets PUBLIC and the two
 restricted roles' database and public-schema access to an explicit allowlist.
 It does not transfer ownership or rewrite rows.
 
-Capture journal counts and, privately, sample persisted intent/claim
-identities and fingerprints. Include runs, execution accounts, intents,
-evidence, claims, observations, assessments and gate transitions. Review
+Inventory records appropriate to the **specific database** before changes.
+For the observed empty `mrml` database, document the absence of tables rather
+than attempt journal queries. For `mrml_a3_s3`, record its `0004` revision and
+preserve its existing ingestion and market-data records separately. After
+`mrml` is initialized to `0008`, capture execution-journal row counts and,
+if any exist, selected private intent/claim identities and fingerprints.
+Include runs, execution accounts, intents, evidence, claims, observations,
+assessments and gate transitions only where those tables actually exist. Review
 the effective host authentication rules via `pg_hba_file_rules`, selecting
 only `type`, `database`, `user_name`, `address`, `auth_method` and
 whether `error IS NULL`. Ensure that the first matching loopback rules for
@@ -67,17 +127,31 @@ present a bridge address to PostgreSQL. Account for the address actually seen
 by the server. A password-free URL does not establish the authentication
 method. Review host-network and Docker access separately.
 
-Create a private backup using the existing administrator path. The example
-assumes the workstation's database and bootstrap role are both `mrml`.
-Keep files outside the repository, use a private directory, and avoid shell
-tracing. If Compose now uses an admin-only environment file, pass it explicitly
-to each Compose command.
+Maintain private, separate backups of **both** `mrml` and `mrml_a3_s3`.
+The existing operator backup step was reported complete. Do **not** recreate
+those backups merely to progress unless the archive checks or recovery
+rehearsal show they are unusable. For reference, this command explicitly
+specifies the *database name* `-d` independently of the *administrator role*
+`-U`:
 
 ```sh
 umask 077
-docker compose exec -T db pg_dump -U mrml -d mrml -Fc > mrml-before.dump
-docker compose exec -T db pg_dump -U mrml -d mrml --schema-only > mrml-before-schema.sql
+for db in mrml mrml_a3_s3; do
+  docker compose exec -T db pg_dump -U mrml -d "$db" -Fc > "$db-before.dump"
+done
 ```
+
+Keep private backup files outside the repository and avoid shell tracing.
+Check command exit statuses and archive integrity. Restore each archive to a
+**separate disposable PostgreSQL 16 instance** (distinct from the active
+cluster, not merely a different database within it), using explicit database
+targets and `pg_restore --exit-on-error --no-owner --no-acl`. Verify
+`mrml_a3_s3`'s `0004` revision, table inventory and recorded historical
+rows, and verify that the restored `mrml` remains initially empty.
+Rehearse provisioning and migration **only on the restored `mrml`** database;
+ensure that `mrml_a3_s3` in the active cluster remains untouched.
+Keep schema/ACL inventory, existing volume, and both backups. A restore
+rehearsal is required before changing the workstation.
 
 Check each command's exit status. Restore the custom dump to a **separate
 disposable PostgreSQL 16 instance** with the same extensions and a test
@@ -91,7 +165,13 @@ required before changing the workstation.
 ### 2. Upgrade and provision
 
 Use the database-owning maintenance identity for Alembic through
-`0008_successive_claims`. On a fresh installation, initialize Compose with
+`0008_successive_claims` **targeting the previously empty `mrml` database
+only**. The first Alembic migration creates the schema; absence of
+`public.alembic_version` on `mrml` before initialization is expected.
+Do not run Alembic on `mrml_a3_s3` or upgrade its `0004` schema as part of
+this task. Verify the maintenance URL's database and role explicitly before
+running `alembic upgrade head` (and reconfirm after). On a fresh installation,
+initialize Compose with
 a private, administrator-only environment file passed via `--env-file`.
 Set `POSTGRES_PASSWORD` in that file to a private, nonempty bootstrap
 password before starting the database. The example leaves it blank, and
@@ -101,10 +181,10 @@ from its process environment. Set the administrator target only for the
 maintenance command, with a protected libpq passfile if needed. Verify
 `alembic current` and `alembic check` using that identity.
 
-From the repository root, apply the script with psql error stopping enabled.
-The provisioner requires the existing database-owning superuser, verifies
-the schema and revision, and rejects conflicting role attributes, ownership
-or memberships. It runs in one transaction and can be reapplied at the
+From the repository root, apply the script with psql error stopping enabled,
+**specifically to `-d mrml` and never to `mrml_a3_s3`**. The provisioner
+requires the existing database-owning superuser, verifies the schema and
+revision, and rejects conflicting role attributes, ownership or memberships. It runs in one transaction and can be reapplied at the
 reviewed revision. Revisit the grants when later migrations add objects.
 
 ```sh
