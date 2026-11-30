@@ -1,7 +1,21 @@
 # MRML IG demo prototype v0.1 pre-release readiness
-Status review: 2026-11-28. Documentation-only assessment of the merged main
-branch through PR #24. This is a **manual demo-trade platform** milestone,
+Baseline review: 2026-11-28, supplemented 2026-11-30 by operator-supplied
+Mini demo API and non-submitting ticket observations. Main branch status
+through PR #25. This is a **manual demo-trade platform** milestone,
 not a portfolio risk or MPML strategy release.
+
+## Selected initial execution product (2026-11-30)
+
+For the first prototype use **EUR/USD Mini** `CS.D.EURUSD.CEEM.IP`,
+not standard `CS.D.EURUSD.CEE.IP`. The Mini API returned 10,000 EUR per
+contract and USD 1/pip/contract. The non-submitting ticket accepted 0.10,
+showed 100 displayed points of ordinary stop and limit, USD 10 nominal
+stop/limit outcomes, and USD 36.31 / SEK 372.68 displayed margin.
+These are time-specific observations; API quantity increment/precision,
+stop-distance normalization, account-currency margin conversion and
+trusted admission remain unverified. Preserve earlier standard-contract
+arithmetic independently.
+[Mini C3B evidence audit](MRML_B2_S4C3B_EURUSD_MINI_TICKET_EVIDENCE.md).
 
 ## Acceptance boundary
 
@@ -30,7 +44,7 @@ multiple instruments/accounts and production operations are **not prerequisites*
 | --- | --- | --- |
 | IG connectivity and H1 ingestion | Credentialed bounded demo reads and PostgreSQL source-only ingestion/readback verified | Reuse existing code; historical H1 parity/DST work is not a trade-lifecycle gate |
 | Account and exposure | Credentialed account/session checks and empty positions/working-orders read; 2026-11-27 TRADEABLE, 2026-11-28 EDITS_ONLY | Need fresh trade-time data and tests against nonempty confirmed exposure |
-| EUR/USD economics | C1/C2/C3A: 100,000 EUR contract, 0.0001 USD/EUR pip, USD 10/contract pip, 0.10 displayed minimum, offline Decimal formula tests | Executable size lattice, bid/offer-to-quote convention, native stop-distance units and applicable SEK initial-margin conversion not yet established |
+| EUR/USD economics | C1/C2/C3A established standard-CFD economics; C3B Mini capture and ticket show 10,000 EUR/contract, USD 1/pip/contract and an accepted 0.10 quantity in the web ticket | Mini executable API quantity lattice, bid/offer/stop normalization and applicable SEK initial-margin conversion remain unverified |
 | Account-specific margin | Operator web and API both show USD bands 3.33/3.33/3.33/15%, account currency SEK; web provides no-stop and ordinary-stop margin formulas | No validated operational account-currency margin estimator; public 6% top tier must not replace demo 15% |
 | Execution journal | B2-S1/S2 PostgreSQL immutable intent, preparatory claim, observations and replay; schema `0008_successive_claims` | Historical claims are **not** approval or permission to send; current database still rejects CLOSE/successor operational claims |
 | Recovery/gate | B2-S3/S4A offline gate and closing preparation; B2-S4B offline evaluator always REFUSED or INCOMPLETE | Need authenticated input provenance and transactionally guarded real admission; no trusted ADMISSIBLE path |
@@ -52,11 +66,13 @@ These checkpoints are a planning estimate, not evidence that a broker write
 has succeeded. C3B and D2A may run in parallel; the remainder is largely
 serial because execution and close depend on trusted upstream contracts.
 
-1. **C3B — non-submitting trade-ticket verification.** While EUR/USD is
-   tradeable, compare exact EPIC, displayed accepted size candidates, source
-   bid/offer and conventional USD/EUR quote, ordinary stop level/distance and
-   preview, account-currency margin and conversion. Record source and time.
-   No order submission. Unresolved size/stop/margin terms block B3.
+1. **C3B observed; C3C remaining.** The EUR/USD Mini account-specific
+   read-only API and non-submitting BUY ticket are documented in the C3B
+   audit. Implement a narrowly scoped, explicitly parameterized Mini
+   product profile with pure offline arithmetic, without changing C3A's
+   standard-contract helper or assuming order-API size increments,
+   stop-distance serialization or SEK conversion. No order submission;
+   unresolved size/stop/margin semantics block B3.
 2. **D2A — protected operator-authentication feasibility.** Locally verify
    the proposed PAM interaction, terminal handling, issuer/runner separation
    and PostgreSQL roles. No privileged installation by CI or unattended
@@ -92,7 +108,7 @@ completed**. Most supporting foundation is in place, but the missing pieces
 are safety-sensitive integration rather than small cosmetic tasks.
 
 The planning estimate is **roughly 6–8 focused implementation/verification
-increments after C3B/D2A**, depending on how much the trusted acquisition,
+increments after C3C/D2A**, depending on how much the trusted acquisition,
 claim admission, write transport and close lifecycle need to be separated.
 This is **not a calendar estimate**. Count successful evidence-based acceptance
 gates, not file count, tests alone, or percent complete. Complexity may rise
