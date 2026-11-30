@@ -154,6 +154,24 @@ def _execution_summary(capture: IGExecutionCapture) -> tuple[str, dict[str, Any]
     elif session.dealing_enabled is not None:
         dealing_enabled = "enabled" if session.dealing_enabled else "disabled"
 
+    market = capture.market
+    # This is an evidence inventory, never admission authority.
+    contract_blockers = [
+        "api_order_size_increment_unverified",
+        "api_order_size_precision_unverified",
+        "rest_stop_distance_mapping_unverified",
+        "sek_margin_conversion_unverified",
+        "exact_request_approval_and_admission_not_evaluated",
+    ]
+    if (
+        market.native_bid.status != "available"
+        or market.native_offer.status != "available"
+    ):
+        contract_blockers.append("native_bid_offer_unavailable")
+    if market.market_status.value != "TRADEABLE":
+        contract_blockers.append("market_not_tradeable_at_capture")
+    if not fresh:
+        contract_blockers.append("capture_not_within_freshness_window")
     result = "observed" if fresh else "inconclusive"
     return result, {
         "schema": "ig-demo-execution-evidence-v1",
@@ -196,6 +214,11 @@ def _execution_summary(capture: IGExecutionCapture) -> tuple[str, dict[str, Any]
             "freshness": "within_window" if fresh else "outside_window",
         },
         "market": {**asdict(capture.market), "observed_at": capture.market_observed_at},
+        "mini_execution_contract": {
+            "status": "incomplete",
+            "broker_write_authorized": False,
+            "blockers": contract_blockers,
+        },
     }
 
 

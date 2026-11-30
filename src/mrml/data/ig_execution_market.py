@@ -50,6 +50,8 @@ class IGExecutionMarket:
     lot_size: NativeField[Decimal]
     currencies: NativeField[tuple[OrderCurrency, ...]]
     market_status: NativeField[str]
+    native_bid: NativeField[Decimal]
+    native_offer: NativeField[Decimal]
     market_order_preference: NativeField[str]
     force_open_allowed: NativeField[bool]
     stops_limits_allowed: NativeField[bool]
@@ -123,6 +125,17 @@ def parse_market_fields(
     ):
         bands = NativeField("ambiguous", bands.value)
 
+    # Retain exact native snapshot values, without inferring pip/point scaling.
+    bid = _field(snapshot, "bid", number)
+    offer = _field(snapshot, "offer", number)
+    if bid.value == 0:
+        bid = NativeField("malformed")
+    if offer.value == 0:
+        offer = NativeField("malformed")
+    if bid.value is not None and offer.value is not None and bid.value > offer.value:
+        bid = NativeField("ambiguous")
+        offer = NativeField("ambiguous")
+
     return IGExecutionMarket(
         epic=epic,
         instrument_type="CURRENCIES",
@@ -146,6 +159,8 @@ def parse_market_fields(
                 "TRADEABLE",
             },
         ),
+        native_bid=bid,
+        native_offer=offer,
         market_order_preference=_enum(
             rules,
             "marketOrderPreference",
