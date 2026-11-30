@@ -73,8 +73,13 @@ Do not treat skipped external MPML or PostgreSQL tests as passing evidence.
 PostgreSQL 16 is the active durable store for IG market-data ingestion,
 execution-journal records, broker observations and account-gate history.
 The first IG demo execution has not yet been implemented. Configure
-`POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD` in `.env`, then
-start and inspect the local service:
+`POSTGRES_DB` and `POSTGRES_USER` in your private local `.env`. Before
+starting a fresh database, set `POSTGRES_PASSWORD` there to a private,
+nonempty bootstrap password. The example leaves it blank, and Compose
+rejects an empty value. For workstation deployment, supply the bootstrap
+settings through a separate administrator-only Compose environment file as
+described in the runbook. For local development, start and inspect the service
+with the following commands.
 
 ``` sh
 make db-up
@@ -82,13 +87,19 @@ docker compose ps
 docker compose down
 ```
 
-The service uses Postgres 16, a named persistent volume, and a readiness
-healthcheck. Apply the current Alembic schema (through `0008_successive_claims` as of
-2026-11-28) after starting the database:
+The service uses Postgres 16, a named persistent volume, a loopback-only
+host port, and a readiness healthcheck. After starting the database, apply
+the current Alembic schema through `0008_successive_claims`. Supply the
+separate maintenance connection to Alembic in its process environment.
 
 ``` sh
 alembic upgrade head
 ```
+
+For fresh or existing workstation databases, follow the
+[restricted PostgreSQL deployment runbook](docs/audit/MRML_B2_S4D2A_POSTGRES_ROLES.md)
+to provision the runtime login and verify the cutover. The sample application
+URL selects the restricted runtime and expects a private libpq passfile.
 
 `JournalRepository.create_schema()` exists for isolated tests and local
 experiments; deployed schemas should use Alembic.
