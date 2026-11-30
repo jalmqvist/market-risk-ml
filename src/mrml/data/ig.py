@@ -182,6 +182,12 @@ class IGExecutionCapture:
     exposure_age_seconds: float
     session_age_seconds: float
     market_observed_at: datetime
+    started_at: datetime
+    account_started_at: datetime
+    account_observed_at: datetime
+    market_started_at: datetime
+    position_rows: tuple[IGPosition, ...]
+    working_order_rows: tuple[IGWorkingOrder, ...]
 
 
 @dataclass(frozen=True)
@@ -363,6 +369,7 @@ class IGClient:
         self._login = {"identifier": username, "password": password}
         self._tokens: dict[str, str] = {}
         self._active_account_id: str | None = None
+        self._client_id: str | None = None
         self._session_observation: IGSessionObservation | None = None
         self._login_timezone_offset_hours: int | float | None = None
         self._session = requests.Session() if session is None else session
@@ -383,6 +390,7 @@ class IGClient:
     def _invalidate_session(self) -> None:
         self._tokens.clear()
         self._active_account_id = None
+        self._client_id = None
         self._session_observation = None
         self._login_timezone_offset_hours = None
 
@@ -403,6 +411,7 @@ class IGClient:
                 raise IGAuthenticationError("IG returned malformed login data")
         self._tokens = tokens
         self._active_account_id = payload["currentAccountId"]
+        self._client_id = payload["clientId"]
         dealing_enabled = payload.get("dealingEnabled")
         self._session_observation = IGSessionObservation(
             uuid4(),
@@ -555,7 +564,12 @@ class IGClient:
     ) -> list[Any]:
         if not discovery:
             return _broker_rows(payload, key)
-        if "accountId" in payload and payload["accountId"] != self._active_account_id:
+        metadata = payload.get("metadata")
+        sources = (payload, metadata) if isinstance(metadata, dict) else (payload,)
+        if any(
+            "accountId" in source and source["accountId"] != self._active_account_id
+            for source in sources
+        ):
             self._invalidate_session()
             raise IGEvidenceConflict("IG exposure account conflicts with the session")
         return _execution_rows(payload, key)
@@ -564,18 +578,28 @@ class IGClient:
         self, epic: str, *, account_id: str
     ) -> IGExecutionCapture:
         """Read one explicit account and EUR/USD market using a single login."""
+        return self._collect_execution_evidence(epic, account_id=account_id)
+
+    def _collect_execution_evidence(
+        self, epic: str, *, account_id: str, confirm_client: bool = False
+    ) -> IGExecutionCapture:
         validate_epic(epic)
         _text(account_id)
         session = self._session_observation
         if session is None or self._active_account_id != account_id:
             raise IGSessionError("IG login account does not match the intended scope")
 
-        currency = self._check_execution_session(account_id, session)
+        started_at = datetime.now(UTC)
+        currency = self._check_execution_session(
+            account_id, session, confirm_client=confirm_client
+        )
+        account_started_at = datetime.now(UTC)
         try:
             accounts = self.get_broker_accounts()
         except IGSessionError:
             self._invalidate_session()
             raise
+        account_observed_at = datetime.now(UTC)
         account = next(row for row in accounts if row.active)
         if (
             account.account_id != account_id
@@ -585,6 +609,7 @@ class IGClient:
             self._invalidate_session()
             raise IGSessionError("IG account and session identity did not agree")
 
+        market_started_at = datetime.now(UTC)
         payload = self._broker_request(f"/markets/{epic}", 2)
         market_observed_at = datetime.now(UTC)
         try:
@@ -617,7 +642,12 @@ class IGClient:
             for rows in (position_rows, order_rows)
         ):
             raise IGEvidenceConflict("IG exposure returned duplicate deal identities")
-        if self._check_execution_session(account_id, session) != currency:
+        if (
+            self._check_execution_session(
+                account_id, session, confirm_client=confirm_client
+            )
+            != currency
+        ):
             self._invalidate_session()
             raise IGSessionError("IG session currency changed during the capture")
 
@@ -643,10 +673,16 @@ class IGClient:
             finish_tick - start,
             finish_tick - session.authenticated_tick,
             market_observed_at,
+            started_at,
+            account_started_at,
+            account_observed_at,
+            market_started_at,
+            position_rows,
+            order_rows,
         )
 
     def _check_execution_session(
-        self, account_id: str, session: IGSessionObservation
+        self, account_id: str, session: IGSessionObservation, *, confirm_client: bool
     ) -> str:
         payload = self._broker_request(
             "/session", 1, params={"fetchSessionTokens": "false"}
@@ -656,6 +692,7 @@ class IGClient:
             self._session_observation is not session
             or self._active_account_id != account_id
             or payload.get("accountId") != account_id
+            or (confirm_client and payload.get("clientId") != self._client_id)
             or not isinstance(currency, str)
             or re.fullmatch(r"[A-Z]{3}", currency) is None
         ):
@@ -1093,13 +1130,24 @@ def _broker_rows(
 
 def _execution_rows(payload: dict[str, Any], key: str) -> list[Any]:
     metadata = payload.get("metadata")
+    coverage_markers = {
+        "paging",
+        "pageData",
+        "next",
+        "pageNumber",
+        "pageSize",
+        "totalPages",
+        "totalCount",
+        "hasMore",
+        "truncated",
+        "partial",
+        "complete",
+        "epic",
+    }
     if (
-        any(name in payload for name in ("paging", "pageData", "next"))
+        coverage_markers.intersection(payload)
         or (metadata is not None and not isinstance(metadata, dict))
-        or (
-            isinstance(metadata, dict)
-            and any(name in metadata for name in ("paging", "pageData", "next"))
-        )
+        or (isinstance(metadata, dict) and coverage_markers.intersection(metadata))
     ):
         raise ValueError("Account-wide collection has unknown coverage")
     return _broker_rows(payload, key)
@@ -1202,6 +1250,7 @@ def _position(
         status=_optional_broker_enum(position.get("status")),
         open_level=_optional_broker_decimal(position.get(level_field)),
         created_date=_optional_text(position.get("createdDate")),
+        created_date_utc=_optional_text(position.get("createdDateUTC")),
     )
 
 

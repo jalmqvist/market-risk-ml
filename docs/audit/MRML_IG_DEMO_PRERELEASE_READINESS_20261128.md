@@ -91,15 +91,13 @@ serial because execution and close depend on trusted upstream contracts.
    binding to authenticated IG demo session evidence, complete fresh account
    exposure, native rules and reviewed risk and margin. E1 rows carry no
    dispatch authority. [Reservation audit](MRML_B2_S4B_PRE_EXECUTION_ADMISSION.md#b2-s4e1-reservation-foundation)
-5. **E2 — trusted evidence and operational admission (next; not implemented).**
-   Acquire verified IG demo session/account identity, complete fresh account-wide
-   positions and working orders, current Mini dealing and exact executable
-   size/stop/quote rules, verified SEK margin/funds, and current actual gate
-   blockers. Bind the exact approved request and trusted evidence to a new
-   transactional operational decision and claim. No fixture input, E1
-   reservation, or gate revision alone grants dispatch authority. Read-only
-   acquisition and admission may require separate increments. Independently
-   resolve positive workstation issuance and platform schema deployment.
+5. **E2A acquisition implemented.** The in-memory Mini acquisition verifies
+   IG demo session and account identity, bounds the complete exposure reads
+   and preserves native rules and local receipt times. E2B must establish
+   trade-time broker evidence and actual gate blockers, verify executable Mini
+   size, quote, stop and SEK margin, and bind the exact approved request in a
+   guarded admission transaction. Separately verify positive installed issuance
+   and platform schema deployment. [E2A acquisition audit](MRML_B2_S4E2A_IG_DEMO_EVIDENCE.md)
 6. **B3 — one-shot controlled demo OPEN.** Implement the demo-only mutation
    with fixed endpoint, no automatic retry, stored acknowledgement,
    independent confirmation/readback and reconciliation. Investigate
@@ -123,7 +121,7 @@ are safety-sensitive integration rather than small cosmetic tasks.
 
 The earlier **5–7 focused increments from the D2B2 deployment checkpoint**
 was a planning estimate, not a count of remaining PRs after E1. Remaining
-work now starts with E2 trusted acquisition/admission, then B3/B4 transport
+work now starts with E2B operational admission, then B3/B4 transport
 and lifecycle verification and the v0.1 operator acceptance workflow.
 This is **not a calendar estimate**. Count successful evidence-based
 acceptance gates, not file count, tests alone, or percent complete. Complexity may rise
