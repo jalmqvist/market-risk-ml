@@ -692,14 +692,20 @@ is required. Preserve a minimal per-order size, stop, funds/margin and
 duplicate-exposure gate even though comprehensive risk management is deferred.
 [Readiness inventory and acceptance sequence](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md).
 
-**Next bounded steps:** Verify the remaining Mini dealing and margin inputs;
-assess D2A local operator issuer/PAM and database
-privilege feasibility; then D2B
-protected approval issuance, trusted broker acquisition and atomic
-authorization/claim admission, one-shot opening, and verified separate close.
-D2A can proceed alongside Mini API verification. Do not equate issuer design, offline
-`ADMISSIBLE` fixtures, or historical preparatory claims with execution
-authority.
+**B2-S4D2A — Local operator authentication feasibility (workstation checks pending).**
+Repository review found that the default Compose bootstrap and application
+configuration share a PostgreSQL role, which is overprivileged for protected
+issuance. The workstation's effective grants and authentication policy still
+need verification. The first candidate is fresh OS authentication for a fixed
+invocation under a separate unprivileged issuer identity. D2B depends on
+verifying the local terminal, runner and issuer separation, and database
+privileges.
+[Local authentication feasibility audit](audit/MRML_B2_S4D2A_LOCAL_AUTH_FEASIBILITY.md).
+
+**Next bounded steps:** Verify the Mini dealing and margin inputs alongside
+the D2A workstation checks. Then implement protected approval issuance in
+D2B, followed by trusted broker acquisition and atomic admission, one-shot
+opening, and a separately authorized full close.
 
 **B3 — First controlled IG demo opening (planned; not authorized).**
 After B2-S4 readiness passes, implement and separately authorize one bounded,
