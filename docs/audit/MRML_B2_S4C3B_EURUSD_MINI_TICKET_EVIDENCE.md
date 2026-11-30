@@ -134,3 +134,32 @@ conventional-pip economics. `normalize_open` reports the evidence
 required for operational normalization.
 [Mini product profile and helpers](../../src/mrml/data/ig_eurusd_mini.py).
 D2A local issuer feasibility remains a separate milestone.
+
+## Subsequent read-only Mini evidence and C3C diagnostic extension
+
+A later maintainer-reported capture selected the Mini EPIC using a
+process-local `MRML_IG_EPIC` override while leaving the default standard
+EUR/USD data configuration unchanged. The capture reported IG demo,
+dealing enabled, market TRADEABLE, SEK account currency, CONTRACTS size unit,
+and fresh exposure collection. The native market response continued to
+report size increment and precision as **unsupported**; ordinary stop
+minimum was 2.0 POINTS, the reported conventional pip was
+0.0001 USD/EUR, and the four observed margin rates remained
+3.33/3.33/3.33/15 percent in USD-denominated bands. These observations
+were provided in sanitized form and are not broker-execution authorization.
+
+The follow-up read-only diagnostic retains the native `snapshot.bid`
+and `snapshot.offer` fields as exact decimal strings when valid, plus
+the market observation timestamp. It intentionally does not rescale
+the native values into USD/EUR or map displayed points onto REST
+`stopDistance`. Missing, malformed, zero and inverted quote evidence
+is marked unavailable or ambiguous. The report's
+`mini_execution_contract` is **always incomplete / not authorized**
+until a separately reviewed operational contract and admission exist.
+Order-size lattice, REST stop units, SEK margin conversion and exact
+approval/admission remain explicit blockers.
+
+The report is diagnostic only; it does not persist requests, consume
+approvals or access any broker order-submission endpoint. Tests use
+synthetic broker responses. Running a fresh diagnostic does not establish
+that an order can be executed at the captured quote.
