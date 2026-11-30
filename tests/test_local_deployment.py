@@ -158,3 +158,38 @@ def test_issuer_cannot_run_under_runner_identity(launcher, monkeypatch):
     monkeypatch.setattr(launcher.os, "geteuid", lambda: 101)
     with pytest.raises(launcher.Refused, match="execution identity"):
         launcher.launch(["issuer-check"])
+
+
+def test_issue_refuses_without_terminal_even_if_identity_matches(launcher, monkeypatch):
+    monkeypatch.setattr(launcher, "protected_file", lambda _: None)
+    monkeypatch.setattr(launcher, "require_uid", lambda _: 1000)
+    monkeypatch.setattr(launcher.os, "isatty", lambda _: False)
+    with pytest.raises(launcher.Refused, match="interactive terminal"):
+        launcher.launch(["issue"])
+
+
+def test_issuer_requires_configured_sudo_principal_and_command(
+    launcher, monkeypatch, tmp_path
+):
+    config = tmp_path / "config.json"
+    config.write_text('{"operator":"synthetic-operator","account":"synthetic-account"}')
+    monkeypatch.setattr(launcher, "ISSUER_CONFIG", config)
+    monkeypatch.setattr(
+        launcher,
+        "protected_file",
+        lambda *args, **kwargs: SimpleNamespace(st_mode=0o440, st_gid=103, st_size=60),
+    )
+    users = {
+        "mrml-issuer": SimpleNamespace(pw_uid=103, pw_gid=103),
+        "mrml-runner": SimpleNamespace(pw_uid=102),
+        "synthetic-operator": SimpleNamespace(pw_uid=104),
+    }
+    monkeypatch.setattr(launcher.pwd, "getpwnam", users.__getitem__)
+    monkeypatch.setenv("SUDO_USER", "synthetic-operator")
+    monkeypatch.setenv("SUDO_UID", "104")
+    monkeypatch.setenv("SUDO_COMMAND", f"{launcher.LAUNCHER} issuer-check")
+    with pytest.raises(launcher.Refused, match="configured operator launch"):
+        launcher.issuer_environment(103)
+    monkeypatch.setenv("SUDO_COMMAND", f"{launcher.LAUNCHER} issue")
+    with pytest.raises(launcher.Refused, match="issuer passfile"):
+        launcher.issuer_environment(103)

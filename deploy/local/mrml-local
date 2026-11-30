@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
-"""Fixed entry points for the D2B1 local deployment."""
+"""Fixed entry points for the protected local deployment."""
 
+import json
 import os
 import pwd
 import stat
@@ -11,6 +12,8 @@ INSTALL = Path("/opt/mrml")
 LAUNCHER = INSTALL / "bin/mrml-local"
 PYTHON = INSTALL / "venv/bin/python"
 PASSFILE = Path("/etc/mrml/runtime/pgpass")
+ISSUER_CONFIG = Path("/etc/mrml/issuer/config.json")
+ISSUER_PASSFILE = Path("/etc/mrml/issuer/pgpass")
 DATABASE_URL = "postgresql+psycopg://mrml_runtime@127.0.0.1:5432/mrml"
 
 
@@ -56,9 +59,63 @@ def require_terminal() -> None:
         os.close(terminal)
 
 
+def issuer_environment(uid: int) -> dict[str, str]:
+    config = protected_file(ISSUER_CONFIG)
+    if (
+        stat.S_IMODE(config.st_mode) != 0o440
+        or config.st_gid != pwd.getpwnam("mrml-issuer").pw_gid
+        or config.st_size > 1024
+    ):
+        raise Refused("unsafe issuer configuration")
+    policy = json.loads(ISSUER_CONFIG.read_text(encoding="utf-8"))
+    if not isinstance(policy, dict) or policy.keys() != {"operator", "account"}:
+        raise Refused("invalid issuer configuration")
+    operator, account = policy["operator"], policy["account"]
+    if (
+        not isinstance(operator, str)
+        or not 1 <= len(operator) <= 128
+        or not isinstance(account, str)
+        or not 1 <= len(account) <= 128
+        or not account.isascii()
+        or not account.isprintable()
+        or not account.strip()
+    ):
+        raise Refused("invalid issuer configuration")
+    principal = pwd.getpwnam(operator)
+    # Authentication is enforced by the installed fixed, fresh-PASSWD sudo rule.
+    # Its metadata corroborates the protected policy, never grants authority alone.
+    if (
+        principal.pw_uid in (0, uid, pwd.getpwnam("mrml-runner").pw_uid)
+        or os.environ.get("SUDO_USER") != operator
+        or os.environ.get("SUDO_UID") != str(principal.pw_uid)
+        or os.environ.get("SUDO_COMMAND") != f"{LAUNCHER} issue"
+    ):
+        raise Refused("configured operator launch required")
+    meta = protected_file(ISSUER_PASSFILE, owner=uid)
+    if stat.S_IMODE(meta.st_mode) != 0o400 or not meta.st_size:
+        raise Refused("issuer passfile must be private and nonempty")
+    return {"MRML_ISSUER_OPERATOR": operator, "MRML_ISSUER_ACCOUNT": account}
+
+
+def execute(module: str, args: list[str], environment: dict[str, str]) -> None:
+    os.chdir("/")
+    os.umask(0o077)
+    os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+    os.execve(
+        PYTHON,
+        [str(PYTHON), "-I", "-m", module, *args],
+        {
+            "HOME": "/nonexistent",
+            "PATH": "/usr/bin:/bin",
+            "LANG": "C.UTF-8",
+            **environment,
+        },
+    )
+
+
 def launch(args: list[str]) -> None:
-    if args not in (["status"], ["issuer-check"]):
-        raise Refused("expected status or issuer-check")
+    if args not in (["status"], ["issuer-check"], ["issue"]):
+        raise Refused("expected status, issuer-check or issue")
     if not sys.flags.isolated or Path(__file__) != LAUNCHER:
         raise Refused("protected installation required")
     if any(
@@ -75,34 +132,27 @@ def launch(args: list[str]) -> None:
         print("Issuer identity and terminal checks passed. Authentication unverified.")
         return
 
+    if args == ["issue"]:
+        uid = require_uid("mrml-issuer")
+        require_terminal()
+        protected_file(PYTHON)
+        environment = issuer_environment(uid)
+        execute(
+            "mrml.broker.approval",
+            [],
+            {**environment, "PGPASSFILE": str(ISSUER_PASSFILE)},
+        )
+        return
+
     uid = require_uid("mrml-runner")
     protected_file(PYTHON)
     meta = protected_file(PASSFILE, owner=uid)
     if stat.S_IMODE(meta.st_mode) != 0o400 or not meta.st_size:
         raise Refused("runtime passfile must be private and nonempty")
-    os.chdir("/")
-    os.umask(0o077)
-    os.closerange(3, os.sysconf("SC_OPEN_MAX"))
-    os.execve(
-        PYTHON,
-        [
-            str(PYTHON),
-            "-I",
-            "-m",
-            "mrml.data.ig_ingest",
-            "status",
-            "--epic",
-            "CS.D.EURUSD.CEEM.IP",
-            "--variant",
-            "demo",
-        ],
-        {
-            "HOME": "/nonexistent",
-            "PATH": "/usr/bin:/bin",
-            "LANG": "C.UTF-8",
-            "MRML_DATABASE_URL": DATABASE_URL,
-            "PGPASSFILE": str(PASSFILE),
-        },
+    execute(
+        "mrml.data.ig_ingest",
+        ["status", "--epic", "CS.D.EURUSD.CEEM.IP", "--variant", "demo"],
+        {"MRML_DATABASE_URL": DATABASE_URL, "PGPASSFILE": str(PASSFILE)},
     )
 
 
@@ -112,7 +162,7 @@ def main() -> int:
     except Refused as error:
         print(f"MRML local: {error}", file=sys.stderr)
         return 1
-    except (OSError, KeyError):
+    except (OSError, KeyError, UnicodeError, json.JSONDecodeError):
         print("MRML local: deployment precondition failed", file=sys.stderr)
         return 1
     return 0

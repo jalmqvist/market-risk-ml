@@ -1,0 +1,5 @@
+# Install only after reviewing the new fixed command and its effective policy.
+# Replace the generic operator placeholder locally.
+Cmnd_Alias MRML_APPROVE = /opt/mrml/bin/mrml-local issue
+Defaults!MRML_APPROVE env_reset, timestamp_timeout=0, use_pty, !rootpw, !targetpw, !runaspw
+replace-with-local-operator ALL=(mrml-issuer) PASSWD:NOSETENV: MRML_APPROVE

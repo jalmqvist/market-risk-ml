@@ -707,18 +707,23 @@ The historical `mrml_a3_s3` remains at `0004_ig_gap_revisit`. Both
 backups were restored on a disposable PostgreSQL 16 instance.
 [PostgreSQL privilege runbook](audit/MRML_B2_S4D2A_POSTGRES_ROLES.md).
 
-**B2-S4D2B1 — Protected local runtime (profile prepared).**
-The fixed runner command performs database-only Mini status. The
-optional issuer probe checks identity and terminal prerequisites.
-Workstation identities, protected paths, credential isolation and
-fresh authentication still require operator-controlled installation
-and verification before D2B2 can trust the boundary.
+**B2-S4D2B1 — Protected local runtime (reported acceptance checks passed).**
+The maintainer verified dedicated identities, protected installation, Mini
+database status, tested filesystem and Docker denials, fresh issuer-check
+prompts and interactive refusal cases. ACLs, alternate sockets and broader
+session-boundary properties remain unverified.
 [Local runtime deployment and verification](audit/MRML_B2_S4D2B1_LOCAL_RUNTIME_ISOLATION.md).
 
-**Next bounded steps:** Verify the remaining Mini dealing and margin
-inputs alongside the D2B1 workstation checks. D2B2 covers protected
-approval issuance after that evidence, followed by a separate guarded
-admission and consumption milestone.
+**B2-S4D2B2 — Authenticated exact-action issuance (implemented; deployment pending).**
+The fixed issuer confirms one canonical committed Mini intent and writes an
+immutable, short-lived approval through a dedicated PostgreSQL interface.
+The workstation issuance migration, credential and sudo policy require
+separate operator-controlled deployment and verification.
+[Exact-action approval audit](audit/MRML_B2_S4D2B2_EXACT_ACTION_APPROVAL.md).
+
+**Next bounded steps:** Verify remaining Mini dealing and margin inputs
+and the new workstation issuance path. Guarded admission and single-use
+consumption follow in a separate milestone before broker writes.
 
 **B3 — First controlled IG demo opening (planned; not authorized).**
 After B2-S4 readiness passes, implement and separately authorize one bounded,

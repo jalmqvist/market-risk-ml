@@ -1,7 +1,15 @@
 # MRML B2-S4D2B1 — Protected local runtime and credential isolation
 
-**2026-11-30. Deployment profile prepared. Workstation isolation and
-reauthentication pending.**
+**2026-11-30. Maintainer-reported D2B1 acceptance checks passed.**
+
+The maintainer reported dedicated identities, protected non-editable
+installation, private runtime credential, database-only Mini invocation,
+tested filesystem and Docker denials, consecutive fresh sudo prompts and
+refusals for noninteractive operation, extra arguments and redirection.
+ACLs, alternate sockets and broader session-boundary properties remain
+unverified. These results concern the D2B1 issuer-check command. The new
+issuance command has its own deployment and acceptance checks.
+[D2B2 implementation and deployment](MRML_B2_S4D2B2_EXACT_ACTION_APPROVAL.md).
 
 The maintainer verified Ubuntu 24.04, Python 3.12, an active local X11
 session with TTY input and output, and availability of sudo and loginctl.
@@ -199,11 +207,9 @@ in place. Resume only after the desired restricted configuration is
 reviewed. No password, PAM, database or volume changes are part of
 this deployment profile.
 
-Before D2B2, record real workstation path and credential denials,
-fresh interactive authentication and fail-closed terminal behavior.
-Review how the exact intent is latched and rendered and how the future
-issuer-only interface is isolated from the runner. Keep authorization,
-consumption and broker writes disabled in this profile.
+Before enabling D2B2 issuance, verify the remaining ACL, socket and full
+terminal boundary for the new command and validate issuer credentials and
+database grants. Consumption and broker writes remain disabled.
 
 [D1 authorization design](MRML_B2_S4D1_OPERATOR_AUTHORIZATION_DESIGN.md) ·
 [D2A feasibility](MRML_B2_S4D2A_LOCAL_AUTH_FEASIBILITY.md) ·

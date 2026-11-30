@@ -7,6 +7,7 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from mrml.broker import (
+    approval_models,  # noqa: F401
     gate_models,
     observation_models,  # noqa: F401
 )

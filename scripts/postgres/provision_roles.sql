@@ -7,6 +7,7 @@ DO $$
 DECLARE
     role_name name;
     role_row pg_roles%ROWTYPE;
+    approval_schema boolean;
 BEGIN
     IF NOT EXISTS (
         SELECT FROM pg_database WHERE datname = current_database()
@@ -21,12 +22,15 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'Expected a dedicated MRML database with only the public schema';
     END IF;
+    approval_schema := EXISTS (
+        SELECT FROM public.alembic_version WHERE version_num = '0009_exact_action_approvals'
+    );
     IF (SELECT count(*) FROM public.alembic_version) <> 1
-        OR NOT EXISTS (
+        OR (NOT approval_schema AND NOT EXISTS (
             SELECT FROM public.alembic_version
             WHERE version_num = '0008_successive_claims'
-        ) THEN
-        RAISE EXCEPTION 'Privilege inventory requires Alembic revision 0008_successive_claims';
+        )) THEN
+        RAISE EXCEPTION 'Privilege inventory requires reviewed Alembic revision 0008 or 0009';
     END IF;
 
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'mrml_runtime') THEN
@@ -40,7 +44,8 @@ BEGIN
         SELECT * INTO STRICT role_row FROM pg_roles WHERE rolname = role_name;
         IF role_row.rolsuper OR role_row.rolcreatedb OR role_row.rolcreaterole
             OR role_row.rolreplication OR role_row.rolbypassrls
-            OR role_row.rolcanlogin <> (role_name = 'mrml_runtime')
+            OR (role_name = 'mrml_runtime' AND NOT role_row.rolcanlogin)
+            OR (role_name = 'mrml_issuer' AND role_row.rolcanlogin AND NOT approval_schema)
             OR EXISTS (
                 SELECT FROM pg_auth_members
                 WHERE member = role_row.oid OR roleid = role_row.oid
@@ -58,6 +63,9 @@ BEGIN
         current_database()
     );
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO mrml_runtime', current_database());
+    IF approval_schema THEN
+        EXECUTE format('GRANT CONNECT ON DATABASE %I TO mrml_issuer', current_database());
+    END IF;
 END
 $$;
 
@@ -96,5 +104,20 @@ TO mrml_runtime;
 -- The issuer remains NOLOGIN. These are the read privileges for future exact
 -- intent rendering. There is no issuance or consumption interface yet.
 GRANT SELECT ON public.execution_accounts, public.execution_intents TO mrml_issuer;
+
+DO $$ BEGIN
+    IF EXISTS (
+        SELECT FROM public.alembic_version WHERE version_num = '0009_exact_action_approvals'
+    ) THEN
+        -- Read-only access supports existing full-close evidence verification.
+        GRANT SELECT ON public.execution_approvals, public.execution_claims,
+            public.execution_evidence, public.broker_observations,
+            public.broker_assessments, public.broker_assessment_inputs,
+            public.broker_gate_transitions TO mrml_issuer;
+        GRANT EXECUTE ON FUNCTION public.mrml_issue_approval(
+            uuid, uuid, text, text, text, text, timestamptz
+        ) TO mrml_issuer;
+    END IF;
+END $$;
 
 COMMIT;
