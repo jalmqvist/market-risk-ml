@@ -721,9 +721,16 @@ The workstation issuance migration, credential and sudo policy require
 separate operator-controlled deployment and verification.
 [Exact-action approval audit](audit/MRML_B2_S4D2B2_EXACT_ACTION_APPROVAL.md).
 
-**Next bounded steps:** Verify remaining Mini dealing and margin inputs
-and the new workstation issuance path. Guarded admission and single-use
-consumption follow in a separate milestone before broker writes.
+**B2-S4E1 — Atomic approval consumption and reservation foundation.**
+PostgreSQL records a single exact-action consumption and reservation in
+one immutable row, using the account lock, a checked gate revision and
+the database clock. The owner-only path has no authenticated broker
+evidence or dispatch authority. Ambiguous commits require exact readback
+or operator review. [Reservation and admission audit](audit/MRML_B2_S4B_PRE_EXECUTION_ADMISSION.md#b2-s4e1-reservation-foundation).
+
+**Next bounded steps.** Verify the remaining Mini dealing and margin inputs
+and positive workstation issuance. Bind authenticated broker evidence to
+a separate operational admission transaction before enabling transport.
 
 **B3 — First controlled IG demo opening (planned; not authorized).**
 After B2-S4 readiness passes, implement and separately authorize one bounded,

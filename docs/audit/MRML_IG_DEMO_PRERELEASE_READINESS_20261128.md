@@ -48,7 +48,7 @@ multiple instruments/accounts and production operations are **not prerequisites*
 | Account-specific margin | Operator web and API both show USD bands 3.33/3.33/3.33/15%, account currency SEK; web provides no-stop and ordinary-stop margin formulas | No validated operational account-currency margin estimator; public 6% top tier must not replace demo 15% |
 | Execution journal | B2-S1/S2 PostgreSQL immutable intent, preparatory claim, observations and replay; platform database now at `0009_exact_action_approvals` (maintainer-reported) | Historical claims are **not** approval or permission to send; current database still rejects CLOSE/successor operational claims |
 | Recovery/gate | B2-S3/S4A offline gate and closing preparation; B2-S4B offline evaluator always REFUSED or INCOMPLETE | Need authenticated input provenance and transactionally guarded real admission; no trusted ADMISSIBLE path |
-| Operator approval | D2B2 issuer-only exact-action approval issuance merged in PR #33; platform schema 0009 and protected issuance command deployed; negative-path workstation checks reported | Positive authenticated issuance through the deployed command is unverified; approval consumption and operational admission remain unimplemented |
+| Operator approval | D2B2 issuer-only exact-action approval issuance merged in PR #33; platform schema 0009 and protected issuance command deployed; negative-path workstation checks reported | Positive authenticated issuance through the deployed command is unverified; E1 adds owner-only reservation consumption under schema 0010; authenticated operational admission remains unavailable |
 | IG broker mutation | Existing IG adapter read-only; nonempty confirmation and position response shapes unverified against the broker | Both OPEN and CLOSE transport, bounded one-shot send, confirmation/readback and uncertainties are unimplemented |
 | End-to-end operator CLI | Existing read-only diagnostics and individual persistence commands | Manual OPEN/CLOSE/status/reconcile CLI with sanitized audit acceptance remains unimplemented |
 | MPML and broad risk | Existing independent research adapters and risk scaffold | Reusable later, not blockers except the minimum executable safety checks above |
@@ -80,12 +80,12 @@ serial because execution and close depend on trusted upstream contracts.
    deployed locally with effective grants and negative-path evidence. Confirm
    positive, exact-action issuance before accepting the installed command.
    Disposable PostgreSQL tests do not replace workstation acceptance.
-4. **Trusted acquisition and operational admission.** Bind active IG demo
-   session, complete fresh account exposure, native rules, reviewed risk and
-   margin evidence to the exact approved request; atomically consume approval
-   with the operational claim under the account lock. Enforce database-backed
-   uniqueness and fail-closed commit recovery. Preserve legacy preparatory
-   claim semantics.
+4. **E1 reservation foundation implemented.** The PostgreSQL ledger enforces
+   owner-only single-use approval consumption, gate revision locking and
+   read-only commit recovery. Operational admission still requires a durable
+   binding to authenticated IG demo session evidence, complete fresh account
+   exposure, native rules and reviewed risk and margin. E1 rows carry no
+   dispatch authority. [Reservation audit](MRML_B2_S4B_PRE_EXECUTION_ADMISSION.md#b2-s4e1-reservation-foundation)
 5. **B3 — one-shot controlled demo OPEN.** Implement the demo-only mutation
    with fixed endpoint, no automatic retry, stored acknowledgement,
    independent confirmation/readback and reconciliation. Investigate

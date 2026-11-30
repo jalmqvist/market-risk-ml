@@ -10,6 +10,7 @@ from mrml.broker import (
     approval_models,  # noqa: F401
     gate_models,
     observation_models,  # noqa: F401
+    reservation_models,  # noqa: F401
 )
 from mrml.data.storage_models import MarketDataBase
 from mrml.journal.models import Base

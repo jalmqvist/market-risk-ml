@@ -23,14 +23,14 @@ BEGIN
         RAISE EXCEPTION 'Expected a dedicated MRML database with only the public schema';
     END IF;
     approval_schema := EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num = '0009_exact_action_approvals'
+        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations')
     );
     IF (SELECT count(*) FROM public.alembic_version) <> 1
         OR (NOT approval_schema AND NOT EXISTS (
             SELECT FROM public.alembic_version
             WHERE version_num = '0008_successive_claims'
         )) THEN
-        RAISE EXCEPTION 'Privilege inventory requires reviewed Alembic revision 0008 or 0009';
+        RAISE EXCEPTION 'Privilege inventory requires reviewed Alembic revision 0008, 0009 or 0010';
     END IF;
 
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'mrml_runtime') THEN
@@ -101,13 +101,12 @@ GRANT USAGE ON SEQUENCE public.market_data_products_id_seq,
     public.market_data_mappings_id_seq, public.market_data_timestamp_policies_id_seq
 TO mrml_runtime;
 
--- The issuer remains NOLOGIN. These are the read privileges for future exact
--- intent rendering. There is no issuance or consumption interface yet.
+-- Exact intent rendering uses read-only access. The default login remains disabled.
 GRANT SELECT ON public.execution_accounts, public.execution_intents TO mrml_issuer;
 
 DO $$ BEGIN
     IF EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num = '0009_exact_action_approvals'
+        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations')
     ) THEN
         -- Read-only access supports existing full-close evidence verification.
         GRANT SELECT ON public.execution_approvals, public.execution_claims,
@@ -119,5 +118,8 @@ DO $$ BEGIN
         ) TO mrml_issuer;
     END IF;
 END $$;
+
+-- The reset above leaves execution_reservations and its trigger function
+-- owner-only. Neither service role participates in consumption.
 
 COMMIT;
