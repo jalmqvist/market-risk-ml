@@ -1,0 +1,5 @@
+# Validation template only. Replace replace-with-local-operator with the one reviewed
+# account. Install only after separate approval and visudo review.
+Cmnd_Alias MRML_ISSUER_CHECK = /opt/mrml/bin/mrml-local issuer-check
+Defaults!MRML_ISSUER_CHECK env_reset, timestamp_timeout=0, use_pty, !rootpw, !targetpw, !runaspw
+replace-with-local-operator ALL=(mrml-issuer) PASSWD:NOSETENV: MRML_ISSUER_CHECK

@@ -692,34 +692,33 @@ is required. Preserve a minimal per-order size, stop, funds/margin and
 duplicate-exposure gate even though comprehensive risk management is deferred.
 [Readiness inventory and acceptance sequence](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md).
 
-**B2-S4D2A — Local operator authentication feasibility (workstation checks pending).**
-Repository review found that the default Compose bootstrap and application
-configuration share a PostgreSQL role, which is overprivileged for protected
-issuance. The workstation's effective grants and authentication policy still
-need verification. The first candidate is fresh OS authentication for a fixed
-invocation under a separate unprivileged issuer identity. D2B depends on
-verifying the local terminal, runner and issuer separation, and database
-privileges.
+**B2-S4D2A — Local operator authentication feasibility.**
+The maintainer verified Ubuntu 24.04, a local interactive X11 session,
+and availability of sudo and loginctl. Fresh per-invocation
+reauthentication and separation of the runner and issuer remain to be
+verified on the workstation.
 [Local authentication feasibility audit](audit/MRML_B2_S4D2A_LOCAL_AUTH_FEASIBILITY.md).
 
-**B2-S4D2A-DB — Restricted PostgreSQL roles (provisioning prepared; workstation inventory updated 2026-11-30).**
-The reviewed PostgreSQL 16 profile separates database maintenance from
-ordinary runtime and reserves a read-only, NOLOGIN issuer role. The
-workstation's *`mrml` database* currently has no tables; a **different**
-`mrml_a3_s3` database remains at `0004_ig_gap_revisit` with historical
-market-data/ingestion state. The latter is not the v0.1 execution target and
-must be preserved unchanged. Backups of both databases were reported complete,
-but a restore rehearsal has **not** been verified. The next controlled step
-is restore rehearsal, followed by admin-run Alembic initialization of
-**`mrml` only** to `0008_successive_claims`, role provisioning **only on
-`mrml`**, and verified restricted-runtime cutover. No workstation migrations,
-role changes or Compose recreation have been reported complete.
-[PostgreSQL privilege runbook and authoritative database mapping](audit/MRML_B2_S4D2A_POSTGRES_ROLES.md).
+**B2-S4D2A-DB — Restricted PostgreSQL roles (workstation cutover verified by maintainer).**
+PostgreSQL 16 uses the original volume and the loopback host binding.
+The platform database `mrml` is at `0008_successive_claims`, the
+restricted login was verified, and the issuer is read-only and NOLOGIN.
+The historical `mrml_a3_s3` remains at `0004_ig_gap_revisit`. Both
+backups were restored on a disposable PostgreSQL 16 instance.
+[PostgreSQL privilege runbook](audit/MRML_B2_S4D2A_POSTGRES_ROLES.md).
 
-**Next bounded steps:** Verify the Mini dealing and margin inputs alongside
-the D2A workstation checks. Then implement protected approval issuance in
-D2B, followed by trusted broker acquisition and atomic admission, one-shot
-opening, and a separately authorized full close.
+**B2-S4D2B1 — Protected local runtime (profile prepared).**
+The fixed runner command performs database-only Mini status. The
+optional issuer probe checks identity and terminal prerequisites.
+Workstation identities, protected paths, credential isolation and
+fresh authentication still require operator-controlled installation
+and verification before D2B2 can trust the boundary.
+[Local runtime deployment and verification](audit/MRML_B2_S4D2B1_LOCAL_RUNTIME_ISOLATION.md).
+
+**Next bounded steps:** Verify the remaining Mini dealing and margin
+inputs alongside the D2B1 workstation checks. D2B2 covers protected
+approval issuance after that evidence, followed by a separate guarded
+admission and consumption milestone.
 
 **B3 — First controlled IG demo opening (planned; not authorized).**
 After B2-S4 readiness passes, implement and separately authorize one bounded,
