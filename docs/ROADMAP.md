@@ -1,4 +1,4 @@
-# MRML Roadmap (v0.8, status updated 2026-11-28)
+# MRML Roadmap (v0.8, status updated 2026-11-30)
 
 > **Current status (2026-11-28):** Milestone A's bounded IG demo source-only ingestion and PostgreSQL readback are verified. B0–B2 establish the read-only and offline persistence/gate/reconciliation foundation. B2-S4C1–C3A record credentialed EUR/USD product evidence and offline contract arithmetic; D1 records a proposed operator-authorization architecture, not an operational issuer. No MRML broker order has been opened or closed. Native executable size/stop/quote rules, account-currency margin calculation, authenticated operator issuance, trusted transactional admission, one-shot broker transport and safe successive full-close admission remain incomplete. The **first pre-release** is a manual, demo-only OPEN → verified readback → independently authorized full CLOSE → final reconciliation. Comprehensive portfolio risk, MPML recommendations and DL integration are later. [Pre-release readiness](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md).
 
@@ -654,8 +654,20 @@ support.
   issuance, consumption and broker dispatch remain deferred.
   [Operator authorization design](audit/MRML_B2_S4D1_OPERATOR_AUTHORIZATION_DESIGN.md)
 
+**B2-S4C3B — EUR/USD Mini web/API verification (read-only and ticket preview).**
+The operator-selected first execution candidate is **EUR/USD Mini**
+`CS.D.EURUSD.CEEM.IP`, distinct from the earlier standard-CFD
+`CS.D.EURUSD.CEE.IP`. The authenticated read-only Mini API capture
+confirms 10,000 EUR contract size, USD 1/pip/contract, compatible margin
+bands and current `TRADEABLE` status. A non-submitting 0.10-contract
+BUY ticket shows 100-point ordinary stop/limit, indicative USD 10
+loss/gain, and USD 36.31 / SEK 372.68 margin. These observations do
+not prove API order-size increments, native stop serialization, funds or
+operational approval. Keep the standard-CFD C3A arithmetic unchanged.
+[Mini product and ticket audit](audit/MRML_B2_S4C3B_EURUSD_MINI_TICKET_EVIDENCE.md)
+
 **Prototype v0.1 pre-release gate (manual IG demo lifecycle).** The first
-working pre-release requires: (1) reviewed native EUR/USD trade size and
+working pre-release requires: (1) reviewed native EUR/USD Mini trade size and
 protective-stop/quote semantics, verified available margin in SEK and fresh
 account-wide exposure; (2) independently authenticated, single-use exact OPEN
 approval and atomic durable admission; (3) one-shot demo-only broker write
@@ -669,8 +681,9 @@ is required. Preserve a minimal per-order size, stop, funds/margin and
 duplicate-exposure gate even though comprehensive risk management is deferred.
 [Readiness inventory and acceptance sequence](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md).
 
-**Next bounded steps:** C3B non-submitting ticket verification when tradeable;
-D2A local operator issuer/PAM and database privilege feasibility; then D2B
+**Next bounded steps:** C3C Mini-specific reviewed product profile and
+pure offline arithmetic; D2A local operator issuer/PAM and database
+privilege feasibility; then D2B
 protected approval issuance, trusted broker acquisition and atomic
 authorization/claim admission, one-shot opening, and verified separate close.
 D2A and C3B can proceed independently. Do not equate issuer design, offline
