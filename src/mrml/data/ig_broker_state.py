@@ -34,6 +34,7 @@ class IGPosition:
     status: str | None
     open_level: Decimal | None
     created_date: str | None
+    created_date_utc: str | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -144,6 +145,7 @@ def position_evidence(row: IGPosition) -> Position:
         status=row.status,
         open_level=row.open_level,
         created_date=row.created_date,
+        created_date_utc=row.created_date_utc,
     )
 
 

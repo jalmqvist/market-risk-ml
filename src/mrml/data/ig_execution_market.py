@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import time
 from decimal import Decimal
 from typing import Any, Generic, Literal, TypeVar
 
@@ -52,6 +53,8 @@ class IGExecutionMarket:
     market_status: NativeField[str]
     native_bid: NativeField[Decimal]
     native_offer: NativeField[Decimal]
+    native_update_time: NativeField[str]
+    native_delay: NativeField[Decimal]
     market_order_preference: NativeField[str]
     force_open_allowed: NativeField[bool]
     stops_limits_allowed: NativeField[bool]
@@ -161,6 +164,8 @@ def parse_market_fields(
         ),
         native_bid=bid,
         native_offer=offer,
+        native_update_time=_field(snapshot, "updateTime", _market_update_time),
+        native_delay=_field(snapshot, "delayTime", number),
         market_order_preference=_enum(
             rules,
             "marketOrderPreference",
@@ -282,3 +287,14 @@ def _eurusd_pip_text(item: Any) -> str:
     ):
         raise ValueError("Unrecognized EUR/USD pip label")
     return item
+
+
+def _market_update_time(value: Any) -> str:
+    # v2 supplies a time label, with no established date or zone.
+    if (
+        not isinstance(value, str)
+        or re.fullmatch(r"[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?", value) is None
+    ):
+        raise ValueError("Invalid market update time")
+    time.fromisoformat(value)
+    return value
