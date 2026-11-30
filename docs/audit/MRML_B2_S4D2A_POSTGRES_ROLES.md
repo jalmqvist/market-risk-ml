@@ -92,8 +92,11 @@ required before changing the workstation.
 
 Use the database-owning maintenance identity for Alembic through
 `0008_successive_claims`. On a fresh installation, initialize Compose with
-an admin-only bootstrap configuration, run Alembic to this revision, then
-follow the same SQL provisioning steps. Alembic reads `MRML_DATABASE_URL`
+a private, administrator-only environment file passed via `--env-file`.
+Set `POSTGRES_PASSWORD` in that file to a private, nonempty bootstrap
+password before starting the database. The example leaves it blank, and
+Compose rejects an empty value. Then run Alembic to this revision and follow
+the same SQL provisioning steps. Alembic reads `MRML_DATABASE_URL`
 from its process environment. Set the administrator target only for the
 maintenance command, with a protected libpq passfile if needed. Verify
 `alembic current` and `alembic check` using that identity.

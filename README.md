@@ -73,8 +73,13 @@ Do not treat skipped external MPML or PostgreSQL tests as passing evidence.
 PostgreSQL 16 is the active durable store for IG market-data ingestion,
 execution-journal records, broker observations and account-gate history.
 The first IG demo execution has not yet been implemented. Configure
-`POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD` in `.env`, then
-start and inspect the local service:
+`POSTGRES_DB` and `POSTGRES_USER` in your private local `.env`. Before
+starting a fresh database, set `POSTGRES_PASSWORD` there to a private,
+nonempty bootstrap password. The example leaves it blank, and Compose
+rejects an empty value. For workstation deployment, supply the bootstrap
+settings through a separate administrator-only Compose environment file as
+described in the runbook. For local development, start and inspect the service
+with the following commands.
 
 ``` sh
 make db-up
