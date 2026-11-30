@@ -1,8 +1,10 @@
 # MRML IG demo prototype v0.1 pre-release readiness
-Baseline review: 2026-11-28, supplemented 2026-11-30 by operator-supplied
-Mini demo API and non-submitting ticket observations. Implementation status through merged PR #33, with maintainer-reported
-local D2B2 deployment/negative-path checks recorded separately. This is a **manual demo-trade platform** milestone,
-not a portfolio risk or MPML strategy release.
+Baseline review: 2026-11-28; implementation status reconciled 2026-11-30
+through merged PR #37. Mini demo evidence, offline contract assessment,
+protected issuance, and owner-only approval consumption/reservation are
+separately tracked. This is a **manual demo-trade platform** milestone,
+not a portfolio risk or MPML strategy release. No MRML broker order has
+been opened or closed.
 
 ## Selected initial execution product (2026-11-30)
 
@@ -11,10 +13,13 @@ not standard `CS.D.EURUSD.CEE.IP`. The Mini API returned 10,000 EUR per
 contract and USD 1/pip/contract. The non-submitting ticket accepted 0.10,
 showed 100 displayed points of ordinary stop and limit, USD 10 nominal
 stop/limit outcomes, and USD 36.31 / SEK 372.68 displayed margin.
-These are time-specific observations; API quantity increment/precision,
-stop-distance normalization, account-currency margin conversion and
-trusted admission remain unverified. Preserve earlier standard-contract
-arithmetic independently.
+These are time-specific observations; the general REST v2 size field's
+12-decimal limit is documented and checked offline, but **Mini-specific**
+accepted size increment/precision, native quote scaling and stop serialization,
+account-currency margin verification and trusted admission remain unresolved.
+The PR #35/#36 diagnostic and offline assessment preserve native broker
+values without producing an executable order request. Preserve earlier
+standard-contract arithmetic independently.
 [Mini C3B evidence audit](MRML_B2_S4C3B_EURUSD_MINI_TICKET_EVIDENCE.md).
 
 ## Acceptance boundary
@@ -46,9 +51,9 @@ multiple instruments/accounts and production operations are **not prerequisites*
 | Account and exposure | Credentialed account/session checks and empty positions/working-orders read; 2026-11-27 TRADEABLE, 2026-11-28 EDITS_ONLY | Need fresh trade-time data and tests against nonempty confirmed exposure |
 | EUR/USD economics | C1/C2/C3A established standard-CFD economics; C3B Mini capture and ticket show 10,000 EUR/contract, USD 1/pip/contract and an accepted 0.10 quantity in the web ticket | Mini executable API quantity lattice, bid/offer/stop normalization and applicable SEK initial-margin conversion remain unverified |
 | Account-specific margin | Operator web and API both show USD bands 3.33/3.33/3.33/15%, account currency SEK; web provides no-stop and ordinary-stop margin formulas | No validated operational account-currency margin estimator; public 6% top tier must not replace demo 15% |
-| Execution journal | B2-S1/S2 PostgreSQL immutable intent, preparatory claim, observations and replay; platform database now at `0009_exact_action_approvals` (maintainer-reported) | Historical claims are **not** approval or permission to send; current database still rejects CLOSE/successor operational claims |
-| Recovery/gate | B2-S3/S4A offline gate and closing preparation; B2-S4B offline evaluator always REFUSED or INCOMPLETE | Need authenticated input provenance and transactionally guarded real admission; no trusted ADMISSIBLE path |
-| Operator approval | D2B2 issuer-only exact-action approval issuance merged in PR #33; platform schema 0009 and protected issuance command deployed; negative-path workstation checks reported | Positive authenticated issuance through the deployed command is unverified; E1 adds owner-only reservation consumption under schema 0010; authenticated operational admission remains unavailable |
+| Execution journal | B2-S1/S2 immutable intent, preparatory claim, observations and replay; E1 migration `0010` merged and verified on disposable PostgreSQL; platform deployment of `0010` **unconfirmed** (last reported `0009`) | E1 owner-only immutable single-use reservation is **not** dispatch authority; historical preparatory claims still do not admit an operational CLOSE/successor |
+| Recovery/gate | B2-S3/S4A offline gate and closing preparation; B2-S4B offline evaluator still returns only REFUSED/INCOMPLETE; E1 checks the current gate revision | E2 must enforce **actual gate blockers**, authenticated input provenance and transactional real admission; revision match alone is insufficient |
+| Operator approval | D2B2 fixed issuer and revision `0009` deployed with maintainer-reported negative-path workstation checks; E1 PostgreSQL owner-only approval reservation merged and tested, but not confirmed deployed | Positive authenticated issuance through the installed command remains unverified; E1 consumption cannot authorize dispatch or be promoted into E2 admission |
 | IG broker mutation | Existing IG adapter read-only; nonempty confirmation and position response shapes unverified against the broker | Both OPEN and CLOSE transport, bounded one-shot send, confirmation/readback and uncertainties are unimplemented |
 | End-to-end operator CLI | Existing read-only diagnostics and individual persistence commands | Manual OPEN/CLOSE/status/reconcile CLI with sanitized audit acceptance remains unimplemented |
 | MPML and broad risk | Existing independent research adapters and risk scaffold | Reusable later, not blockers except the minimum executable safety checks above |
@@ -86,16 +91,25 @@ serial because execution and close depend on trusted upstream contracts.
    binding to authenticated IG demo session evidence, complete fresh account
    exposure, native rules and reviewed risk and margin. E1 rows carry no
    dispatch authority. [Reservation audit](MRML_B2_S4B_PRE_EXECUTION_ADMISSION.md#b2-s4e1-reservation-foundation)
-5. **B3 — one-shot controlled demo OPEN.** Implement the demo-only mutation
+5. **E2 — trusted evidence and operational admission (next; not implemented).**
+   Acquire verified IG demo session/account identity, complete fresh account-wide
+   positions and working orders, current Mini dealing and exact executable
+   size/stop/quote rules, verified SEK margin/funds, and current actual gate
+   blockers. Bind the exact approved request and trusted evidence to a new
+   transactional operational decision and claim. No fixture input, E1
+   reservation, or gate revision alone grants dispatch authority. Read-only
+   acquisition and admission may require separate increments. Independently
+   resolve positive workstation issuance and platform schema deployment.
+6. **B3 — one-shot controlled demo OPEN.** Implement the demo-only mutation
    with fixed endpoint, no automatic retry, stored acknowledgement,
    independent confirmation/readback and reconciliation. Investigate
    missing/nonempty broker schemas offline first. No automatic order.
-6. **B4 — independently authorized full CLOSE and restart tests.** Before
+7. **B4 — independently authorized full CLOSE and restart tests.** Before
    allowing an OPEN in the prototype acceptance environment, verify a
    safely admitted CLOSE can follow a resolved OPEN in the same journal.
    Close only the exact affected deal and full remaining size; independently
    verify final flat state and handle ambiguous responses without replay.
-7. **Minimal terminal UX and release gate.** Provide documented
+8. **Minimal terminal UX and release gate.** Provide documented
    connect/status, deliberate open, position/reconcile and deliberate close
    actions; sanitized journal report, operator instructions, test evidence,
    and regression/PG/negative-path coverage.
@@ -107,11 +121,12 @@ implemented or demonstrated**, and **0 of 1 full broker lifecycle has been
 completed**. Most supporting foundation is in place, but the missing pieces
 are safety-sensitive integration rather than small cosmetic tasks.
 
-The remaining work is roughly **5–7 focused implementation/verification
-increments from the D2B2 deployment checkpoint**, depending on how much the trusted acquisition,
-claim admission, write transport and close lifecycle need to be separated.
-This is **not a calendar estimate**. Count successful evidence-based acceptance
-gates, not file count, tests alone, or percent complete. Complexity may rise
+The earlier **5–7 focused increments from the D2B2 deployment checkpoint**
+was a planning estimate, not a count of remaining PRs after E1. Remaining
+work now starts with E2 trusted acquisition/admission, then B3/B4 transport
+and lifecycle verification and the v0.1 operator acceptance workflow.
+This is **not a calendar estimate**. Count successful evidence-based
+acceptance gates, not file count, tests alone, or percent complete. Complexity may rise
 if the actual workstation cannot enforce the PAM issuer boundary, if quote/
 margin semantics conflict, or if IG confirms unexpectedly shaped nonempty
 responses. Do not equate feature counts with time remaining.
@@ -121,3 +136,27 @@ verified OPEN is an intermediate milestone; it does not meet the safe,
 recoverable v0.1 platform definition. Optional research and strategy work
 can begin after the full manual OPEN/CLOSE path is shown, without requiring
 a broad institutional trading platform.
+
+
+## Evidence and deployment checkpoint (2026-11-30)
+
+- **Merged code:** PRs #35 and #36 add native Mini quote evidence and
+  an offline Decimal request assessment; `normalize_open()` still refuses.
+  PR #37 adds PostgreSQL revision `0010_execution_reservations` and an
+  immutable owner-only approval-consumption/reservation ledger. PR #37 CI
+  passed the default, disposable PostgreSQL, and MPML runtime jobs.
+- **Maintainer-reported workstation:** D2B1 protected runtime and D2B2
+  issuer deployment, issuer database login and fixed sudo invocation
+  passed the reported negative checks. A successful valid approval through
+  the installed issuance command has **not** been demonstrated.
+- **Platform database:** last reported Alembic revision was `0009`. The
+  merged `0010` migration and role provisioning require a separately
+  reviewed, backed-up platform rollout. Do not change historical
+  `mrml_a3_s3`.
+- **Not established:** an operationally unrestricted gate, trusted
+  broker-origin evidence identity binding, accepted Mini REST size/stop
+  parameters, verified SEK initial-margin/funds coverage, durable
+  transactionally admitted dispatch authority, any IG order mutation,
+  or an independently confirmed full CLOSE. Existing E1 reservations
+  have empty trusted-evidence bindings and must not be retroactively
+  promoted into executable authority.
