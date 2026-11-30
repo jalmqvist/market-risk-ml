@@ -1,6 +1,15 @@
 # MRML B2-S4D2A — Local operator authentication feasibility
 
-**2026-11-30. Repository assessment complete. Workstation feasibility pending.**
+**2026-11-30. Historical feasibility assessment; subsequent workstation runner deployment verified, issuer reauthentication pending.**
+
+> **Status update (after PR #31):** The maintainer deployed distinct service
+> identities, verified a protected database-only Mini runner and selected
+> filesystem/Docker denials. The existing developer/operator remains a trusted
+> administrator with Docker group access unchanged. This supersedes historical
+> statements below that *all* workstation properties were unverified. Fresh
+> sudo/PAM reauthentication, effective policy and issuer invocation remain
+> untested. See [D2B1 deployment checkpoint](MRML_B2_S4D2B1_LOCAL_RUNTIME_ISOLATION.md#workstation-deployment-checkpoint--2026-11-30).
+
 Reviewed main at `862dcb8` (merged PR #27). Scope is one configured operator,
 one IG demo account, and EUR/USD Mini `CS.D.EURUSD.CEEM.IP`. The OPEN and
 the full CLOSE require separate exact-action approvals.
