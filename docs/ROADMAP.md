@@ -707,12 +707,17 @@ The historical `mrml_a3_s3` remains at `0004_ig_gap_revisit`. Both
 backups were restored on a disposable PostgreSQL 16 instance.
 [PostgreSQL privilege runbook](audit/MRML_B2_S4D2A_POSTGRES_ROLES.md).
 
-**B2-S4D2B1 — Protected local runtime (profile prepared).**
-The fixed runner command performs database-only Mini status. The
-optional issuer probe checks identity and terminal prerequisites.
-Workstation identities, protected paths, credential isolation and
-fresh authentication still require operator-controlled installation
-and verification before D2B2 can trust the boundary.
+**B2-S4D2B1 — Protected local runtime (runner deployed and locally checked 2026-11-30).**
+PR #31 merged. The maintainer installed separate non-login runner/issuer UIDs,
+a root-owned fixed launcher and non-editable MRML wheel under `/opt/mrml`,
+and a private runner passfile. The runner's database-only EUR/USD Mini status
+command passed; checked filesystem and Docker access denials passed for both
+service UIDs. The existing developer/operator `almqvist` remains a trusted
+administrator with normal `sudo` and passwordless Docker-group access by
+explicit choice; v0.1 does not claim resistance to malicious host admins.
+**Effective sudo/PAM policy, fresh per-action authentication, full ACL/import
+path auditing and issuer operational isolation remain pending.** No approval
+issuance or broker order writes have been implemented.
 [Local runtime deployment and verification](audit/MRML_B2_S4D2B1_LOCAL_RUNTIME_ISOLATION.md).
 
 **Next bounded steps:** Verify the remaining Mini dealing and margin
