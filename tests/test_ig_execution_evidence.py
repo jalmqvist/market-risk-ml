@@ -388,3 +388,57 @@ def test_capture_retains_exact_margin_and_keeps_conflicting_rules_explicit(
     assert native["currencies"]["status"] == "ambiguous"
     assert native["size_increment"]["status"] == "unsupported"
     assert native["size_precision"]["status"] == "unsupported"
+
+
+def test_native_quote_capture_preserves_source_values_without_normalization(
+    monkeypatch, capsys
+):
+    market = deepcopy(MARKET)
+    market["snapshot"].update(bid="10900.7", offer="10902.0")
+    client, transport = client_for(*responses(market=market))
+    configure(monkeypatch, client)
+    assert ig_broker_probe.main(["execution-evidence"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    native = report["market"]
+    assert native["native_bid"] == {"status": "available", "value": "10900.7"}
+    assert native["native_offer"] == {"status": "available", "value": "10902.0"}
+    assert native["observed_at"]
+    readiness = report["mini_execution_contract"]
+    assert readiness["status"] == "incomplete"
+    assert readiness["broker_write_authorized"] is False
+    assert "rest_stop_distance_mapping_unverified" in readiness["blockers"]
+    assert "api_order_size_increment_unverified" in readiness["blockers"]
+    assert "native_bid_offer_unavailable" not in readiness["blockers"]
+    assert all(call["method"] in {"GET", "POST"} for call in transport.calls)
+    assert all(
+        call["method"] != "POST" or call["url"].endswith("/session")
+        for call in transport.calls
+    )
+
+
+@pytest.mark.parametrize(
+    ("bid", "offer", "status"),
+    [
+        (None, None, "missing"),
+        ("not-a-quote", "10902.0", "malformed"),
+        ("10902.0", "10900.7", "ambiguous"),
+        ("0", "10902.0", "malformed"),
+    ],
+)
+def test_native_quote_failure_never_enables_execution(
+    monkeypatch, capsys, bid, offer, status
+):
+    market = deepcopy(MARKET)
+    if bid is not None:
+        market["snapshot"]["bid"] = bid
+    if offer is not None:
+        market["snapshot"]["offer"] = offer
+    client, _ = client_for(*responses(market=market))
+    configure(monkeypatch, client)
+    assert ig_broker_probe.main(["execution-evidence"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["market"]["native_bid"]["status"] == status
+    readiness = report["mini_execution_contract"]
+    assert readiness["status"] == "incomplete"
+    assert readiness["broker_write_authorized"] is False
+    assert "native_bid_offer_unavailable" in readiness["blockers"]
