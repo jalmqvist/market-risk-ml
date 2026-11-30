@@ -659,12 +659,23 @@ The operator-selected first execution candidate is **EUR/USD Mini**
 `CS.D.EURUSD.CEEM.IP`, distinct from the earlier standard-CFD
 `CS.D.EURUSD.CEE.IP`. The authenticated read-only Mini API capture
 confirms 10,000 EUR contract size, USD 1/pip/contract, compatible margin
-bands and current `TRADEABLE` status. A non-submitting 0.10-contract
+bands and `TRADEABLE` status at capture. A non-submitting 0.10-contract
 BUY ticket shows 100-point ordinary stop/limit, indicative USD 10
 loss/gain, and USD 36.31 / SEK 372.68 margin. These observations do
 not prove API order-size increments, native stop serialization, funds or
 operational approval. Keep the standard-CFD C3A arithmetic unchanged.
 [Mini product and ticket audit](audit/MRML_B2_S4C3B_EURUSD_MINI_TICKET_EVIDENCE.md)
+
+**B2-S4C3C — EUR/USD Mini execution contract (offline implemented).**
+The [Mini product profile and Decimal helpers](../src/mrml/data/ig_eurusd_mini.py)
+reproduce 1,000 EUR exposure, USD 0.10 per conventional pip and USD 10
+indicative gross loss for 0.10 contracts and 100 conventional pips. USD
+margin formulas require explicit inputs, including Tier 1 applicability
+for the ordinary-stop comparison. Opening normalization remains incomplete
+pending verified API size increment or precision, native quote and stop
+conversion, current executable quotes and dealing status, verified SEK
+conversion and account-currency margin, fresh authenticated account-wide
+exposure and authenticated operator approval.
 
 **Prototype v0.1 pre-release gate (manual IG demo lifecycle).** The first
 working pre-release requires: (1) reviewed native EUR/USD Mini trade size and
@@ -681,12 +692,12 @@ is required. Preserve a minimal per-order size, stop, funds/margin and
 duplicate-exposure gate even though comprehensive risk management is deferred.
 [Readiness inventory and acceptance sequence](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md).
 
-**Next bounded steps:** C3C Mini-specific reviewed product profile and
-pure offline arithmetic; D2A local operator issuer/PAM and database
+**Next bounded steps:** Verify the remaining Mini dealing and margin inputs;
+assess D2A local operator issuer/PAM and database
 privilege feasibility; then D2B
 protected approval issuance, trusted broker acquisition and atomic
 authorization/claim admission, one-shot opening, and verified separate close.
-D2A and C3B can proceed independently. Do not equate issuer design, offline
+D2A can proceed alongside Mini API verification. Do not equate issuer design, offline
 `ADMISSIBLE` fixtures, or historical preparatory claims with execution
 authority.
 
