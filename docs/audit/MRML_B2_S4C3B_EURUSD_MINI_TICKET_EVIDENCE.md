@@ -129,6 +129,8 @@ not a blanket replacement of `100000` with `10000` in standard helpers.
 Trusted operational admission, authenticated operator issuance and
 broker-write transport remain disabled.
 
-**Next separate milestone:** B2-S4C3C reviewed Mini product profile
-and pure offline Decimal validation, then D2A local issuer feasibility
-in parallel. No credentialed mutation is authorized by this audit.
+**B2-S4C3C implementation:** The offline Mini contract reproduces the
+conventional-pip economics. `normalize_open` reports the evidence
+required for operational normalization.
+[Mini product profile and helpers](../../src/mrml/data/ig_eurusd_mini.py).
+D2A local issuer feasibility remains a separate milestone.
