@@ -67,13 +67,11 @@ These checkpoints are a planning estimate, not evidence that a broker write
 has succeeded. C3B and D2A may run in parallel; the remainder is largely
 serial because execution and close depend on trusted upstream contracts.
 
-1. **C3B observed; C3C remaining.** The EUR/USD Mini account-specific
-   read-only API and non-submitting BUY ticket are documented in the C3B
-   audit. Implement a narrowly scoped, explicitly parameterized Mini
-   product profile with pure offline arithmetic, without changing C3A's
-   standard-contract helper or assuming order-API size increments,
-   stop-distance serialization or SEK conversion. No order submission;
-   unresolved size/stop/margin semantics block B3.
+1. **C3B observed and C3C partially implemented.** The offline Mini
+   assessment checks IG REST v2 size precision and tracks native bid/offer
+   and local observation age. Executable size increments, native quote and
+   stop conversions, and account-specific SEK margin remain unresolved.
+   These gaps block B3. [C3C evidence matrix](MRML_B2_S4C3B_EURUSD_MINI_TICKET_EVIDENCE.md#c3c-offline-request-assessment)
 2. **D2A/D2B1 — protected identity separation and local authentication.**
    Implemented and maintainer-tested for the restricted runner and issuer-check
    command; extended negative-path validation remains applicable to the issue

@@ -328,10 +328,14 @@ def test_full_confirmation_persists_approval_without_execution_claim(issuer_db):
     authorization_id, expires_at = confirm_one(journal, read, rendered.append)
     assert authorization_id == UUID(intent.authorization_id)
     with owner.connect() as conn:
-        approval = conn.execute(
-            text("SELECT * FROM execution_approvals WHERE authorization_id = :id"),
-            {"id": authorization_id},
-        ).mappings().one()
+        approval = (
+            conn.execute(
+                text("SELECT * FROM execution_approvals WHERE authorization_id = :id"),
+                {"id": authorization_id},
+            )
+            .mappings()
+            .one()
+        )
         assert approval["intent_id"] == intent.id
         assert approval["canonical_request"] == intent.canonical_request
         assert approval["fingerprint"] == intent.fingerprint

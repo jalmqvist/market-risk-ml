@@ -163,3 +163,38 @@ The report is diagnostic only; it does not persist requests, consume
 approvals or access any broker order-submission endpoint. Tests use
 synthetic broker responses. Running a fresh diagnostic does not establish
 that an order can be executed at the captured quote.
+
+## C3C offline request assessment
+
+REST specification reviewed 2026-11-30 for
+[POST /positions/otc v2](https://labs.ig.com/reference/positions-otc.html)
+and [GET /markets/{epic} v2](https://labs.ig.com/reference/markets-epic.html).
+The observations below come from the reviewed demo captures and ticket
+described above. Request constraints come from the REST specification.
+
+| Contract property | Observed | Documented | Verified for execution | Remaining blocker |
+| --- | --- | --- | --- | --- |
+| Identity and contract | Demo API identifies `CS.D.EURUSD.CEEM.IP`, `CURRENCIES`, and `CONTRACTS`. Reviewed Mini economics give 10,000 EUR per contract and USD 1 per conventional pip per contract. | POST v2 requires an EPIC and expiry. | Product identity and conventional arithmetic only. | Confirm current instrument terms and permissions for the exact request. |
+| Size | Demo market metadata supplies no size increment or accepted precision. Web ticket accepted 0.10 in a preview. | POST v2 requires a numeric `size` with at most 12 decimal places. | General schema constraint. | Mini contract increment, usable precision, size minimum and accepted quantities. |
+| Native quote | Demo v2 evidence preserves numeric `snapshot.bid` and `snapshot.offer` and local receipt time. | GET v2 describes native bid, offer, decimal places, scaling, delay and update time. BUY references offer and SELL references bid. | Native snapshot fields only. | Establish broker-side quote age and Mini price scaling, tick size and executable reference price. Local receipt age cannot establish quote age. |
+| Ordinary stop distance | Demo API ordinary minimum reported as 2.0 POINTS. The web BUY ticket showed a distance input. | POST v2 has numeric `stopDistance` and `stopLevel`. Only one may be supplied. An attached stop requires `forceOpen=true`. | Schema constraints only. | Exact mapping from conventional pips to REST distance, reference quote, applicable limits, increment and rounding. |
+| Ordinary stop level | The reviewed capture establishes no accepted absolute stop level. | POST v2 describes `stopLevel` as a stop level and leaves its Mini-specific encoding and rounding unspecified. | Schema field only. | Map USD/EUR to the native absolute stop level and verify side, tick and boundary rules. |
+| Stop flags | The web ticket exposed an ordinary stop. | `guaranteedStop` is required. An ordinary fixed stop uses `guaranteedStop=false` and `trailingStop=false`, with no trailing increment. | Schema constraints only. | Verify acceptance of the attached stop for the exact Mini request. |
+| Market order | A demo capture showed `TRADEABLE`. | `MARKET` omits `level` and `quoteId`. IG uses its price at booking. A protective stop requires force-open, which opens a new position rather than netting existing exposure. | Schema constraints only. | Confirm current market-order, force-open and dealing eligibility. A snapshot is a diagnostic reference. |
+| Currency and margin | Demo account currency SEK. API and ticket show USD-denominated bands of 3.33%, 3.33%, 3.33% and 15%. The web margin preview is historical. | POST v2 requires `currencyCode` from the instrument's available currencies. This field describes the order currency. | Offline USD formulas with explicit inputs. | Establish the exact account, eligible order currency, available funds, aggregate exposure, applied tiers, and broker FX source, side, markup and rounding. |
+
+The [offline assessment](../../src/mrml/data/ig_eurusd_mini_assessment.py)
+accepts positive finite Decimal values, an explicit ordinary stop mode and
+a dated native Mini snapshot when available. Excess significant fractional
+digits in size are rejected. The original quantities, stop values and
+native quote digits are retained. The proposal and native quote are
+diagnostic evidence. Stop conversion and serialization remain blocked
+in both modes. The existing `normalize_open()` continues to refuse.
+
+The existing conventional-pip and USD margin formulas use independently
+established units. A supplied formula amount can be converted with an
+explicitly sourced, dated SEK/USD rate. The converted amount is arithmetic
+only. The demo margin schedule retains 15% as the observed top tier.
+Execution margin and account funds remain unresolved. C3C remains open.
+The planned demo OPEN and separate full CLOSE remain subject to their
+own exact-action approvals. [D2B2 design](MRML_B2_S4D2B2_EXACT_ACTION_APPROVAL.md)
