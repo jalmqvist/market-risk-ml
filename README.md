@@ -16,11 +16,14 @@ credentialed EUR/USD product evidence and offline contract/margin arithmetic;
 B2-S4D1 specifies, but does not implement, authenticated operator approval.
 Nonempty broker transaction responses, an IG order-writing adapter, trusted
 admission and actual opening/closing remain **unverified/unimplemented**.
-The first pre-release target is one manual, separately authorized **demo
-OPEN and full CLOSE**, with independent confirmation/readback and durable
-reconciliation. Full portfolio risk, MPML recommendations and DL integration
+The selected first execution product is **EUR/USD Mini**
+`CS.D.EURUSD.CEEM.IP` (documented Mini API and non-submitting ticket evidence
+on 2026-11-30). The first pre-release target is one manual, separately
+authorized **demo OPEN and full CLOSE**, with independent
+confirmation/readback and durable reconciliation. Full portfolio risk, MPML recommendations and DL integration
 are later milestones; minimum broker safety checks remain prerequisites.
-See [prototype readiness](docs/audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md).
+See [prototype readiness](docs/audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md)
+and [Mini C3B evidence](docs/audit/MRML_B2_S4C3B_EURUSD_MINI_TICKET_EVIDENCE.md).
 
 [Roadmap](docs/ROADMAP.md) · [Current architecture](docs/ARCHITECTURE.md) ·
 [B2-S3 account-gate audit](docs/audit/MRML_B2_S3_ACCOUNT_GATE_RECOVERY.md)
