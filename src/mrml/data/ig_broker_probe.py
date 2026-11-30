@@ -163,7 +163,10 @@ def _execution_summary(capture: IGExecutionCapture) -> tuple[str, dict[str, Any]
         "sek_margin_conversion_unverified",
         "exact_request_approval_and_admission_not_evaluated",
     ]
-    if market.native_bid.status != "available" or market.native_offer.status != "available":
+    if (
+        market.native_bid.status != "available"
+        or market.native_offer.status != "available"
+    ):
         contract_blockers.append("native_bid_offer_unavailable")
     if market.market_status.value != "TRADEABLE":
         contract_blockers.append("market_not_tradeable_at_capture")
