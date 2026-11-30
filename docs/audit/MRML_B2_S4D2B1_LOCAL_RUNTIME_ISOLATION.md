@@ -1,7 +1,8 @@
 # MRML B2-S4D2B1 — Protected local runtime and credential isolation
 
-**2026-11-30. Deployment profile prepared. Workstation isolation and
-reauthentication pending.**
+**2026-11-30. Deployment profile merged (PR #31). Maintainer verified the
+restricted runner installation and selected OS/database isolation checks;
+issuer sudo/PAM authentication remains unverified.**
 
 The maintainer verified Ubuntu 24.04, Python 3.12, an active local X11
 session with TTY input and output, and availability of sudo and loginctl.
@@ -15,8 +16,10 @@ SQLAlchemy, journal reads and intent inserts, and denials for claim
 inserts, Alembic metadata, schema/database creation and role assumption.
 The read-only database role `mrml_issuer` remains `NOLOGIN`.
 
-These are maintainer observations. This PR prepares files and tests in a
-managed environment. It applies no workstation changes.
+The original PR #31 prepared the deployment without applying workstation
+changes. The following separately operator-controlled installation and checks
+were subsequently reported by the maintainer; these are workstation reports,
+not CI or independently witnessed authentication events.
 
 ## Identities and credential locations
 
@@ -187,6 +190,66 @@ ownership and mode checks, missing credentials, fixed invocation and
 terminal rejection with synthetic inputs. The database privilege suites
 run against disposable PostgreSQL. Workstation UID isolation, effective
 sudo/PAM behavior and OS credential access require the checks above.
+
+
+## Workstation deployment checkpoint — 2026-11-30
+
+**Status: runner deployed and fixed database-only command passed; issuer
+reauthentication NOT verified; no operational approvals or broker writes.**
+
+Maintainer-reported observations:
+
+| Surface | Verified observation |
+| --- | --- |
+| Host | Ubuntu 24.04, local interactive X11/TTY, Python 3.12 |
+| Accounts | `mrml-runner` UID 995 / private GID 981; `mrml-issuer` UID 994 / private GID 980; no secondary groups in `id` output |
+| Launcher | `/opt/mrml/bin/mrml-local` root-owned mode 0755, with root-owned non-writable ancestors |
+| Directories | `/etc/mrml/runtime` root:`mrml-runner` 0710; `/etc/mrml/issuer` root:`mrml-issuer` 0710 |
+| Python | `mrml==0.1.0` non-editable at `/opt/mrml/venv/lib/python3.12/site-packages`; local-wheelhouse `--no-index` install succeeded; `pip check` found no broken requirements |
+| Credential | `/etc/mrml/runtime/pgpass` `mrml-runner:mrml-runner` 0400; runner can read, issuer cannot |
+| Runner | `sudo -u mrml-runner -- /usr/bin/env -i /opt/mrml/bin/mrml-local status` succeeded for Mini `CS.D.EURUSD.CEEM.IP`; returned no stored attempts/observations, not a live IG query |
+| Negative access checks | Runner denied access to administrator and issuer directories and protected installation writes; issuer denied access to runtime credential, administrator directory and installation writes |
+| Docker | Host socket `root:docker` 0660; both service UIDs failed `docker info` with sanitized environment |
+| Workstation administrator | Developer/operator `almqvist` remains in `sudo` and `docker` by explicit preference; normal Docker use must remain unchanged |
+
+PostgreSQL 16 `mrml` was initialized to revision `0008_successive_claims`
+(22 public tables). Restricted `mrml_runtime` login succeeded through
+psql and SQLAlchemy with SELECT on journal tables, INSERT on intents and
+relevant evidence, no INSERT on execution claims and no SELECT on
+`alembic_version`. `mrml_issuer` remains NOLOGIN. Backups of `mrml`
+and historical `mrml_a3_s3` restored in an isolated PostgreSQL 16
+container; historical comparison `0004_ig_gap_revisit|14|4|4|2|1`
+matched. PostgreSQL's container was recreated with original volume
+`market-risk-ml_mrml-postgres-data` and host binding `127.0.0.1:5432`;
+post-recreation revisions `0008_successive_claims` and
+`0004_ig_gap_revisit` were confirmed. Neither database was targeted
+for changes during C3–C6 runner deployment.
+
+**Trust model decision:** The local developer account is a *trusted
+administrator and human operator*, not an unprivileged security principal.
+It retains unrestricted maintenance/Docker privileges. The v0.1 boundary
+is between ordinary MRML runner processes and protected issuer/administrator
+resources, **not** protection against deliberate malicious host
+administration. Never describe root/sudo/Docker administrator access as
+cryptographically or technically constrained by this deployment. Do not
+require a second interactive operator account for v0.1.
+
+**Remaining C7 evidence:** inspect effective sudoers and PAM rules; verify
+fresh authentication at every invocation, immediate repeat prompt,
+noninteractive/redirected/headless rejection and exact fixed-command
+policy. No sudoers policy installation, issuer invocation or fresh
+reauthentication check is yet reported. Review all ancestor paths, imported
+Python dependencies, explicit ACLs and alternate administrative socket
+paths before declaring full isolation. No issuer approval credential exists,
+no operational approval is issued, and broker dispatch remains disabled.
+
+**Next local action (read-only):** inspect `sudo -V`,
+`sudo -l -U almqvist`, `sudo -l -U mrml-runner`,
+`sudo -l -U mrml-issuer`, sudoers file metadata and existing MRML
+sudo policy. Review sensitive configuration locally; share only the
+relevant effective policy and redacted results. Do not install
+`deploy/local/issuer.sudoers.example` until that inspection has been
+reviewed and explicitly approved.
 
 ## Rollback and D2B2 gate
 
