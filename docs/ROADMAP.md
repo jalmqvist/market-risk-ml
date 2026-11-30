@@ -702,11 +702,19 @@ verifying the local terminal, runner and issuer separation, and database
 privileges.
 [Local authentication feasibility audit](audit/MRML_B2_S4D2A_LOCAL_AUTH_FEASIBILITY.md).
 
-**B2-S4D2A-DB — Restricted PostgreSQL roles (provisioning prepared).**
+**B2-S4D2A-DB — Restricted PostgreSQL roles (provisioning prepared; workstation inventory updated 2026-11-30).**
 The reviewed PostgreSQL 16 profile separates database maintenance from
 ordinary runtime and reserves a read-only, NOLOGIN issuer role. The
-workstation cutover and verification remain operator-controlled.
-[PostgreSQL privilege runbook](audit/MRML_B2_S4D2A_POSTGRES_ROLES.md).
+workstation's *`mrml` database* currently has no tables; a **different**
+`mrml_a3_s3` database remains at `0004_ig_gap_revisit` with historical
+market-data/ingestion state. The latter is not the v0.1 execution target and
+must be preserved unchanged. Backups of both databases were reported complete,
+but a restore rehearsal has **not** been verified. The next controlled step
+is restore rehearsal, followed by admin-run Alembic initialization of
+**`mrml` only** to `0008_successive_claims`, role provisioning **only on
+`mrml`**, and verified restricted-runtime cutover. No workstation migrations,
+role changes or Compose recreation have been reported complete.
+[PostgreSQL privilege runbook and authoritative database mapping](audit/MRML_B2_S4D2A_POSTGRES_ROLES.md).
 
 **Next bounded steps:** Verify the Mini dealing and margin inputs alongside
 the D2A workstation checks. Then implement protected approval issuance in

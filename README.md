@@ -87,14 +87,34 @@ docker compose ps
 docker compose down
 ```
 
-The service uses Postgres 16, a named persistent volume, a loopback-only
-host port, and a readiness healthcheck. After starting the database, apply
-the current Alembic schema through `0008_successive_claims`. Supply the
-separate maintenance connection to Alembic in its process environment.
+The Compose service runs PostgreSQL 16 with a named persistent volume and
+readiness healthcheck. **Starting the container does not initialize an
+application database or apply Alembic.** In the maintainer's 2026-11-30
+inventory, the existing `mrml` database had **no tables**, whereas the
+separate `mrml_a3_s3` database was at `0004_ig_gap_revisit` and had historical
+IG ingestion/market-data records. The databases are distinct within the same
+container and volume: `mrml` is the intended **v0.1 execution-platform**
+database; `mrml_a3_s3` is **retained historical data** and must not be
+upgraded, provisioned, dropped or used as the runtime target by accident.
+[Verified workstation inventory and next gates](docs/audit/MRML_B2_S4D2A_POSTGRES_ROLES.md#verified-workstation-database-inventory-2026-11-30).
+
+Before migrations, confirm **which database** both the administrator's
+Alembic connection and the future runtime connection target. After the
+backup/restore rehearsal, initialize **`mrml` only** through
+`0008_successive_claims` with the separate maintenance identity; verify the
+revision before running role provisioning. The example below is a maintenance
+operation, **not an instruction to run it with the restricted runtime URL**:
 
 ``` sh
+# Set MRML_DATABASE_URL to the private administrator connection for mrml,
+# then explicitly verify that the target is mrml before executing:
 alembic upgrade head
 ```
+
+The committed Compose port mapping is localhost-only, but the workstation's
+already-running container was still bound to all interfaces on 2026-11-30.
+That change takes effect only after a separately reviewed container recreation
+with the original volume preserved.
 
 For fresh or existing workstation databases, follow the
 [restricted PostgreSQL deployment runbook](docs/audit/MRML_B2_S4D2A_POSTGRES_ROLES.md)
