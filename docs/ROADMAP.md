@@ -1,6 +1,6 @@
-# MRML Roadmap (v0.8, status updated 2026-11-30)
+# MRML Roadmap (v0.9, status reconciled 2026-11-30)
 
-> **Current status (2026-11-28):** Milestone A's bounded IG demo source-only ingestion and PostgreSQL readback are verified. B0–B2 establish the read-only and offline persistence/gate/reconciliation foundation. B2-S4C1–C3A record credentialed EUR/USD product evidence and offline contract arithmetic; D1 records a proposed operator-authorization architecture, not an operational issuer. No MRML broker order has been opened or closed. Native executable size/stop/quote rules, account-currency margin calculation, authenticated operator issuance, trusted transactional admission, one-shot broker transport and safe successive full-close admission remain incomplete. The **first pre-release** is a manual, demo-only OPEN → verified readback → independently authorized full CLOSE → final reconciliation. Comprehensive portfolio risk, MPML recommendations and DL integration are later. [Pre-release readiness](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md).
+> **Current status (2026-11-30, through merged PR #37):** Milestone A's bounded IG demo source-only ingestion and PostgreSQL readback are verified. B0–B2 provide the offline journal, gate and reconciliation foundation. EUR/USD Mini (`CS.D.EURUSD.CEEM.IP`) is the selected v0.1 execution candidate; C3C has an offline Decimal/evidence assessment, but native executable size/stop/quote rules and SEK margin admission are not yet established. D2B1 protected local runtime and D2B2 exact-action issuance are implemented; maintainer-reported workstation negative-path checks passed, while positive installed issuance is unverified. E1's immutable, owner-only PostgreSQL approval-consumption/reservation ledger (migration `0010`) is merged and tested on disposable PostgreSQL; deployment of `0010` to the actual platform database has **not** been confirmed (last reported there: `0009`). E1 reservations **do not** grant dispatch authority. Trusted broker evidence and admission (E2), one-shot OPEN (B3), separately approved full CLOSE (B4), and end-to-end reconciliation remain pending. **Zero IG orders have been opened or closed through MRML.** The first pre-release remains a manual, demo-only OPEN → verified readback → independently authorized full CLOSE → final reconciliation. MPML, MSML, comprehensive risk and GUI work are later. [Pre-release readiness](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md).
 
 ## Scope baseline and guiding principle (v0)
 
@@ -447,7 +447,7 @@ are ephemeral and must be managed in memory. There is no live endpoint option
 in v0. A1-IG loads local `.env` values at its CLI boundary, with exported
 environment variables taking precedence.
 
-## Delivery plan: manual demo prototype first (updated 2026-11-28)
+## Delivery plan: manual demo prototype first (status reconciled 2026-11-30)
 
 The previous strategy-integration-first sequence remains superseded. The
 critical path is to establish a minimal real **IG demo trading platform**, then
@@ -647,11 +647,12 @@ support.
   controlled-risk differences remain unresolved.
   [Contract reconciliation audit](audit/MRML_B2_S4C3A_CONTRACT_RECONCILIATION.md)
 
-- **B2-S4D1 — Exact-action operator authorization (design merged; not implemented).**
-  Defines a protected local issuer, separate OPEN and CLOSE approvals,
-  and a future paired consumption/claim transaction. D2 must verify
-  deployment-specific authentication and issuer isolation. Operational
-  issuance, consumption and broker dispatch remain deferred.
+- **B2-S4D1 — Exact-action operator authorization (design implemented through D2B2 and E1).**
+  Defines the independently authenticated protected issuer and separate
+  OPEN/CLOSE approval records. D2B2 implements issuance and E1 provides
+  a non-dispatchable consumption/reservation ledger. Full operational
+  admission, positive deployed issuance verification, and broker dispatch
+  remain pending.
   [Operator authorization design](audit/MRML_B2_S4D1_OPERATOR_AUTHORIZATION_DESIGN.md)
 
 **B2-S4C3B — EUR/USD Mini web/API verification (read-only and ticket preview).**
@@ -666,16 +667,20 @@ not prove API order-size increments, native stop serialization, funds or
 operational approval. Keep the standard-CFD C3A arithmetic unchanged.
 [Mini product and ticket audit](audit/MRML_B2_S4C3B_EURUSD_MINI_TICKET_EVIDENCE.md)
 
-**B2-S4C3C — EUR/USD Mini execution contract (offline implemented).**
+**B2-S4C3C — EUR/USD Mini execution contract (offline implemented; broker acceptance unresolved).**
 The [Mini product profile and Decimal helpers](../src/mrml/data/ig_eurusd_mini.py)
 reproduce 1,000 EUR exposure, USD 0.10 per conventional pip and USD 10
-indicative gross loss for 0.10 contracts and 100 conventional pips. USD
-margin formulas require explicit inputs, including Tier 1 applicability
-for the ordinary-stop comparison. Opening normalization remains incomplete
-pending verified API size increment or precision, native quote and stop
-conversion, current executable quotes and dealing status, verified SEK
-conversion and account-currency margin, fresh authenticated account-wide
-exposure and authenticated operator approval.
+indicative gross loss for 0.10 contracts and 100 conventional pips. The
+[offline request assessment](../src/mrml/data/ig_eurusd_mini_assessment.py)
+(PR #36) validates exact positive Decimal terms and the documented general
+REST v2 12-decimal size limit, preserves native bid/offer evidence and local
+receipt age (PR #35), and reports unresolved conversions rather than producing
+an executable order request. USD margin algebra and sourced-rate SEK conversion
+are **arithmetic only**. Broker size increment/accepted precision, native quote
+scale and broker update age, stop distance/level mapping, current executable
+dealing, account-specific SEK margin/funds and operational admission remain
+unverified. `normalize_open()` still refuses.
+[Mini evidence matrix](audit/MRML_B2_S4C3B_EURUSD_MINI_TICKET_EVIDENCE.md#c3c-offline-request-assessment).
 
 **Prototype v0.1 pre-release gate (manual IG demo lifecycle).** The first
 working pre-release requires: (1) reviewed native EUR/USD Mini trade size and
@@ -692,19 +697,22 @@ is required. Preserve a minimal per-order size, stop, funds/margin and
 duplicate-exposure gate even though comprehensive risk management is deferred.
 [Readiness inventory and acceptance sequence](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md).
 
-**B2-S4D2A — Local operator authentication feasibility.**
-The maintainer verified Ubuntu 24.04, a local interactive X11 session,
-and availability of sudo and loginctl. Fresh per-invocation
-reauthentication and separation of the runner and issuer remain to be
-verified on the workstation.
+**B2-S4D2A — Local operator authentication feasibility (implemented further in D2B1/D2B2).**
+The maintainer verified the required local interactive session and sudo/PAM
+availability. Later D2B1/D2B2 checks established distinct protected runtime
+and issuer identities and fresh password prompting on tested commands.
+Broader alternate-session, ACL and socket routes remain unverified.
 [Local authentication feasibility audit](audit/MRML_B2_S4D2A_LOCAL_AUTH_FEASIBILITY.md).
 
 **B2-S4D2A-DB — Restricted PostgreSQL roles (workstation cutover verified by maintainer).**
-PostgreSQL 16 uses the original volume and the loopback host binding.
-The platform database `mrml` is at `0008_successive_claims`, the
-restricted login was verified, and the issuer is read-only and NOLOGIN.
-The historical `mrml_a3_s3` remains at `0004_ig_gap_revisit`. Both
-backups were restored on a disposable PostgreSQL 16 instance.
+PostgreSQL 16 uses the existing volume and loopback host binding.
+The platform database `mrml` was subsequently upgraded through
+`0009_exact_action_approvals`; dedicated issuer login was explicitly
+activated with restricted permissions, while runtime remains unable to issue
+approvals or reserve dispatch. E1 migration `0010_execution_reservations`
+is merged and disposable-PostgreSQL tested, **not yet confirmed deployed**
+to `mrml`. The historical `mrml_a3_s3` remains at
+`0004_ig_gap_revisit` and must not be modified.
 [PostgreSQL privilege runbook](audit/MRML_B2_S4D2A_POSTGRES_ROLES.md).
 
 **B2-S4D2B1 — Protected local runtime (reported acceptance checks passed).**
@@ -714,23 +722,42 @@ prompts and interactive refusal cases. ACLs, alternate sockets and broader
 session-boundary properties remain unverified.
 [Local runtime deployment and verification](audit/MRML_B2_S4D2B1_LOCAL_RUNTIME_ISOLATION.md).
 
-**B2-S4D2B2 — Authenticated exact-action issuance (implemented; deployment pending).**
-The fixed issuer confirms one canonical committed Mini intent and writes an
-immutable, short-lived approval through a dedicated PostgreSQL interface.
-The workstation issuance migration, credential and sudo policy require
-separate operator-controlled deployment and verification.
+**B2-S4D2B2 — Authenticated exact-action issuance (deployed, negative paths verified).**
+The fixed protected issuer confirms one canonical committed Mini intent and
+writes an immutable short-lived approval through a dedicated PostgreSQL
+interface. The maintainer reported successful local deployment of revision
+`0009`, issuer authentication, protected configuration and the fixed sudo
+command, including password prompting and invalid/noninteractive/redirected
+refusals. **Positive issuance through that deployed workstation command
+remains unverified**; disposable PostgreSQL positive tests do not replace it.
+No approval is authority to send a broker order.
 [Exact-action approval audit](audit/MRML_B2_S4D2B2_EXACT_ACTION_APPROVAL.md).
 
-**B2-S4E1 — Atomic approval consumption and reservation foundation.**
-PostgreSQL records a single exact-action consumption and reservation in
-one immutable row, using the account lock, a checked gate revision and
-the database clock. The owner-only path has no authenticated broker
-evidence or dispatch authority. Ambiguous commits require exact readback
-or operator review. [Reservation and admission audit](audit/MRML_B2_S4B_PRE_EXECUTION_ADMISSION.md#b2-s4e1-reservation-foundation).
+**B2-S4E1 — Atomic approval consumption and reservation foundation (merged PR #37; disposable PostgreSQL verified).**
+Migration `0010_execution_reservations` records a single exact-action
+consumption/reservation in an immutable row, using an account lock, checked
+gate revision and database clock. PostgreSQL uniqueness and read-only
+uncertain-commit recovery were tested with concurrency and role denials. The
+ledger is owner-only and disconnected from dispatch; gate *revision* agreement
+does **not** establish an unrestricted gate. Existing E1 reservations have no
+trusted broker-evidence identities and must never be retroactively promoted
+to dispatch authority. Deployment to the platform database is unconfirmed.
+[Reservation and admission audit](audit/MRML_B2_S4B_PRE_EXECUTION_ADMISSION.md#b2-s4e1-reservation-foundation).
 
-**Next bounded steps.** Verify the remaining Mini dealing and margin inputs
-and positive workstation issuance. Bind authenticated broker evidence to
-a separate operational admission transaction before enabling transport.
+**B2-S4E2 — Trusted broker acquisition and operational admission (next; not implemented).**
+Bind authenticated IG demo session/account identity, complete fresh account-wide
+positions and working orders, current Mini dealing and verified executable
+size/stop/quote constraints, account-currency funds and margin evidence,
+actual gate blockers, and the exact approved request to an atomic durable
+operational decision and claim. The existing offline `REFUSED`/`INCOMPLETE`
+evaluator is not dispatch authority. E2 must not promote old owner-only E1
+reservations or accept caller-asserted trust. Split read-only acquisition from
+transactional admission as needed; do not enable broker writes prematurely.
+
+**Next bounded steps.** Reconcile the deployed PostgreSQL schema after review;
+verify positive workstation issuance privately; resolve the Mini executable
+quantity/stop/SEK-margin evidence alongside E2's trusted acquisition; then
+review operational admission before B3 one-shot transport.
 
 **B3 — First controlled IG demo opening (planned; not authorized).**
 After B2-S4 readiness passes, implement and separately authorize one bounded,
