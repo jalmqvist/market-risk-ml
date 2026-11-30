@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import test_account_gate as gate_fixtures
@@ -305,3 +305,59 @@ def test_confirmation_renders_before_issuing_one_bound_action():
 
     assert confirm_one(FakeIssuer(), read, shown.append)[0] == reservation
     assert issued == [presented]
+
+
+def test_full_confirmation_persists_approval_without_execution_claim(issuer_db):
+    """Real issuer journal + confirmation, disposable PostgreSQL, no broker writes."""
+    owner, runner, issuer = issuer_db
+    intent = opening(GateJournal(runner))
+    journal = ApprovalJournal(issuer, account=ACCOUNT.account_id, operator=OPERATOR)
+    rendered = []
+
+    def read(prompt, _deadline):
+        if prompt == "Committed intent UUID: ":
+            return str(intent.id)
+        assert len(rendered) == 1
+        assert intent.canonical_request in rendered[0]
+        assert intent.fingerprint in rendered[0]
+        assert prompt.startswith("To confirm this exact action, type OPEN ")
+        return prompt.removeprefix("To confirm this exact action, type ").removesuffix(
+            ": "
+        )
+
+    authorization_id, expires_at = confirm_one(journal, read, rendered.append)
+    assert authorization_id == UUID(intent.authorization_id)
+    with owner.connect() as conn:
+        approval = conn.execute(
+            text("SELECT * FROM execution_approvals WHERE authorization_id = :id"),
+            {"id": authorization_id},
+        ).mappings().one()
+        assert approval["intent_id"] == intent.id
+        assert approval["canonical_request"] == intent.canonical_request
+        assert approval["fingerprint"] == intent.fingerprint
+        assert approval["account_id"] == ACCOUNT.account_id
+        assert approval["operator"] == OPERATOR
+        assert approval["operation"] == "OPEN"
+        assert approval["confirmation"] == "CONFIRMED"
+        assert approval["expires_at"] == expires_at
+        assert approval["expires_at"] <= approval["issued_at"] + timedelta(minutes=5)
+        assert conn.scalar(text("SELECT count(*) FROM execution_claims")) == 0
+
+
+def test_wrong_confirmation_persists_nothing_on_disposable_database(issuer_db):
+    owner, runner, issuer = issuer_db
+    intent = opening(GateJournal(runner))
+    journal = ApprovalJournal(issuer, account=ACCOUNT.account_id, operator=OPERATOR)
+    rendered = []
+
+    def read(prompt, _deadline):
+        if prompt == "Committed intent UUID: ":
+            return str(intent.id)
+        return "REFUSE"
+
+    with pytest.raises(ApprovalRefused, match="confirmation refused"):
+        confirm_one(journal, read, rendered.append)
+    assert len(rendered) == 1
+    with owner.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM execution_approvals")) == 0
+        assert conn.scalar(text("SELECT count(*) FROM execution_claims")) == 0

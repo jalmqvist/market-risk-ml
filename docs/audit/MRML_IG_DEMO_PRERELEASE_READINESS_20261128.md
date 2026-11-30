@@ -1,7 +1,7 @@
 # MRML IG demo prototype v0.1 pre-release readiness
 Baseline review: 2026-11-28, supplemented 2026-11-30 by operator-supplied
-Mini demo API and non-submitting ticket observations. Main branch status
-through PR #25. This is a **manual demo-trade platform** milestone,
+Mini demo API and non-submitting ticket observations. Implementation status through merged PR #33, with maintainer-reported
+local D2B2 deployment/negative-path checks recorded separately. This is a **manual demo-trade platform** milestone,
 not a portfolio risk or MPML strategy release.
 
 ## Selected initial execution product (2026-11-30)
@@ -46,9 +46,9 @@ multiple instruments/accounts and production operations are **not prerequisites*
 | Account and exposure | Credentialed account/session checks and empty positions/working-orders read; 2026-11-27 TRADEABLE, 2026-11-28 EDITS_ONLY | Need fresh trade-time data and tests against nonempty confirmed exposure |
 | EUR/USD economics | C1/C2/C3A established standard-CFD economics; C3B Mini capture and ticket show 10,000 EUR/contract, USD 1/pip/contract and an accepted 0.10 quantity in the web ticket | Mini executable API quantity lattice, bid/offer/stop normalization and applicable SEK initial-margin conversion remain unverified |
 | Account-specific margin | Operator web and API both show USD bands 3.33/3.33/3.33/15%, account currency SEK; web provides no-stop and ordinary-stop margin formulas | No validated operational account-currency margin estimator; public 6% top tier must not replace demo 15% |
-| Execution journal | B2-S1/S2 PostgreSQL immutable intent, preparatory claim, observations and replay; schema `0008_successive_claims` | Historical claims are **not** approval or permission to send; current database still rejects CLOSE/successor operational claims |
+| Execution journal | B2-S1/S2 PostgreSQL immutable intent, preparatory claim, observations and replay; platform database now at `0009_exact_action_approvals` (maintainer-reported) | Historical claims are **not** approval or permission to send; current database still rejects CLOSE/successor operational claims |
 | Recovery/gate | B2-S3/S4A offline gate and closing preparation; B2-S4B offline evaluator always REFUSED or INCOMPLETE | Need authenticated input provenance and transactionally guarded real admission; no trusted ADMISSIBLE path |
-| Operator approval | B2-S4D1 designed protected PAM-backed issuer, exact request, expiry <=5 min, immutable issuance/consumption | No verified workstation PAM isolation, issuance record, operator verification or atomic consumption |
+| Operator approval | D2B2 issuer-only exact-action approval issuance merged in PR #33; platform schema 0009 and protected issuance command deployed; negative-path workstation checks reported | Positive authenticated issuance through the deployed command is unverified; approval consumption and operational admission remain unimplemented |
 | IG broker mutation | Existing IG adapter read-only; nonempty confirmation and position response shapes unverified against the broker | Both OPEN and CLOSE transport, bounded one-shot send, confirmation/readback and uncertainties are unimplemented |
 | End-to-end operator CLI | Existing read-only diagnostics and individual persistence commands | Manual OPEN/CLOSE/status/reconcile CLI with sanitized audit acceptance remains unimplemented |
 | MPML and broad risk | Existing independent research adapters and risk scaffold | Reusable later, not blockers except the minimum executable safety checks above |
@@ -58,7 +58,8 @@ Evidence: [roadmap](../ROADMAP.md),
 [C2](MRML_B2_S4C2_EXECUTION_UNIT_SEMANTICS.md),
 [C3A](MRML_B2_S4C3A_CONTRACT_RECONCILIATION.md),
 [D1](MRML_B2_S4D1_OPERATOR_AUTHORIZATION_DESIGN.md),
-[offline admission](MRML_B2_S4B_PRE_EXECUTION_ADMISSION.md).
+[offline admission](MRML_B2_S4B_PRE_EXECUTION_ADMISSION.md),
+[D2B2 acceptance](MRML_B2_S4D2B2_EXACT_ACTION_APPROVAL.md).
 
 ## Proposed remaining integration checkpoints
 
@@ -73,13 +74,14 @@ serial because execution and close depend on trusted upstream contracts.
    standard-contract helper or assuming order-API size increments,
    stop-distance serialization or SEK conversion. No order submission;
    unresolved size/stop/margin semantics block B3.
-2. **D2A — protected operator-authentication feasibility.** Locally verify
-   the proposed PAM interaction, terminal handling, issuer/runner separation
-   and PostgreSQL roles. No privileged installation by CI or unattended
-   fallback. Simplify the design only after a security review.
-3. **D2B — independently authenticated approval issuance.** Implement
-   exact immutable intent binding, trusted human confirmation and finite
-   expiry. Keep consumption and dispatch disabled.
+2. **D2A/D2B1 — protected identity separation and local authentication.**
+   Implemented and maintainer-tested for the restricted runner and issuer-check
+   command; extended negative-path validation remains applicable to the issue
+   command and alternate-session/socket risks.
+3. **D2B2 — independently authenticated approval issuance.** Implemented and
+   deployed locally with effective grants and negative-path evidence. Confirm
+   positive, exact-action issuance before accepting the installed command.
+   Disposable PostgreSQL tests do not replace workstation acceptance.
 4. **Trusted acquisition and operational admission.** Bind active IG demo
    session, complete fresh account exposure, native rules, reviewed risk and
    margin evidence to the exact approved request; atomically consume approval
@@ -107,8 +109,8 @@ implemented or demonstrated**, and **0 of 1 full broker lifecycle has been
 completed**. Most supporting foundation is in place, but the missing pieces
 are safety-sensitive integration rather than small cosmetic tasks.
 
-The planning estimate is **roughly 6–8 focused implementation/verification
-increments after C3C/D2A**, depending on how much the trusted acquisition,
+The remaining work is roughly **5–7 focused implementation/verification
+increments from the D2B2 deployment checkpoint**, depending on how much the trusted acquisition,
 claim admission, write transport and close lifecycle need to be separated.
 This is **not a calendar estimate**. Count successful evidence-based acceptance
 gates, not file count, tests alone, or percent complete. Complexity may rise
