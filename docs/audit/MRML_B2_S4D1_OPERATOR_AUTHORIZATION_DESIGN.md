@@ -6,6 +6,16 @@ PostgreSQL. The first opening and its full close each require a fresh
 operator decision. This document specifies future interfaces and transaction
 invariants. D1 makes no runtime or schema changes.
 
+**D2B2 implementation update.** The issuer uses a fixed, fresh-authentication
+sudo policy followed by one committed intent selection, trusted rendering
+and exact-action confirmation. The launch ends after one action. This
+supersedes the render-before-authentication sequence proposed below.
+The immutable issuance record binds the operator and confirmed journal
+terms. Native dealing evidence and account-currency margin remain
+independent admission prerequisites. No consumer or operational claim
+path is implemented.
+[D2B2 implementation and acceptance](MRML_B2_S4D2B2_EXACT_ACTION_APPROVAL.md).
+
 ## What the current implementation establishes
 
 | Contract | What the record establishes | Where authority is missing |
