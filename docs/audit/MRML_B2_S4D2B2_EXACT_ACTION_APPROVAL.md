@@ -94,9 +94,23 @@ private runtime credential, database-only Mini status, tested path and Docker
 denials, fresh prompts on consecutive issuer-check calls and refusals for
 noninteractive operation, unexpected arguments and redirection. ACL coverage,
 alternate sockets and broader session-boundary properties remain unverified.
-The new issuance command, migration, credential and policy were not applied
-to that workstation. Synthetic confirmation tests and disposable database
-tests verify implementation behavior independently of OS authentication.
+The maintainer subsequently reported a successful platform database backup,
+migration to revision 0009, role provisioning, updated root-owned application
+installation, dedicated issuer database login and credential, and protected
+issuer configuration sourced from the existing local demo account setting.
+The effective issuer role can execute the issuance routine and SELECT approvals,
+but cannot INSERT approval rows or execution claims. The fixed issue-specific
+sudo policy parsed successfully. A fresh password prompt, an invalid-intent
+refusal, noninteractive refusal, extra-argument refusal, redirected input/output
+refusals, and zero recorded approvals were observed. These results have not
+been independently inspected on the workstation. Consecutive valid issue
+invocations, remote/alternate-principal denial, ACL/socket coverage, and a
+positive authenticated issuance through the deployed command remain unverified.
+
+Tests in this follow-up connect the real confirmation function to the real
+issuer journal and an isolated PostgreSQL cluster, asserting immutable
+scope/fingerprint/expiry and zero execution claims. The tests do **not** prove
+workstation PAM authentication or successful deployed positive issuance.
 
 Approvals have no consumer. Guarded admission, single-use consumption, broker
 transport and live trading remain outside this change.
