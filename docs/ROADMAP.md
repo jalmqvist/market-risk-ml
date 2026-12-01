@@ -758,10 +758,14 @@ the original exact-action approval and its unused status. Results are
 `REFUSED` or `INCOMPLETE` and carry no authority.
 [Operational evaluation audit](audit/MRML_B2_S4B_PRE_EXECUTION_ADMISSION.md#b2-s4e2b-trusted-operational-evaluation).
 
-**Next bounded steps.** Resolve Mini size, quote, stop and SEK margin
-requirements. Review a durable operational decision and claim contract
-that binds trusted evidence and one-time approval consumption atomically
-before B3 and the separately approved B4 successor.
+**Atomic admission contract (proposed).** Review the versioned design for
+one transaction binding trusted evidence, an original unused approval and
+one operational claim. Keep historical reservations and preparatory claims
+outside the operational lifecycle. Review the isolated admission service
+and restricted PostgreSQL API, durable commit recovery and the dispatch
+attempt marker. Implementation follows independent review and verified
+Mini size, quote, stop, SEK margin, funds and risk evidence.
+[Atomic admission contract](architecture/MRML_ATOMIC_ADMISSION_CONTRACT.md).
 [Mini verification matrix](audit/MRML_B2_S4C3C_MINI_EXECUTION_VERIFICATION.md).
 
 **B3 — First controlled IG demo opening (planned; not authorized).**

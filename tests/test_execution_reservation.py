@@ -276,6 +276,44 @@ def test_separate_close_approval_and_legacy_claim(issuer_db, monkeypatch):  # no
     assert row_count(owner) == 2
 
 
+def test_reservation_rolls_back_with_rejected_claim(issuer_db):  # noqa: F811
+    owner, runner, issuer = issuer_db
+    proposal = issued(runner, issuer)
+    params = {
+        "reservation": proposal.id,
+        "authorization": proposal.authorization_id,
+        "intent": proposal.intent_id,
+        "claim": uuid4(),
+    }
+    with pytest.raises(DBAPIError) as error, owner.begin() as conn:
+        decided_at = conn.scalar(
+            text("""
+                INSERT INTO execution_reservations
+                    (id, authorization_id, scope_id, gate_revision, decided_at)
+                SELECT :reservation, :authorization, scope_id, 0, clock_timestamp()
+                FROM execution_intents WHERE id = :intent
+                RETURNING decided_at
+            """),
+            params,
+        )
+        assert decided_at is not None
+        # The current schema has no operational claim path, even for the owner.
+        conn.execute(
+            text("""
+                INSERT INTO execution_claims
+                    (id, scope_id, intent_id, claim_number, claimed_at)
+                SELECT :claim, scope_id, id, 2, clock_timestamp()
+                FROM execution_intents WHERE id = :intent
+            """),
+            params,
+        )
+    assert error.value.orig.sqlstate == "23514"
+    assert "Account claim admission is unavailable" in str(error.value.orig)
+    assert row_count(owner) == 0
+    assert not GateJournal(runner).claim_history(ACCOUNT)
+    assert ReservationJournal(owner).reserve(proposal).binding == proposal
+
+
 def test_downgrade_refuses_reservation_history(issuer_db, isolated_db):  # noqa: F811
     owner, runner, issuer = issuer_db
     _, _, config = isolated_db

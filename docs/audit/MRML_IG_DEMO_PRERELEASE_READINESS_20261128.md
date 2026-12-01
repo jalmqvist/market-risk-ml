@@ -96,16 +96,22 @@ serial because execution and close depend on trusted upstream contracts.
    to check the actual gate, compare stored and fresh broker exposure, and
    verify the exact approval against the committed intent. Executable Mini
    size, quote, stop, SEK margin and atomic admission still block B3. [E2A acquisition audit](MRML_B2_S4E2A_IG_DEMO_EVIDENCE.md)
-6. **B3 — one-shot controlled demo OPEN.** Implement the demo-only mutation
+6. **Atomic admission contract proposed for review.** Preserve E1 one-use and
+   gate revision constraints. Future admission must atomically record trusted
+   evidence, original approval consumption and one operational claim under the
+   account lock. A full CLOSE also needs verified successful resolution of the
+   operational OPEN and separate exact approval. The proposal grants no authority.
+   [Atomic admission contract](../architecture/MRML_ATOMIC_ADMISSION_CONTRACT.md)
+7. **B3 — one-shot controlled demo OPEN.** Implement the demo-only mutation
    with fixed endpoint, no automatic retry, stored acknowledgement,
    independent confirmation/readback and reconciliation. Investigate
    missing/nonempty broker schemas offline first. No automatic order.
-7. **B4 — independently authorized full CLOSE and restart tests.** Before
+8. **B4 — independently authorized full CLOSE and restart tests.** Before
    allowing an OPEN in the prototype acceptance environment, verify a
    safely admitted CLOSE can follow a resolved OPEN in the same journal.
    Close only the exact affected deal and full remaining size; independently
    verify final flat state and handle ambiguous responses without replay.
-8. **Minimal terminal UX and release gate.** Provide documented
+9. **Minimal terminal UX and release gate.** Provide documented
    connect/status, deliberate open, position/reconcile and deliberate close
    actions; sanitized journal report, operator instructions, test evidence,
    and regression/PG/negative-path coverage.
