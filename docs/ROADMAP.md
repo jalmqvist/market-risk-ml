@@ -768,6 +768,14 @@ Mini size, quote, stop, SEK margin, funds and risk evidence.
 [Atomic admission contract](architecture/MRML_ATOMIC_ADMISSION_CONTRACT.md).
 [Mini verification matrix](audit/MRML_B2_S4C3C_MINI_EXECUTION_VERIFICATION.md).
 
+**B2-S4E2C-1 — Non-dispatchable foundation.** PostgreSQL revision 0011
+adds private, immutable acquisition storage and a decision structure with
+inserts disabled. Future admission roles are staged as NOLOGIN and have
+no application grants. The platform remains at 0010 pending review.
+E2C-2 must add protected attestation and reciprocal atomic consumption and
+claim linkage before any operational write path is available.
+[Migration and provisioning audit](audit/MRML_E2C1_ATOMIC_ADMISSION_FOUNDATION.md).
+
 **B3 — First controlled IG demo opening (planned; not authorized).**
 After B2-S4 readiness passes, implement and separately authorize one bounded,
 small demo opening via an explicit terminal command. Commit the intent and

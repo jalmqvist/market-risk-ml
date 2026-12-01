@@ -5,6 +5,15 @@ revision `0010_execution_reservations`. Scope is `IG/demo`, the configured SEK C
 account, and EUR/USD Mini `CS.D.EURUSD.CEEM.IP`. One OPEN and one independently
 approved full CLOSE constitute the supported lifecycle. Trading remains disabled.
 
+## E2C-1 implementation status
+
+Revision `0011_atomic_admission_foundation` implements private immutable
+evidence storage and the restricted role inventory. Evidence is always
+untrusted, and a database check rejects every operational decision insert.
+The transaction, reciprocal reservation and claim linkage, trusted service
+and dispatch described below remain future work.
+[Migration and provisioning audit](../audit/MRML_E2C1_ATOMIC_ADMISSION_FOUNDATION.md).
+
 ## Existing contracts
 
 - [Offline admission](../../src/mrml/broker/admission.py) evaluates supplied
@@ -60,7 +69,8 @@ recovery and the dispatch barrier below.
 
 ## Proposed schema delta
 
-Conceptual schema only. The existing journal, approvals and reservation ledger
+The schema below specifies the completed future contract. The existing journal,
+approvals and reservation ledger
 remain the shared sources of truth.
 
 - **Trusted acquisition** is immutable, with UUID PK, scope FK, unique scoped
@@ -309,8 +319,7 @@ values block operational admission.
 Existing disposable PostgreSQL checks exercise E1 uniqueness and original
 expiry, read-only lost-commit recovery, runtime/issuer denial and the
 non-dispatchable successor reservation after a revision advance. Contract
-tests also exercise rollback and the current claim guard. This PR adds no
-operational write API or schema. A future schema review must execute
+tests also exercise rollback and the current claim guard. E2C-1 adds an inert schema and no operational write API. E2C-2 review must execute
 cross-table rollback at each write, deferred reciprocity, explicit lock-wait
 snapshot and second-OPEN rejection, allowed CLOSE only after protected OPEN
 resolution, account/role escalation denials, evidence expiry under contention,

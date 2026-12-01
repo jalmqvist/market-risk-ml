@@ -18,7 +18,12 @@ from mrml.broker.gate import GateJournal
 from mrml.broker.journal import ExecutionJournal
 from mrml.journal.repository import JournalRepository
 
-ROLES = ("mrml_runtime", "mrml_issuer")
+ROLES = (
+    "mrml_runtime",
+    "mrml_issuer",
+    "mrml_admission_service",
+    "mrml_admission_owner",
+)
 
 
 @pytest.fixture
@@ -33,11 +38,9 @@ def isolated_db(monkeypatch):
     admin = create_engine(url, isolation_level="AUTOCOMMIT")
     with admin.connect() as connection:
         assert not connection.scalar(
-            text(
-                "SELECT count(*) FROM pg_roles "
-                "WHERE rolname IN ('mrml_runtime', 'mrml_issuer')"
-            )
-        ), "role test requires a disposable cluster with neither MRML role"
+            text("SELECT count(*) FROM pg_roles WHERE rolname = ANY(:roles)"),
+            {"roles": list(ROLES)},
+        ), "role test requires a disposable cluster without MRML roles"
         connection.exec_driver_sql(f"CREATE DATABASE {database}")
     db_url = url.set(database=database)
     owner = create_engine(db_url)

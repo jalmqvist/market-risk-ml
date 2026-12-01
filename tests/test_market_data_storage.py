@@ -401,14 +401,12 @@ def pg_db(monkeypatch: pytest.MonkeyPatch):
     url = make_url(raw_url)
     if url.drivername != "postgresql+psycopg":
         pytest.fail("MRML_TEST_POSTGRES_URL must use postgresql+psycopg")
-    schema = f"mrml_test_{uuid4().hex}"
-    admin = create_engine(url)
-    with admin.begin() as connection:
-        connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-    scoped_url = url.update_query_dict(
-        {
-            "options": f"-c search_path={schema} -c timezone=America/New_York",
-        }
+    database = f"mrml_test_{uuid4().hex}"
+    admin = create_engine(url, isolation_level="AUTOCOMMIT")
+    with admin.connect() as connection:
+        connection.exec_driver_sql(f"CREATE DATABASE {database}")
+    scoped_url = url.set(database=database).update_query_dict(
+        {"options": "-c search_path=public -c timezone=America/New_York"}
     )
     engine = create_engine(scoped_url)
     monkeypatch.setenv(
@@ -420,8 +418,8 @@ def pg_db(monkeypatch: pytest.MonkeyPatch):
         yield engine, config
     finally:
         engine.dispose()
-        with admin.begin() as connection:
-            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        with admin.connect() as connection:
+            connection.exec_driver_sql(f"DROP DATABASE {database} WITH (FORCE)")
         admin.dispose()
 
 

@@ -102,6 +102,11 @@ serial because execution and close depend on trusted upstream contracts.
    account lock. A full CLOSE also needs verified successful resolution of the
    operational OPEN and separate exact approval. The proposal grants no authority.
    [Atomic admission contract](../architecture/MRML_ATOMIC_ADMISSION_CONTRACT.md)
+   E2C-1 adds the PostgreSQL 0011 storage foundation and staged roles. All
+   stored acquisitions are untrusted and all decision inserts are rejected.
+   Platform deployment remains at 0010. E2C-2 must establish the protected
+   attestation and reciprocal atomic writes.
+   [Migration and provisioning audit](MRML_E2C1_ATOMIC_ADMISSION_FOUNDATION.md)
 7. **B3 — one-shot controlled demo OPEN.** Implement the demo-only mutation
    with fixed endpoint, no automatic retry, stored acknowledgement,
    independent confirmation/readback and reconciliation. Investigate
