@@ -137,51 +137,39 @@ D2A local issuer feasibility remains a separate milestone.
 
 ## Subsequent read-only Mini evidence and C3C diagnostic extension
 
-A later maintainer-reported capture selected the Mini EPIC using a
-process-local `MRML_IG_EPIC` override while leaving the default standard
-EUR/USD data configuration unchanged. The capture reported IG demo,
-dealing enabled, market TRADEABLE, SEK account currency, CONTRACTS size unit,
-and fresh exposure collection. The native market response continued to
-report size increment and precision as **unsupported**; ordinary stop
-minimum was 2.0 POINTS, the reported conventional pip was
-0.0001 USD/EUR, and the four observed margin rates remained
-3.33/3.33/3.33/15 percent in USD-denominated bands. These observations
-were provided in sanitized form and are not broker-execution authorization.
+On 1 December 2026, two credentialed E2A read-only investigations selected
+the EUR/USD Mini EPIC on IG demo. Both verified an enabled SEK CFD account,
+session dealing permission and a `TRADEABLE` market at capture. Each found
+zero account-wide positions and zero working orders within the 10-second
+collection and 30-second freshness windows. These bounds describe local
+acquisition and receipt. Broker quote age remains unresolved.
 
-The follow-up read-only diagnostic retains the native `snapshot.bid`
-and `snapshot.offer` fields as exact decimal strings when valid, plus
-the market observation timestamp. It intentionally does not rescale
-the native values into USD/EUR or map displayed points onto REST
-`stopDistance`. Missing, malformed, zero and inverted quote evidence
-is marked unavailable or ambiguous. The report's
-`mini_execution_contract` is **always incomplete / not authorized**
-until a separately reviewed operational contract and admission exist.
-Order-size lattice, REST stop units, SEK margin conversion and exact
-approval/admission remain explicit blockers.
+The typed market diagnostic now preserves the exact native slippage-factor
+unit `pct` with its value `50.0`. The field retains its previously recognized
+unit spellings for compatibility. Dealing-rule unit handling is unchanged.
+The IG market reference declares the slippage unit as a string and supplies
+no enumeration or calculation semantics. E2A can report the native margin
+fields as available while still blocking execution margin verification.
+[IG market details REST v2](https://labs.ig.com/reference/markets-epic.html)
 
-The report is diagnostic only; it does not persist requests, consume
-approvals or access any broker order-submission endpoint. Tests use
-synthetic broker responses. Running a fresh diagnostic does not establish
-that an order can be executed at the captured quote.
+The reported Mini margin factor was
+`3.3300000000000000710542735760100185871124267578125` with unit
+`PERCENTAGE`. This matches `Decimal.from_float(3.33)`, which is consistent
+with upstream binary-float serialization. The capture does not establish
+how IG produced the value. In MRML, bounded broker-state JSON decodes numeric
+tokens directly as Decimal, and supported numeric strings also parse
+directly as Decimal. Synthetic wire tests confirm that either form of
+`3.33` stays `3.33` and either form of the long value stays exact. The
+repository probe reports these values as available decimal strings with
+their unit in a separate field. The auxiliary audit's `unusable` label
+is outside the checked-in reporting path. The factor and the exact
+band rates remain separate observations.
 
 ## C3C offline request assessment
 
-REST specification reviewed 2026-11-30 for
-[POST /positions/otc v2](https://labs.ig.com/reference/positions-otc.html)
-and [GET /markets/{epic} v2](https://labs.ig.com/reference/markets-epic.html).
-The observations below come from the reviewed demo captures and ticket
-described above. Request constraints come from the REST specification.
-
-| Contract property | Observed | Documented | Verified for execution | Remaining blocker |
-| --- | --- | --- | --- | --- |
-| Identity and contract | Demo API identifies `CS.D.EURUSD.CEEM.IP`, `CURRENCIES`, and `CONTRACTS`. Reviewed Mini economics give 10,000 EUR per contract and USD 1 per conventional pip per contract. | POST v2 requires an EPIC and expiry. | Product identity and conventional arithmetic only. | Confirm current instrument terms and permissions for the exact request. |
-| Size | Demo market metadata supplies no size increment or accepted precision. Web ticket accepted 0.10 in a preview. | POST v2 requires a numeric `size` with at most 12 decimal places. | General schema constraint. | Mini contract increment, usable precision, size minimum and accepted quantities. |
-| Native quote | Demo v2 evidence preserves numeric `snapshot.bid` and `snapshot.offer` and local receipt time. | GET v2 describes native bid, offer, decimal places, scaling, delay and update time. BUY references offer and SELL references bid. | Native snapshot fields only. | Establish broker-side quote age and Mini price scaling, tick size and executable reference price. Local receipt age cannot establish quote age. |
-| Ordinary stop distance | Demo API ordinary minimum reported as 2.0 POINTS. The web BUY ticket showed a distance input. | POST v2 has numeric `stopDistance` and `stopLevel`. Only one may be supplied. An attached stop requires `forceOpen=true`. | Schema constraints only. | Exact mapping from conventional pips to REST distance, reference quote, applicable limits, increment and rounding. |
-| Ordinary stop level | The reviewed capture establishes no accepted absolute stop level. | POST v2 describes `stopLevel` as a stop level and leaves its Mini-specific encoding and rounding unspecified. | Schema field only. | Map USD/EUR to the native absolute stop level and verify side, tick and boundary rules. |
-| Stop flags | The web ticket exposed an ordinary stop. | `guaranteedStop` is required. An ordinary fixed stop uses `guaranteedStop=false` and `trailingStop=false`, with no trailing increment. | Schema constraints only. | Verify acceptance of the attached stop for the exact Mini request. |
-| Market order | A demo capture showed `TRADEABLE`. | `MARKET` omits `level` and `quoteId`. IG uses its price at booking. A protective stop requires force-open, which opens a new position rather than netting existing exposure. | Schema constraints only. | Confirm current market-order, force-open and dealing eligibility. A snapshot is a diagnostic reference. |
-| Currency and margin | Demo account currency SEK. API and ticket show USD-denominated bands of 3.33%, 3.33%, 3.33% and 15%. The web margin preview is historical. | POST v2 requires `currencyCode` from the instrument's available currencies. This field describes the order currency. | Offline USD formulas with explicit inputs. | Establish the exact account, eligible order currency, available funds, aggregate exposure, applied tiers, and broker FX source, side, markup and rounding. |
+The [execution-verification matrix](MRML_B2_S4C3C_MINI_EXECUTION_VERIFICATION.md)
+records the REST and ticket evidence, remaining blockers and conditions
+for any future demo execution experiment.
 
 The [offline assessment](../../src/mrml/data/ig_eurusd_mini_assessment.py)
 accepts positive finite Decimal values, an explicit ordinary stop mode and

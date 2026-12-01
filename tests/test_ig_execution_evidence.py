@@ -361,6 +361,64 @@ def test_pip_label_absence_stays_missing(instrument_fields):
     assert native.one_pip_means.value is None
 
 
+@pytest.mark.parametrize(
+    ("token", "status", "value"),
+    [
+        ("pct", "available", "pct"),
+        ("PCT", "unsupported", None),
+        ("unexpected", "malformed", None),
+    ],
+)
+def test_slippage_units_are_field_specific(monkeypatch, capsys, token, status, value):
+    market = deepcopy(MARKET)
+    market["instrument"]["slippageFactor"] = {"value": 50.0, "unit": token}
+    market["dealingRules"]["minStepDistance"]["unit"] = "pct"
+    client, _ = client_for(*responses(market=market))
+    configure(monkeypatch, client)
+
+    assert ig_broker_probe.main(["execution-evidence"]) == 0
+    native = json.loads(capsys.readouterr().out)["market"]
+    assert native["slippage_factor"]["value"] == {
+        "value": {"status": "available", "value": "50.0"},
+        "unit": {"status": status, "value": value},
+    }
+    for field, unit in (
+        ("minimum_deal_size", "POINTS"),
+        ("minimum_normal_stop_or_limit", "POINTS"),
+        ("maximum_stop_or_limit", "PERCENTAGE"),
+    ):
+        assert native[field]["value"]["unit"] == {"status": "available", "value": unit}
+    assert native["minimum_step_distance"]["value"]["unit"] == {
+        "status": "malformed",
+        "value": None,
+    }
+
+
+@pytest.mark.parametrize("as_number", [True, False])
+@pytest.mark.parametrize(
+    "factor",
+    ["3.33", "3.3300000000000000710542735760100185871124267578125"],
+)
+def test_margin_factor_diagnostic_preserves_source_decimal(
+    monkeypatch, capsys, as_number, factor
+):
+    market = deepcopy(MARKET)
+    market["instrument"]["marginFactor"] = factor
+    wire = json.dumps(market)
+    if as_number:
+        wire = wire.replace(f'"marginFactor": "{factor}"', f'"marginFactor": {factor}')
+    client, _ = client_for(*responses(market=wire.encode()))
+    configure(monkeypatch, client)
+
+    assert ig_broker_probe.main(["execution-evidence"]) == 0
+    native = json.loads(capsys.readouterr().out)["market"]
+    assert native["margin_factor"] == {"status": "available", "value": factor}
+    assert native["margin_factor_unit"] == {
+        "status": "available",
+        "value": "PERCENTAGE",
+    }
+
+
 def test_capture_retains_exact_margin_and_keeps_conflicting_rules_explicit(
     monkeypatch, capsys
 ):

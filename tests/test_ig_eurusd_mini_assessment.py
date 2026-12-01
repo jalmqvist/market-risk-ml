@@ -26,7 +26,7 @@ def observation(bid="10900.7", offer="10902.0", status="TRADEABLE"):
     market = parse_market_fields(
         MINI.epic,
         {
-            "instrument": {},
+            "instrument": {"slippageFactor": {"unit": "pct", "value": "50.0"}},
             "snapshot": {"bid": bid, "offer": offer, "marketStatus": status},
         },
         D,
@@ -144,7 +144,10 @@ def test_rest_quantity_precision_and_stop_value_check_never_round():
     ],
 )
 def test_assessment_cannot_produce_broker_request(mode, blocker):
-    result = assess(replace(PROPOSAL, stop_mode=mode), observation())
+    observed = observation()
+    assert observed.market.slippage_factor.value.unit.value == "pct"
+    result = assess(replace(PROPOSAL, stop_mode=mode), observed)
+    assert "execution_account_currency_margin_unverified" in result.blockers
     assert blocker in result.blockers
     assert "mini_stop_constraints_and_rounding_unverified" in result.blockers
     assert "market_order_and_force_open_eligibility_unverified" in result.blockers

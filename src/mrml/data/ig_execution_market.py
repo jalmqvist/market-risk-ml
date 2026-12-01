@@ -94,10 +94,8 @@ def parse_market_fields(
             raise ValueError("Invalid native numeric field")
         return value
 
-    def rule(item: dict[str, Any]) -> NativeRule:
-        return NativeRule(
-            _field(item, "value", number), _enum(item, "unit", _RULE_UNITS)
-        )
+    def rule(item: dict[str, Any], units: set[str] = _RULE_UNITS) -> NativeRule:
+        return NativeRule(_field(item, "value", number), _enum(item, "unit", units))
 
     def band(item: dict[str, Any]) -> MarginBand:
         return MarginBand(
@@ -192,7 +190,12 @@ def parse_market_fields(
         limited_risk_premium=_field(
             instrument, "limitedRiskPremium", rule, mapping=True
         ),
-        slippage_factor=_field(instrument, "slippageFactor", rule, mapping=True),
+        slippage_factor=_field(
+            instrument,
+            "slippageFactor",
+            lambda item: rule(item, _SLIPPAGE_FACTOR_UNITS),
+            mapping=True,
+        ),
         margin_factor=_field(instrument, "marginFactor", number),
         margin_factor_unit=_enum(instrument, "marginFactorUnit", _RULE_UNITS),
         margin_bands=bands,
@@ -204,6 +207,8 @@ def parse_market_fields(
 
 
 _RULE_UNITS = {"PERCENTAGE", "POINTS"}
+# Retain the existing recognized spellings and the exact token observed on Mini.
+_SLIPPAGE_FACTOR_UNITS = _RULE_UNITS | {"pct"}
 
 
 def _field(
@@ -225,7 +230,12 @@ def _field(
 
 
 def _enum(parent: Any, key: str, allowed: set[str]) -> NativeField[str]:
-    parsed = _field(parent, key, _token)
+    def token(item: Any) -> str:
+        if isinstance(item, str) and item in allowed:
+            return item
+        return _token(item)
+
+    parsed = _field(parent, key, token)
     if parsed.value is not None and parsed.value not in allowed:
         return NativeField("unsupported")
     return parsed
