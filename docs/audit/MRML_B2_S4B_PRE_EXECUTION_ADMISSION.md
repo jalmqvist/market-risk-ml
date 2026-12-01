@@ -121,8 +121,7 @@ historical preparatory claims or affect claim history.
 | Broker outcome confirmed | Unavailable. Independent broker readback and reconciliation are required after an attempt. |
 
 The runtime and issuer receive no read or write grants on the new table
-or execution grant on its trigger function. The owner-only journal is
-disconnected from the admission evaluator and issuer. The migration and
+or execution grant on its trigger function. Reservation writes are separate from the evaluator and issuer. The migration and
 role provisioner leave service permissions for the existing D2B2 issuer
 unchanged. The ledger accepts no fixture evidence, caller timestamp or
 trust flag. E1 is verified on disposable PostgreSQL.
@@ -141,3 +140,94 @@ IG demo session, complete fresh account exposure, native dealing rules and
 reviewed risk and margin evidence before real admission can be enabled.
 Existing E1 reservations have no such binding and carry no dispatch
 authority. [D2B2 issuance](MRML_B2_S4D2B2_EXACT_ACTION_APPROVAL.md)
+
+## B2-S4E2B trusted operational evaluation
+
+The maintainer's December 1 workstation acceptance verified platform
+revision `0010_execution_reservations`, restoration of the verified
+backup in isolated PostgreSQL 16, and denial of E1 reservation grants to
+service roles. The historical database stayed at `0004_ig_gap_revisit`.
+Positive protected D2B2 issuance and database readback verified one
+immutable diagnostic OPEN approval without a protective stop. The test
+created zero execution claims or reservations and submitted zero orders.
+Credentialed E2A collection passed. Merged PR #40 preserves the exact
+native slippage token and verifies Decimal margin-factor fidelity. These
+observations are historical audit evidence.
+[Mini execution-verification matrix](MRML_B2_S4C3C_MINI_EXECUTION_VERIFICATION.md)
+
+`OperationalAdmissionEvaluator.evaluate(scope, intent_id)` checks the
+configured IG demo account and committed Mini intent before acquiring E2A
+evidence. The evaluator's deployment supplies the credentials and explicit
+account configuration. Only the evaluator invokes acquisition, with a
+fresh login and before/after session identity reads. It takes no supplied
+evidence, timestamps or authorization terms. Under the journal account
+row lock in READ COMMITTED, it rereads the committed canonical request and verifies the
+fingerprint, then recovers the actual gate. An in-window capture from this
+call can satisfy the gate's identity requirement for this evaluation.
+The result preserves the recovered blocker set, including the underlying
+identity blocker. Gate history and restrictions remain durable and the
+evaluation makes no journal changes.
+
+The latest stored full-account positions and orders must be replayable,
+fresh and collected within the same 10-second bound. Their typed member
+sets must agree with the fresh E2A position and working-order facts;
+missing, extra or conflicting facts stop evaluation. OPEN requires a
+flat account, compatible history and an ordinary protective stop. CLOSE
+reuses full-close preparation for the attributed deal, opposite side, full
+residual quantity and distinct approval. Contingent orders, unreconciled
+claims and unresolved exposure remain blockers. This check compares
+observations and does not reconcile or persist them automatically.
+
+The locked transaction reads the immutable approval by the authorization
+UUID from the intent. It checks account scope, intent UUID, operation,
+the same canonical request and fingerprint, the recorded authenticated
+operator, successful confirmation, original validity against PostgreSQL
+`clock_timestamp()`, and reservation and historical claim use. Access
+to read the owner-only reservation ledger is required. The evaluator
+fails closed if its database connection cannot check that ledger. No
+grants or role changes accompany this increment.
+
+The in-memory result identifies the scope, intent, canonical fingerprint,
+recovered blockers, approval and acquisition status, and distinct risk,
+margin and native findings. E2A reads are sequential, and broker session
+expiry and broker quote freshness remain unknown. The final check uses elapsed monotonic time and the database wall clock
+before leaving the account lock. The diagnostic
+expiry is bounded by the local capture window, stored exposure window
+and original approval expiry. A refusal has no validity window. Even
+within that window the result is evidence of an evaluation only. The
+database lock serializes journal writers for the account. Broker state
+can change externally during or after the read sequence.
+
+### Future atomic admission and recovery
+
+Resolve the Mini size lattice, native tick and quote age, protective
+stop convention, risk limits, SEK tier and FX treatment, and funds
+coverage before designing an eligible decision. Acquire fresh trusted
+evidence outside the lock and bind it to a stable internal evidence
+identity. Within the account-serialized transaction recover actual gate
+restrictions, revalidate the evidence and exact parameters against the
+locked account and intent, and check original approval expiry and use.
+Commit the admission evidence, one-time consumption and exactly one
+operational claim together. Recheck the short validity boundary before
+the separate B3 mutation and treat external broker changes conservatively.
+
+The current `0010` reservation records approval consumption and gate
+revision. A reviewed durable contract needs an immutable decision UUID,
+exact scope, intent, operation, fingerprint and approval IDs, trusted
+session and evidence identities, stored exposure/replay references,
+gate and policy revisions, verified contract/risk/margin inputs, database
+decision time and validity boundary, plus explicit claim linkage. Enforce
+one-time approval use across E1 and operational records, one operational
+claim per decision and account-serialized lifecycle ordering. A full
+CLOSE successor must point to a resolved OPEN and the verified affected
+deal and residual quantity, with its own exact authorization. Existing
+E1 reservations and preparatory claims cannot supply that authority.
+
+On missing commit acknowledgement, discard the connection and recover
+only by the original decision, authorization and claim identities.
+Require an exact immutable match across all bindings and determine
+whether an attempt has already occurred. Unknown, conflicting, stale or
+missing readback stops for reconciliation. Recovery neither inserts a
+replacement claim nor authorizes a second mutation. The claim guard has
+to support this lifecycle before the first operational OPEN. The schema
+and transaction are deferred pending review of that durable contract.
