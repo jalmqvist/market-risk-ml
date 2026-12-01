@@ -42,6 +42,14 @@ MINI_MARKET = {
         "name": MINI.instrument,
         "epic": MINI.epic,
         "contractSize": "10000",
+        "slippageFactor": {"value": 50.0, "unit": "pct"},
+        "marginFactor": 3.33,
+        "marginDepositBands": [
+            {"currency": "USD", "margin": 3.33, "min": 0, "max": 578},
+            {"currency": "USD", "margin": 3.33, "min": 578, "max": 2890},
+            {"currency": "USD", "margin": 3.33, "min": 2890, "max": 4624},
+            {"currency": "USD", "margin": 15, "min": 4624},
+        ],
     },
     "snapshot": {
         **MARKET["snapshot"],
@@ -49,6 +57,8 @@ MINI_MARKET = {
         "offer": "10903.1",
         "updateTime": "12:04:15",
         "delayTime": 0,
+        "decimalPlacesFactor": 1,
+        "scalingFactor": 1,
     },
 }
 NOW = datetime(2026, 11, 30, 12, 4, 17, tzinfo=UTC)
@@ -103,7 +113,28 @@ def test_controlled_acquisition_preserves_exposure_and_http_allowlist(
     assert capture.market.native_offer.value == Decimal("10903.1")
     assert capture.market.native_update_time.value == "12:04:15"
     assert capture.market.native_delay.value == 0
-    assert capture.market.margin_bands.value[0].margin_percent.value == Decimal("3.33")
+    assert capture.market.quote_decimal_places_factor.value == Decimal(1)
+    assert capture.market.scaling_factor.value == Decimal(1)
+    assert capture.market.size_increment.status == "unsupported"
+    slippage = capture.market.slippage_factor.value
+    assert slippage is not None
+    assert slippage.unit.value == "pct"
+    assert slippage.value.value.as_tuple() == Decimal("50.0").as_tuple()
+    assert capture.market.margin_factor.value == Decimal("3.33")
+    assert [
+        (
+            band.currency.value,
+            band.minimum.value,
+            band.maximum.value,
+            band.margin_percent.value,
+        )
+        for band in capture.market.margin_bands.value
+    ] == [
+        ("USD", 0, 578, Decimal("3.33")),
+        ("USD", 578, 2890, Decimal("3.33")),
+        ("USD", 2890, 4624, Decimal("3.33")),
+        ("USD", 4624, None, Decimal(15)),
+    ]
     assert capture.session.authenticated_at <= capture.market_started_at
     assert (
         capture.account_started_at
@@ -132,6 +163,7 @@ def test_controlled_acquisition_preserves_exposure_and_http_allowlist(
         "sek_execution_margin_unverified",
     }.issubset(result.blockers)
     assert "native_order_rules_unavailable_or_unsupported" not in result.blockers
+    assert "native_margin_rules_unavailable" not in result.blockers
     for secret in (ACCOUNT, AMOUNT, KEY, USER, PASSWORD, CST, TOKEN):
         assert secret not in repr(result)
     with pytest.raises(FrozenInstanceError):
