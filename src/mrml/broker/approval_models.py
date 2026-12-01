@@ -3,7 +3,14 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKeyConstraint, String, Text
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKeyConstraint,
+    Index,
+    String,
+    Text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from mrml.broker.journal_models import ExecutionBase
@@ -12,6 +19,15 @@ from mrml.broker.journal_models import ExecutionBase
 class ApprovalRow(ExecutionBase):
     __tablename__ = "execution_approvals"
     __table_args__ = (
+        Index(
+            "uq_execution_approval_decision_binding",
+            "scope_id",
+            "intent_id",
+            "authorization_id",
+            "operation",
+            "fingerprint",
+            unique=True,
+        ).ddl_if(dialect="postgresql"),
         ForeignKeyConstraint(
             ["scope_id", "intent_id"],
             ["execution_intents.scope_id", "execution_intents.id"],

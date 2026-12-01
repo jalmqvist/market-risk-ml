@@ -8,6 +8,7 @@ DECLARE
     role_name name;
     role_row pg_roles%ROWTYPE;
     approval_schema boolean;
+    authority_schema boolean;
 BEGIN
     IF NOT EXISTS (
         SELECT FROM pg_database WHERE datname = current_database()
@@ -15,22 +16,34 @@ BEGIN
     ) OR NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
         RAISE EXCEPTION 'Connect as the MRML database-owning administrator';
     END IF;
+    authority_schema := EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0011_atomic_admission_foundation'
+    );
+    IF authority_schema AND NOT EXISTS (
+        SELECT FROM pg_namespace
+        WHERE nspname = 'mrml_authority'
+            AND nspowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+    ) THEN
+        RAISE EXCEPTION 'Expected the administrator-owned admission schema';
+    END IF;
     IF EXISTS (
         SELECT FROM pg_namespace
         WHERE nspname NOT IN ('public', 'information_schema')
             AND nspname !~ '^pg_'
+            AND NOT (authority_schema AND nspname = 'mrml_authority')
     ) THEN
-        RAISE EXCEPTION 'Expected a dedicated MRML database with only the public schema';
+        RAISE EXCEPTION 'Unexpected schema in dedicated MRML database';
     END IF;
     approval_schema := EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations')
+        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation')
     );
     IF (SELECT count(*) FROM public.alembic_version) <> 1
         OR (NOT approval_schema AND NOT EXISTS (
             SELECT FROM public.alembic_version
             WHERE version_num = '0008_successive_claims'
         )) THEN
-        RAISE EXCEPTION 'Privilege inventory requires reviewed Alembic revision 0008, 0009 or 0010';
+        RAISE EXCEPTION 'Privilege inventory requires reviewed Alembic revision 0008 through 0011';
     END IF;
 
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'mrml_runtime') THEN
@@ -40,12 +53,25 @@ BEGIN
         CREATE ROLE mrml_issuer NOLOGIN;
     END IF;
 
-    FOREACH role_name IN ARRAY ARRAY['mrml_runtime', 'mrml_issuer']::name[] LOOP
+    IF authority_schema THEN
+        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'mrml_admission_service') THEN
+            CREATE ROLE mrml_admission_service NOLOGIN;
+        END IF;
+        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'mrml_admission_owner') THEN
+            CREATE ROLE mrml_admission_owner NOLOGIN;
+        END IF;
+    END IF;
+
+    FOR role_name IN SELECT rolname FROM pg_roles WHERE rolname IN (
+        'mrml_runtime', 'mrml_issuer', 'mrml_admission_service', 'mrml_admission_owner'
+    ) LOOP
         SELECT * INTO STRICT role_row FROM pg_roles WHERE rolname = role_name;
         IF role_row.rolsuper OR role_row.rolcreatedb OR role_row.rolcreaterole
             OR role_row.rolreplication OR role_row.rolbypassrls
             OR (role_name = 'mrml_runtime' AND NOT role_row.rolcanlogin)
             OR (role_name = 'mrml_issuer' AND role_row.rolcanlogin AND NOT approval_schema)
+            OR (role_name IN ('mrml_admission_service', 'mrml_admission_owner')
+                AND role_row.rolcanlogin)
             OR EXISTS (
                 SELECT FROM pg_auth_members
                 WHERE member = role_row.oid OR roleid = role_row.oid
@@ -56,7 +82,24 @@ BEGIN
             ) THEN
             RAISE EXCEPTION 'Unsafe existing role: %', role_name;
         END IF;
+        IF role_name IN ('mrml_admission_service', 'mrml_admission_owner') THEN
+            EXECUTE format('REVOKE ALL ON DATABASE %I FROM %I', current_database(), role_name);
+            EXECUTE format('REVOKE ALL ON SCHEMA public FROM %I', role_name);
+            EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', role_name);
+            EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %I', role_name);
+            EXECUTE format('REVOKE ALL ON ALL ROUTINES IN SCHEMA public FROM %I', role_name);
+        END IF;
     END LOOP;
+    IF authority_schema THEN
+        REVOKE ALL ON SCHEMA mrml_authority
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
+        REVOKE ALL ON ALL TABLES IN SCHEMA mrml_authority
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
+        REVOKE ALL ON ALL ROUTINES IN SCHEMA mrml_authority
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
+        REVOKE ALL ON ALL SEQUENCES IN SCHEMA mrml_authority
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
+    END IF;
 
     EXECUTE format(
         'REVOKE ALL ON DATABASE %I FROM PUBLIC, mrml_runtime, mrml_issuer',
@@ -106,7 +149,7 @@ GRANT SELECT ON public.execution_accounts, public.execution_intents TO mrml_issu
 
 DO $$ BEGIN
     IF EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations')
+        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation')
     ) THEN
         -- Read-only access supports existing full-close evidence verification.
         GRANT SELECT ON public.execution_approvals, public.execution_claims,
@@ -120,6 +163,6 @@ DO $$ BEGIN
 END $$;
 
 -- The reset above leaves execution_reservations and its trigger function
--- owner-only. Neither service role participates in consumption.
+-- owner-only. No application role participates in consumption.
 
 COMMIT;
