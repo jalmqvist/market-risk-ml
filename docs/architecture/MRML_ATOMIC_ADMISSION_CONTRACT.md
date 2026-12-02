@@ -5,14 +5,23 @@ revision `0010_execution_reservations`. Scope is `IG/demo`, the configured SEK C
 account, and EUR/USD Mini `CS.D.EURUSD.CEEM.IP`. One OPEN and one independently
 approved full CLOSE constitute the supported lifecycle. Trading remains disabled.
 
-## E2C-1 implementation status
+## Implementation increments
 
-Revision `0011_atomic_admission_foundation` implements private immutable
-evidence storage and the restricted role inventory. Evidence is always
-untrusted, and a database check rejects every operational decision insert.
-The transaction, reciprocal reservation and claim linkage, trusted service
-and dispatch described below remain future work.
-[Migration and provisioning audit](../audit/MRML_E2C1_ATOMIC_ADMISSION_FOUNDATION.md).
+- **E2C-1** provides private immutable storage and staged roles in revision
+  0011. PostgreSQL rejects every operational decision insert.
+  [Foundation audit](../audit/MRML_E2C1_ATOMIC_ADMISSION_FOUNDATION.md).
+- **E2C-2A** adds acquisition provenance in revision 0012. A restricted function
+  inserts a new 0011 acquisition and its immutable attestation in one transaction
+  under a protected service identity. The acquisition retains its original
+  `UNTRUSTED` marker. The attestation establishes provenance under the isolated
+  service trust model and the decision insert barrier continues to apply.
+  [Protected acquisition audit](../audit/MRML_E2C2A_PROTECTED_ACQUISITION.md).
+- **E2C-2B** specifies the future reciprocal atomic decision, reservation and
+  claim transaction below.
+- **E2C-2C** requires verified Mini execution semantics, risk and funds, and
+  protected reconciliation before operational readiness.
+- **B3/B4** are separately authorized stages for the controlled OPEN and full
+  CLOSE demo lifecycle, including session continuity and dispatch barriers.
 
 ## Existing contracts
 

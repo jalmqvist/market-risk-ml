@@ -7,8 +7,10 @@ DO $$
 DECLARE
     role_name name;
     role_row pg_roles%ROWTYPE;
+    column_grant record;
     approval_schema boolean;
     authority_schema boolean;
+    acquisition_api boolean;
 BEGIN
     IF NOT EXISTS (
         SELECT FROM pg_database WHERE datname = current_database()
@@ -16,9 +18,19 @@ BEGIN
     ) OR NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
         RAISE EXCEPTION 'Connect as the MRML database-owning administrator';
     END IF;
+    acquisition_api := EXISTS (
+        SELECT FROM public.alembic_version WHERE version_num = '0012_protected_acquisition'
+    );
+    IF acquisition_api AND NOT EXISTS (
+        SELECT FROM pg_namespace
+        WHERE nspname = 'mrml_acquisition_api'
+            AND nspowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+    ) THEN
+        RAISE EXCEPTION 'Expected the administrator-owned acquisition API schema';
+    END IF;
     authority_schema := EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0011_atomic_admission_foundation'
+        WHERE version_num IN ('0011_atomic_admission_foundation', '0012_protected_acquisition')
     );
     IF authority_schema AND NOT EXISTS (
         SELECT FROM pg_namespace
@@ -32,18 +44,19 @@ BEGIN
         WHERE nspname NOT IN ('public', 'information_schema')
             AND nspname !~ '^pg_'
             AND NOT (authority_schema AND nspname = 'mrml_authority')
+            AND NOT (acquisition_api AND nspname = 'mrml_acquisition_api')
     ) THEN
         RAISE EXCEPTION 'Unexpected schema in dedicated MRML database';
     END IF;
     approval_schema := EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation')
+        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition')
     );
     IF (SELECT count(*) FROM public.alembic_version) <> 1
         OR (NOT approval_schema AND NOT EXISTS (
             SELECT FROM public.alembic_version
             WHERE version_num = '0008_successive_claims'
         )) THEN
-        RAISE EXCEPTION 'Privilege inventory requires reviewed Alembic revision 0008 through 0011';
+        RAISE EXCEPTION 'Privilege inventory requires reviewed Alembic revision 0008 through 0012';
     END IF;
 
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'mrml_runtime') THEN
@@ -79,6 +92,16 @@ BEGIN
                 SELECT FROM pg_shdepend
                 WHERE refclassid = 'pg_authid'::regclass
                     AND refobjid = role_row.oid AND deptype = 'o'
+                    AND NOT (
+                        acquisition_api AND role_name = 'mrml_admission_owner'
+                        AND dbid = (SELECT oid FROM pg_database
+                            WHERE datname = current_database())
+                        AND classid = 'pg_proc'::regclass
+                        AND objid IN (
+                            to_regprocedure('mrml_acquisition_api.resolve_intent(uuid)'),
+                            to_regprocedure('mrml_acquisition_api.record_capture(uuid,uuid,uuid,uuid,uuid,uuid,text)')
+                        )
+                    )
             ) THEN
             RAISE EXCEPTION 'Unsafe existing role: %', role_name;
         END IF;
@@ -100,6 +123,22 @@ BEGIN
         REVOKE ALL ON ALL SEQUENCES IN SCHEMA mrml_authority
             FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
     END IF;
+
+    -- Table-level REVOKE does not clear direct grants on individual columns.
+    FOR column_grant IN
+        SELECT DISTINCT n.nspname, c.relname, a.attname, r.rolname
+        FROM pg_attribute AS a
+        JOIN pg_class AS c ON c.oid = a.attrelid
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        CROSS JOIN LATERAL aclexplode(a.attacl) AS acl
+        JOIN pg_roles AS r ON r.oid = acl.grantee
+        WHERE n.nspname IN ('public', 'mrml_authority')
+            AND r.rolname IN ('mrml_admission_service', 'mrml_admission_owner')
+    LOOP
+        EXECUTE format('REVOKE ALL (%I) ON TABLE %I.%I FROM %I',
+            column_grant.attname, column_grant.nspname,
+            column_grant.relname, column_grant.rolname);
+    END LOOP;
 
     EXECUTE format(
         'REVOKE ALL ON DATABASE %I FROM PUBLIC, mrml_runtime, mrml_issuer',
@@ -149,7 +188,7 @@ GRANT SELECT ON public.execution_accounts, public.execution_intents TO mrml_issu
 
 DO $$ BEGIN
     IF EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation')
+        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition')
     ) THEN
         -- Read-only access supports existing full-close evidence verification.
         GRANT SELECT ON public.execution_approvals, public.execution_claims,
@@ -159,6 +198,42 @@ DO $$ BEGIN
         GRANT EXECUTE ON FUNCTION public.mrml_issue_approval(
             uuid, uuid, text, text, text, text, timestamptz
         ) TO mrml_issuer;
+    END IF;
+END $$;
+
+DO $$ BEGIN
+    IF EXISTS (
+        SELECT FROM public.alembic_version WHERE version_num = '0012_protected_acquisition'
+    ) THEN
+        REVOKE ALL ON SCHEMA mrml_acquisition_api
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
+        REVOKE ALL ON ALL ROUTINES IN SCHEMA mrml_acquisition_api
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service;
+        GRANT USAGE ON SCHEMA mrml_acquisition_api
+            TO mrml_admission_service, mrml_admission_owner;
+        GRANT USAGE ON SCHEMA public, mrml_authority TO mrml_admission_owner;
+        GRANT SELECT (id, provider, environment, account_id) ON public.execution_accounts
+            TO mrml_admission_owner;
+        GRANT SELECT (id, scope_id, request) ON public.execution_intents
+            TO mrml_admission_owner;
+        GRANT SELECT ON mrml_authority.acquisition_service_scope TO mrml_admission_owner;
+        GRANT INSERT ON mrml_authority.trusted_acquisitions,
+            mrml_authority.acquisition_attestations TO mrml_admission_owner;
+        GRANT SELECT (positions_sha256, orders_sha256)
+            ON mrml_authority.trusted_acquisitions TO mrml_admission_owner;
+        GRANT EXECUTE ON FUNCTION mrml_authority.acquisition_digest(text),
+            mrml_authority.collection_digest(jsonb),
+            mrml_authority.valid_collection(jsonb, integer, boolean)
+            TO mrml_admission_owner;
+
+        ALTER FUNCTION mrml_acquisition_api.resolve_intent(uuid)
+            OWNER TO mrml_admission_owner;
+        ALTER FUNCTION mrml_acquisition_api.record_capture(
+            uuid, uuid, uuid, uuid, uuid, uuid, text
+        ) OWNER TO mrml_admission_owner;
+        GRANT EXECUTE ON FUNCTION mrml_acquisition_api.resolve_intent(uuid),
+            mrml_acquisition_api.record_capture(uuid, uuid, uuid, uuid, uuid, uuid, text)
+            TO mrml_admission_service;
     END IF;
 END $$;
 

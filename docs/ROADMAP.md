@@ -769,12 +769,31 @@ Mini size, quote, stop, SEK margin, funds and risk evidence.
 [Mini verification matrix](audit/MRML_B2_S4C3C_MINI_EXECUTION_VERIFICATION.md).
 
 **B2-S4E2C-1 — Non-dispatchable foundation.** PostgreSQL revision 0011
-adds private, immutable acquisition storage and a decision structure with
-inserts disabled. Future admission roles are staged as NOLOGIN and have
-no application grants. The platform remains at 0010 pending review.
-E2C-2 must add protected attestation and reciprocal atomic consumption and
-claim linkage before any operational write path is available.
-[Migration and provisioning audit](audit/MRML_E2C1_ATOMIC_ADMISSION_FOUNDATION.md).
+adds private immutable acquisition storage, staged roles and an unconditional
+decision insertion barrier. The clean `ryzzie` installation passed 0011
+acceptance on PostgreSQL 16 and Python 3.13.13 at `7a1f24a`. The established
+`komplett` workstation remains at 0010 pending a separately reviewed historical
+upgrade. [Migration and provisioning audit](audit/MRML_E2C1_ATOMIC_ADMISSION_FOUNDATION.md).
+
+**B2-S4E2C-2A — Protected acquisition provenance.** Revision 0012 adds
+a separate immutable attestation written with a new acquisition through the
+isolated service API. PostgreSQL binds the protected service login, scope and
+evidence digests. The IG client discards its local session on collection
+completion. The service remains staged and all operational decisions remain
+disabled. [Protected acquisition audit](audit/MRML_E2C2A_PROTECTED_ACQUISITION.md).
+
+**B2-S4E2C-2B — Reciprocal atomic admission transaction (planned).** Bind
+each exact decision to one new approval consumption/reservation and one new
+operational claim under the account lock. Require reciprocal commit-time
+bindings and protected recovery before replacing the decision barrier.
+
+**B2-S4E2C-2C — Operational readiness (planned).** Verify the Mini execution
+profile, native order semantics, risk and SEK funds and margin. Require protected
+reconciliation for the exact proposed action and its predecessor where applicable.
+B3 and B4 require separate authorization.
+
+A dedicated continuously available PostgreSQL server is planned as
+post-pre-release infrastructure work.
 
 **B3 — First controlled IG demo opening (planned; not authorized).**
 After B2-S4 readiness passes, implement and separately authorize one bounded,

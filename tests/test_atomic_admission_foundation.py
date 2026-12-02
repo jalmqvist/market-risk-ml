@@ -100,8 +100,12 @@ def test_upgrade_provision_and_empty_downgrade(isolated_db, historical):  # noqa
         assert conn.scalar(text("SELECT to_regnamespace('mrml_authority')")) is None
 
 
-def test_private_boundary_and_provisioning_refuses_unsafe_state(issuer_db):  # noqa: F811
-    owner, runner, issuer = issuer_db
+def test_private_boundary_and_provisioning_refuses_unsafe_state(isolated_db):  # noqa: F811
+    owner, url, config = isolated_db
+    command.upgrade(config, "0011_atomic_admission_foundation")
+    provision(owner)
+    runner = create_engine(url.set(username="mrml_runtime"))
+    issuer = create_engine(url.update_query_dict({"options": "-c role=mrml_issuer"}))
     for engine in (runner, issuer):
         for sql in (
             "SELECT * FROM mrml_authority.trusted_acquisitions",
@@ -110,6 +114,8 @@ def test_private_boundary_and_provisioning_refuses_unsafe_state(issuer_db):  # n
             "CREATE TABLE mrml_authority.shadow (id int)",
         ):
             assert_denied(engine, sql)
+    runner.dispose()
+    issuer.dispose()
     with owner.begin() as conn:
         conn.exec_driver_sql("GRANT USAGE ON SCHEMA mrml_authority TO PUBLIC")
         conn.exec_driver_sql(
@@ -248,7 +254,7 @@ def test_evidence_bindings_and_database_insert_barrier(issuer_db, isolated_db): 
     assert_denied(
         owner,
         "TRUNCATE mrml_authority.operational_decisions, "
-        "mrml_authority.trusted_acquisitions",
+        "mrml_authority.trusted_acquisitions, mrml_authority.acquisition_attestations",
         code="55000",
     )
     with pytest.raises(DBAPIError, match="immutable admission history"):
