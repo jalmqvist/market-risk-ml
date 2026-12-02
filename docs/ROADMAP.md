@@ -1,6 +1,6 @@
-# MRML Roadmap (v0.9, status reconciled 2026-11-30)
+# MRML Roadmap (v0.10, status reconciled 2026-12-02)
 
-> **Current status (2026-12-01).** Milestone A's bounded IG demo source-only ingestion and PostgreSQL readback are verified. B0–B2 provide the offline journal, gate and reconciliation foundation. EUR/USD Mini (`CS.D.EURUSD.CEEM.IP`) is the selected v0.1 execution candidate. PR #40 preserves native slippage and margin evidence. Executable size, quote, stop and SEK margin remain unresolved. The maintainer verified platform migration `0010_execution_reservations`, an isolated PostgreSQL 16 restore, owner-only reservation access, credentialed E2A acquisition and positive protected D2B2 issuance. The issuance test created one immutable no-stop diagnostic approval and zero execution claims or reservations. The historical database remains at `0004_ig_gap_revisit`. E2B now evaluates trusted evidence, actual account gate state and the exact committed approval without consuming it. Atomic operational admission, one-shot OPEN (B3), separately approved full CLOSE (B4) and end-to-end reconciliation remain pending. **Zero IG orders have been opened or closed through MRML.** [Pre-release readiness](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md).
+> **Current status (2026-12-02).** Milestone A's bounded IG demo ingestion and PostgreSQL readback are verified. B0–B2 provide the journal, gate and reconciliation foundation, protected exact-action approval, owner-only reservation and authenticated acquisition. E2C foundations through 0014 are merged and accepted on `komplett`. Atomic initial OPEN and exact recovery were demonstrated in disposable PostgreSQL only. `ryzzie` remains at its accepted 0012 baseline. E2C-2C operational readiness is next. Production admission and broker dispatch remain disabled. **Zero IG orders have been opened or closed through MRML.** [Pre-release readiness checkpoint](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-02).
 
 ## Scope baseline and guiding principle (v0)
 
@@ -447,7 +447,7 @@ are ephemeral and must be managed in memory. There is no live endpoint option
 in v0. A1-IG loads local `.env` values at its CLI boundary, with exported
 environment variables taking precedence.
 
-## Delivery plan: manual demo prototype first (status reconciled 2026-11-30)
+## Delivery plan: manual demo prototype first (status reconciled 2026-12-02)
 
 The previous strategy-integration-first sequence remains superseded. The
 critical path is to establish a minimal real **IG demo trading platform**, then
@@ -758,13 +758,12 @@ the original exact-action approval and its unused status. Results are
 `REFUSED` or `INCOMPLETE` and carry no authority.
 [Operational evaluation audit](audit/MRML_B2_S4B_PRE_EXECUTION_ADMISSION.md#b2-s4e2b-trusted-operational-evaluation).
 
-**Atomic admission contract (proposed).** Review the versioned design for
-one transaction binding trusted evidence, an original unused approval and
-one operational claim. Keep historical reservations and preparatory claims
-outside the operational lifecycle. Review the isolated admission service
-and restricted PostgreSQL API, durable commit recovery and the dispatch
-attempt marker. Implementation follows independent review and verified
-Mini size, quote, stop, SEK margin, funds and risk evidence.
+**Atomic admission contract.** The versioned design binds trusted evidence,
+one original unused approval and one operational claim. Historical
+reservations and preparatory claims remain outside the operational lifecycle.
+The increments below establish the parked database foundation and verify
+atomic writes and recovery in fixtures. The isolated production service,
+restricted PostgreSQL interface and dispatch attempt marker remain ahead.
 [Atomic admission contract](architecture/MRML_ATOMIC_ADMISSION_CONTRACT.md).
 [Mini verification matrix](audit/MRML_B2_S4C3C_MINI_EXECUTION_VERIFICATION.md).
 
@@ -801,15 +800,26 @@ admission roles remained staged. The notebook `ryzzie` remains at 0012 and
 
 **B2-S4E2C-2B.2 — Parked atomic admission foundation.** Revision 0014 binds
 new protected approvals to a scoped stable operator principal and adds a typed
-decision evidence manifest. Disposable PostgreSQL tests rehearse the atomic
-initial OPEN write and exact recovery. Production admission remains disabled
-pending reviewed operational eligibility and a restricted write and recovery
-interface. [Atomic transaction audit](audit/MRML_E2C2B2_ATOMIC_TRANSACTION.md).
+decision evidence manifest. Disposable PostgreSQL tests verified the atomic
+initial OPEN write and exact recovery. PR #46 passed independent re-review
+and GitHub CI after adding a final precommit freshness check, retaining the
+persistent hold on exact readback and explicitly limiting synthetic
+eligibility substitutions. The maintainer verified 0014 on `komplett` after
+a private backup and isolated restore rehearsal. The notebook's deferred
+0013/0014 upgrades are outside the E2C-2C critical path. Production has no
+protected admission or recovery endpoint.
+[Atomic transaction audit](audit/MRML_E2C2B2_ATOMIC_TRANSACTION.md).
 
-**B2-S4E2C-2C — Operational readiness (planned).** Verify the Mini execution
-profile, native order semantics, risk and SEK funds and margin. Require protected
-reconciliation for the exact proposed action and its predecessor where applicable.
-B3 and B4 require separate authorization.
+**B2-S4E2C-2C — Operational readiness (next).** Verify Mini quantity and
+REST size acceptance, increments and precision, quote scaling and tick and
+timestamp semantics, stop conversion and rounding, exact execution parameter
+serialization, SEK margin and available funds, and independent risk
+calculations. Establish the production protected admission boundary, scoped
+exact recovery and persistent hold clearance, and protected reconciliation
+with accepted-and-attributed predecessor evidence. Verify session continuity,
+the conservative dispatch deadline and broker-state race bounds. Review
+final privileges and accept the protected service deployment before its
+operational use. B3 and B4 require separate authorization.
 
 A dedicated continuously available PostgreSQL server is planned as
 post-pre-release infrastructure work.

@@ -134,3 +134,58 @@ protected reconciliation, session continuity, and broker-state race bounds.
 A protected accepted-and-attributed predecessor is required before designing
 operational CLOSE. Successive claims and dispatch remain disabled. The
 dedicated PostgreSQL server remains post-pre-release infrastructure work.
+
+## Final review and verification (2026-12-02)
+
+[PR #46](https://github.com/jalmqvist/market-risk-ml/pull/46) was independently
+accepted at reviewed head `190e3a6afbe12217fd3233fdcca1d4a6a4c06dd5` and
+merged as `f8e3ef99d21c1eeaa6659e3a3a98e38ef0c4088c`. Review accepted the
+final check of PostgreSQL wall time and process-monotonic freshness after
+recovery-context synchronization and immediately before COMMIT, non-destructive
+exact readback that retains the persistent hold, and the explicit seven-blocker
+test-only substitution policy. Adverse and unknown E2A blockers refuse the
+write set.
+
+Reported local verification at the reviewed head:
+
+| Check | Result |
+| --- | --- |
+| Full disposable PostgreSQL 16 suite | 1,021 passed, 7 skipped |
+| Focused integrity, contention and recovery | 80 passed |
+| Default suite | 747 passed, 281 skipped |
+| Pinned MPML checks | 30 passed, 1 expected failure |
+| Ruff lint and formatting, mypy and Git diff | Passed |
+
+The separate [GitHub CI run](https://github.com/jalmqvist/market-risk-ml/actions/runs/46961017866)
+passed the test, PostgreSQL and MPML runtime jobs.
+
+## Maintainer deployment acceptance (2026-12-02)
+
+The maintainer's `mrml_0014_deployment_report.json` records schema
+`mrml-0014-deployment-v1` and status `deployed_and_verified` for the
+`komplett` platform database. The accepted chain through 0011, 0012 and
+0013 concluded with the upgrade from `0013_account_integrity` to
+`0014_admission_principals`. The 160516-byte private backup passed its TOC
+check. The network-isolated restore and migration rehearsal returned
+`restored_upgraded_provisioned_and_verified`. The rehearsal used Alembic
+offline SQL executed on the isolated restore.
+
+- Historical execution and gate history were preserved. The historical database
+  `mrml_a3_s3` remains at `0004_ig_gap_revisit`.
+- Account integrity, authority, protected API and principal checks passed.
+  The report counted 10 serialization triggers, two reciprocal constraints
+  and four new principal/context decision foreign keys.
+- Both admission roles remained staged and NOLOGIN. Reservation service
+  grants were denied.
+- One original diagnostic approval was retained. Reservations, claims,
+  operational claims, acquisitions, attestations, operator principals,
+  approval principal bindings, service/account mappings and operational
+  decisions were all zero.
+- The deployment issued no approvals, created no reservations or claims,
+  and made no broker mutations.
+
+`ryzzie` remains at the accepted `0012_protected_acquisition` baseline with
+empty authority tables and staged roles. Its later upgrades are intentionally
+deferred and are outside the E2C-2C critical path. Deployment acceptance
+verifies the parked database foundation. Operational eligibility and the
+protected service still require separate acceptance.

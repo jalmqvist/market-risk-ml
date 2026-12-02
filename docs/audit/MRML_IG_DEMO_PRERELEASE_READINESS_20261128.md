@@ -163,3 +163,50 @@ a broad institutional trading platform.
   results are refused or incomplete. Mini execution parameters, SEK risk
   and funds coverage, durable admission and the full OPEN/CLOSE lifecycle
   remain unverified. [E2B evaluation audit](MRML_B2_S4B_PRE_EXECUTION_ADMISSION.md#b2-s4e2b-trusted-operational-evaluation)
+
+## Evidence and deployment checkpoint (2026-12-02)
+
+The preceding assessment and December 1 checkpoint record their respective
+historical baselines. This checkpoint supersedes their remaining-work and
+deployment status.
+
+- PRs #43–46 merged revisions 0011–0014. They establish immutable authority
+  storage, protected acquisition provenance, database-enforced account
+  serialization, and stable principal binding at approval issuance. Atomic
+  initial OPEN and exact recovery were demonstrated in disposable PostgreSQL
+  tests. Verified readback preserves the original deadline and persistent hold.
+  Production admission and broker dispatch remain disabled.
+- The [atomic transaction audit](MRML_E2C2B2_ATOMIC_TRANSACTION.md#final-review-and-verification-2026-12-02)
+  records the independently accepted corrections, reported local test results
+  and passing GitHub CI. The separate
+  [maintainer deployment record](MRML_E2C2B2_ATOMIC_TRANSACTION.md#maintainer-deployment-acceptance-2026-12-02)
+  confirms `komplett` at `0014_admission_principals` with preserved history,
+  staged admission roles, one original diagnostic approval and empty execution
+  authority and mapping tables. `mrml_a3_s3` remains at `0004_ig_gap_revisit`.
+  `ryzzie` remains at its accepted 0012 baseline. Its later upgrades are
+  intentionally deferred and do not gate E2C-2C.
+- Zero IG orders have been opened or closed through MRML.
+
+### Remaining readiness inventory
+
+E2C-2C is the next milestone. The remaining dependencies cover:
+
+- Native Mini quantity, REST size acceptance, increments and precision.
+- Quote scaling, tick and broker timestamp semantics.
+- Protective-stop conversion, limits and rounding, and exact execution
+  parameter serialization.
+- SEK margin, available funds and independent risk calculations.
+- The production protected atomic admission boundary, scoped protected exact
+  recovery and reviewed persistent hold clearance.
+- Protected broker reconciliation and accepted-and-attributed predecessor
+  evidence.
+- Session continuity, a conservative dispatch deadline and broker-state race
+  bounds.
+- Final protected service privileges and operational deployment acceptance.
+
+These remain prerequisites or sequenced dependencies for B3's one controlled
+operator-authorized demo OPEN and B4's separately approved full CLOSE.
+Pre-release v0.1 remains a minimal independent IG demo platform. The dedicated
+PostgreSQL server is post-pre-release infrastructure. MPML/MSML integration
+and automated recommendation-driven operation remain later work. Live capital
+is outside scope.

@@ -8,22 +8,21 @@ operator-authorized demo opening, independent readback, and separately
 authorized closing. Then complete independent risk controls, the minimal
 terminal workflow and, later, recommendations and forward testing.
 
-**Status (2026-11-28):** bounded IG demo account/market and exposure reads
-and PostgreSQL-backed H1 source ingestion have been operationally verified.
-B0–B2 provide the tested offline execution-journal, observation, gate,
-reconciliation and pre-execution fixture foundation. B2-S4C1–C3A record
-credentialed EUR/USD product evidence and offline contract/margin arithmetic;
-B2-S4D1 specifies, but does not implement, authenticated operator approval.
-Nonempty broker transaction responses, an IG order-writing adapter, trusted
-admission and actual opening/closing remain **unverified/unimplemented**.
-The selected first execution product is **EUR/USD Mini**
-`CS.D.EURUSD.CEEM.IP` (documented Mini API and non-submitting ticket evidence
-on 2026-11-30). The first pre-release target is one manual, separately
-authorized **demo OPEN and full CLOSE**, with independent
-confirmation/readback and durable reconciliation. Full portfolio risk, MPML recommendations and DL integration
-are later milestones; minimum broker safety checks remain prerequisites.
-See [prototype readiness](docs/audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md)
-and [Mini C3B evidence](docs/audit/MRML_B2_S4C3B_EURUSD_MINI_TICKET_EVIDENCE.md).
+**Status (2026-12-02).** Milestone A's read-only IG demo ingestion and
+PostgreSQL readback are verified. B0–B2 provide the implemented and tested
+journal, account gate and reconciliation foundation. Protected exact-action
+approval issuance is verified. Owner-only reservations, authenticated
+read-only acquisition, protected acquisition provenance, account serialization
+and stable operator principal binding are implemented.
+
+The complete initial OPEN admission transaction and exact recovery were
+verified only in disposable PostgreSQL tests. Production operational admission
+and broker dispatch remain disabled. **Zero IG orders have been opened or
+closed through MRML.** The EUR/USD Mini candidate is `CS.D.EURUSD.CEEM.IP`.
+The v0.1 target remains one operator-authorized demo OPEN and one separately
+approved full CLOSE, with independent readback and durable reconciliation.
+See the [readiness checkpoint](docs/audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-02)
+and [Mini ticket evidence](docs/audit/MRML_B2_S4C3B_EURUSD_MINI_TICKET_EVIDENCE.md).
 
 [Roadmap](docs/ROADMAP.md) · [Current architecture](docs/ARCHITECTURE.md) ·
 [B2-S3 account-gate audit](docs/audit/MRML_B2_S3_ACCOUNT_GATE_RECOVERY.md)
@@ -89,32 +88,25 @@ docker compose down
 
 The Compose service runs PostgreSQL 16 with a named persistent volume and
 readiness healthcheck. **Starting the container does not initialize an
-application database or apply Alembic.** In the maintainer's 2026-11-30
-inventory, the existing `mrml` database had **no tables**, whereas the
-separate `mrml_a3_s3` database was at `0004_ig_gap_revisit` and had historical
-IG ingestion/market-data records. The databases are distinct within the same
-container and volume: `mrml` is the intended **v0.1 execution-platform**
-database; `mrml_a3_s3` is **retained historical data** and must not be
-upgraded, provisioned, dropped or used as the runtime target by accident.
-[Verified workstation inventory and next gates](docs/audit/MRML_B2_S4D2A_POSTGRES_ROLES.md#verified-workstation-database-inventory-2026-11-30).
+application database or apply Alembic.** On `komplett`, the maintainer's
+`mrml` platform database was upgraded and verified at
+`0014_admission_principals`. The original diagnostic approval and history
+were retained, and admission roles are staged. The separate historical
+`mrml_a3_s3` database remains at `0004_ig_gap_revisit`. The `ryzzie` notebook
+remains at its accepted `0012_protected_acquisition` baseline. Its later
+upgrades are intentionally deferred.
+[0014 deployment acceptance](docs/audit/MRML_E2C2B2_ATOMIC_TRANSACTION.md#maintainer-deployment-acceptance-2026-12-02).
 
-Before migrations, confirm **which database** both the administrator's
-Alembic connection and the future runtime connection target. After the
-backup/restore rehearsal, initialize **`mrml` only** through
-`0008_successive_claims` with the separate maintenance identity; verify the
-revision before running role provisioning. The example below is a maintenance
-operation, **not an instruction to run it with the restricted runtime URL**:
+The [November 30 workstation inventory](docs/audit/MRML_B2_S4D2A_POSTGRES_ROLES.md#verified-workstation-database-inventory-2026-11-30)
+records the empty platform before initialization. Its initial 0008 target and
+container inspection are historical. The committed Compose port mapping is
+localhost-only. Verify the effective binding on the actual container.
 
-``` sh
-# Set MRML_DATABASE_URL to the private administrator connection for mrml,
-# then explicitly verify that the target is mrml before executing:
-alembic upgrade head
-```
-
-The committed Compose port mapping is localhost-only, but the workstation's
-already-running container was still bound to all interfaces on 2026-11-30.
-That change takes effect only after a separately reviewed container recreation
-with the original volume preserved.
+Before any migration, verify the target of the separate maintenance
+connection and of the future runtime connection. Confirm the current and
+reviewed target revisions, back up the platform database, and rehearse the
+restore, migration and provisioning in isolation. Keep the historical
+database out of the platform migration and provisioning workflow.
 
 For fresh or existing workstation databases, follow the
 [restricted PostgreSQL deployment runbook](docs/audit/MRML_B2_S4D2A_POSTGRES_ROLES.md)

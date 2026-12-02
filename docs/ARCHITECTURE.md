@@ -1,4 +1,4 @@
-# MRML Architecture (v0.4 platform-first, status updated 2026-11-28)
+# MRML Architecture (v0.5 platform-first, status updated 2026-12-02)
 
 This document describes the current IG demo platform-first architecture.
 [The roadmap](ROADMAP.md) governs delivery status and acceptance; the
@@ -44,13 +44,24 @@ evaluation objectives, not prerequisites for a manual demo lifecycle.
 
 ## 3. Operational stages and clocks
 
-**Now — manual IG demo lifecycle:** an operator selects a narrowly bounded
-action, MRML verifies an intended demo account and current exposure, applies
-reviewed IG dealing/risk constraints, records immutable intent and an atomic
-dispatch claim, performs at most one separately authorized broker mutation,
-then records acknowledgement, confirmation, independent readback and
-reconciliation. Broker writes are **not implemented or authorized** as of
-2026-11-28.
+**Current — read-only IG demo and parked authority.** The offline journal,
+account gate and reconciliation record immutable evidence. Protected
+exact-action approval issuance and owner-only reservations keep approval
+and consumption separate. The protected acquisition API records evidence
+and attestation under an isolated identity. Through 0014, PostgreSQL
+serializes account writes and binds scoped principals at approval issuance.
+Disposable PostgreSQL tests verify the atomic initial OPEN write and exact
+recovery. The decision insertion barrier and first-OPEN claim guard remain
+active. Production admission, recovery and broker dispatch are disabled.
+[Atomic admission contract](architecture/MRML_ATOMIC_ADMISSION_CONTRACT.md) ·
+[Account integrity audit](audit/MRML_E2C2B1_ACCOUNT_INTEGRITY.md) ·
+[Atomic transaction audit and deployment acceptance](audit/MRML_E2C2B2_ATOMIC_TRANSACTION.md).
+
+**Planned — manual IG demo lifecycle.** E2C-2C establishes operational
+eligibility and the protected service boundary. B3 then requires one
+explicitly authorized demo OPEN, with independent confirmation, readback
+and reconciliation. B4 requires a separately approved full CLOSE of the
+verified position. See the [roadmap](ROADMAP.md) for the acceptance sequence.
 
 **Later — recommendation-driven daily cycle:** MPML produces frozen research
 recommendations (slow/offline) and the pinned causal strategy runtime can
@@ -215,13 +226,11 @@ write. Broker reads collected separately do not form an atomic snapshot.
    halt on unknown, mismatched or unreplayable outcomes.
 7. Report status without credentials or raw sensitive account IDs.
 
-Before this workflow can run, B2-S4 must implement authenticated operator
-issuance, trusted account/session/risk evidence and atomic approval consumption
-with claim admission. The current one-operational-claim restriction also needs
-a safe, separately authorized full-close route. B2-S4C1–C3A have verified
-read-only product evidence and offline contract arithmetic; D1 records the
-operator-authorization design but does not implement an issuer. See B3/B4 in the
-roadmap. No write operation has yet been implemented or exercised.
+Protected exact-action issuance is verified. E2C-2C still needs to
+establish operational evidence, production atomic admission and scoped
+recovery. A separately authorized full CLOSE also needs protected
+accepted-and-attributed OPEN reconciliation. See B3/B4 in the roadmap.
+No broker mutation has been implemented or exercised.
 
 ## 7. Risk boundary and staged acceptance
 
@@ -272,14 +281,13 @@ evaluation or independently rank strategies.
 The first **pre-release** acceptance target is one manual IG demo OPEN,
 independently verified and then separately authorized full CLOSE, with durable
 journal reconciliation and restart-safe uncertainty handling. A's bounded
-IG source-only ingestion is accepted; B0–B2 established read-only and offline
-persistence/validation, and B2-S4C1–C3A plus D1 have advanced contract and
-authorization design. Remaining critical work includes native product-unit
-verification, authenticated approval, trusted admission/one-shot transport,
-and the safe opening-to-closing transition. Minimum per-order safety checks
-precede B3; broader C risk controls, MPML recommendations (E) and integrated
-forward testing (F) are deferred. See
-[pre-release readiness](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md).
+IG source-only ingestion is accepted. B0–B2 establish the journal and gate,
+and the E2C database foundations through 0014 passed maintainer acceptance on
+`komplett`. E2C-2C must establish native Mini eligibility and the protected
+service boundary before one-shot transport and a safe OPEN-to-CLOSE
+transition. Broader C risk controls, MPML recommendations (E) and integrated
+forward testing (F) remain later milestones. See the
+[pre-release readiness checkpoint](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-02).
 
 Old OANDA-first and MPML-first rollout descriptions in the archived
 roadmap and earlier ADRs are historical, not operational instructions.
