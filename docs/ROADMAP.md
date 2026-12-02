@@ -793,10 +793,18 @@ reciprocal operational claim provenance. The decision insertion barrier and
 first-OPEN claim guard remain in force.
 [Account integrity audit](audit/MRML_E2C2B1_ACCOUNT_INTEGRITY.md).
 
-**B2-S4E2C-2B.2 — Reciprocal atomic admission transaction (planned).** Add
-administrator-controlled operator principal binding, exact approval consumption
-by a new reservation and operational claim, and protected recovery. This work
-requires independent review under the pre-release execution scope.
+The maintainer accepted 0013 on `komplett` after private backup, TOC
+verification and a network-isolated restore and migration rehearsal. Execution
+and gate history and the original diagnostic approval were preserved. Both
+admission roles remained staged. The notebook `ryzzie` remains at 0012 and
+`mrml_a3_s3` remains at `0004_ig_gap_revisit`.
+
+**B2-S4E2C-2B.2 — Parked atomic admission foundation.** Revision 0014 binds
+new protected approvals to a scoped stable operator principal and adds a typed
+decision evidence manifest. Disposable PostgreSQL tests rehearse the atomic
+initial OPEN write and exact recovery. Production admission remains disabled
+pending reviewed operational eligibility and a restricted write and recovery
+interface. [Atomic transaction audit](audit/MRML_E2C2B2_ATOMIC_TRANSACTION.md).
 
 **B2-S4E2C-2C — Operational readiness (planned).** Verify the Mini execution
 profile, native order semantics, risk and SEK funds and margin. Require protected

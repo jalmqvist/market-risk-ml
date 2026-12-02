@@ -130,6 +130,7 @@ def unlock_disposable_fixture(conn):
     )
 
 
+@pytest.mark.parametrize("issuer_db", ["0013_account_integrity"], indirect=True)
 @pytest.mark.parametrize(
     ("case", "constraint"),
     [
@@ -333,6 +334,31 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
                     aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
                 WHERE p.pronamespace IN ('mrml_authority'::regnamespace,
                     'mrml_acquisition_api'::regnamespace) AND acl.grantee = 0
+            )
+        """)
+        )
+
+        assert set(
+            conn.scalars(
+                text("""
+            SELECT p.proname FROM pg_proc p
+            WHERE p.pronamespace = 'mrml_acquisition_api'::regnamespace
+        """)
+            )
+        ) == {"resolve_intent", "record_capture"}
+        assert not conn.scalar(
+            text("""
+            SELECT EXISTS (
+                SELECT FROM pg_roles
+                WHERE rolname IN (
+                    'mrml_runtime', 'mrml_issuer', 'mrml_admission_service',
+                    'mrml_admission_owner'
+                )
+                AND (has_table_privilege(
+                    oid, 'mrml_authority.operator_principals', 'SELECT,INSERT,UPDATE'
+                ) OR has_table_privilege(
+                    oid, 'mrml_authority.approval_principals', 'SELECT,INSERT,UPDATE'
+                ))
             )
         """)
         )

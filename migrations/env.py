@@ -30,6 +30,7 @@ target_metadata = [
 # The parked authority schema is migration-owned. These reflected journal
 # objects bind to it without expanding the historical ORM contract.
 _AUTHORITY_BINDINGS = {
+    ("broker_observations", "index", "uq_observation_admission_binding"),
     ("execution_claims", "column", "operational_decision_id"),
     ("execution_claims", "unique_constraint", "uq_claim_decision_binding"),
     ("execution_claims", "foreign_key_constraint", "fk_claim_operational_decision"),
@@ -42,7 +43,7 @@ def include_object(obj, name, type_, reflected, compare_to) -> bool:
     if (
         reflected
         and compare_to is None
-        and type_ in {"column", "unique_constraint", "foreign_key_constraint"}
+        and type_ in {"column", "unique_constraint", "foreign_key_constraint", "index"}
     ):
         return (obj.table.name, type_, name) not in _AUTHORITY_BINDINGS
     return True
