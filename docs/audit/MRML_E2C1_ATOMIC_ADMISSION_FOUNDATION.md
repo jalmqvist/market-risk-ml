@@ -2,9 +2,19 @@
 
 This increment implements PostgreSQL storage and privilege isolation for the
 [reviewed atomic admission contract](../architecture/MRML_ATOMIC_ADMISSION_CONTRACT.md).
-The maintainer platform remains at `0010_execution_reservations` pending
-independent review. Initial contents of both 0011 tables are empty, even when
-the approval, reservation and claim ledgers contain history.
+The maintainer accepted the full clean PostgreSQL 16 migration chain and role
+provisioning on `ryzzie` at commit `7a1f24a` with Python 3.13.13. Runtime was
+LOGIN and issuer, admission service and admission owner were NOLOGIN. All
+application roles lacked elevated privileges and memberships. Runtime and
+issuer had database CONNECT and public schema USAGE, with private authority
+and reservation access denied. Both admission roles lacked tested database,
+schema and private-table access. All three private triggers were present and
+enabled. Approvals, reservations, claims, acquisitions and operational
+decisions were empty, and the decision constraint was `CHECK (false)`.
+
+The established `komplett` workstation remains at `0010_execution_reservations`
+pending its separately reviewed historical upgrade. Both 0011 private tables
+start empty even when the approval, reservation and claim ledgers contain history.
 
 ## Storage at 0011
 
