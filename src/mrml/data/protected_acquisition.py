@@ -254,8 +254,12 @@ def _fresh_for_write(capture: IGExecutionCapture) -> bool:
     return _remaining_capture_age(capture) is not None
 
 
-def _remaining_capture_age(capture: IGExecutionCapture) -> timedelta | None:
-    elapsed = monotonic() - capture.session.authenticated_tick
+def _remaining_capture_age(
+    capture: IGExecutionCapture, *, tick: float | None = None
+) -> timedelta | None:
+    elapsed = (
+        monotonic() if tick is None else tick
+    ) - capture.session.authenticated_tick
     now = datetime.now(UTC)
     if (
         capture.session.authenticated_at

@@ -101,7 +101,10 @@ def retain_expected(marker: Path, record: Mapping[str, object]) -> None:
 
 
 def readback(primary: Engine, marker: Path, principal: UUID) -> UUID:
-    """Return original durable identity only after exact read-only verification."""
+    """Return verified durable identity while preserving the pending hold marker.
+
+    Marker clearance requires a separately reviewed service lifecycle.
+    """
     try:
         _require_private_directory(marker.parent)
         descriptor = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -120,12 +123,9 @@ def readback(primary: Engine, marker: Path, principal: UUID) -> UUID:
             actual = _read_primary(primary, expected)
             if actual is None or actual != expected["snapshot"]:
                 raise AdmissionRecoveryPending
-            decision = UUID(expected["decision"])
             if not os.path.samestat(marker.lstat(), info):
                 raise AdmissionRecoveryPending
-            marker.unlink()
-            sync_directory(marker.parent)
-            return decision
+            return UUID(expected["decision"])
     except (OSError, SQLAlchemyError, ValueError, KeyError, TypeError):
         # Do not let connection or filesystem details surface in a service API.
         pass

@@ -58,7 +58,23 @@ normalized stored and authenticated exposure. The initial OPEN requires flat
 exposure and an empty claim history, including preparatory claims. The
 existing diagnostic OPEN checks are shared with E2B, whose public result
 remains REFUSED or INCOMPLETE. The fixture policy and profile identifiers
-are constants only in the test module.
+are constants only in the test module. The fixture explicitly substitutes
+only these E2A blockers:
+
+- `broker_session_expiry_unknown`
+- `mini_size_increment_unsupported`
+- `mini_rest_size_acceptance_unverified`
+- `native_quote_scaling_unverified`
+- `broker_quote_update_freshness_unverified`
+- `rest_protective_stop_conversion_unverified`
+- `sek_execution_margin_unverified`
+
+The conditional E2A blockers still cause refusal. These cover disabled or
+missing dealing permission, unverified CFD or SEK account facts, missing
+available funds, a non-tradeable market, unavailable or reported-delayed
+prices, unsupported native order rules, and missing native size, stop or
+margin rules. Unknown future blockers also cause refusal. The substitutions
+exercise transaction structure with mock data and do not establish eligibility.
 
 The fixture inserts a new acquisition and attestation, a new E1 reservation
 using the decision UUID, then the claim event, claim, and reciprocal decision.
@@ -71,11 +87,17 @@ manifests and digests, exact approval, and 0013 temporal and reciprocal
 constraints remain in force. The supporting observations corroborate the
 protected acquisition. They convey no independent broker provenance.
 
-The reservation trigger assigns the decision time. The fixture rechecks
-capture freshness after contention and before and after the write, rejects
-clock regression, and takes the minimum of the original approval expiry,
-stored exposure expiry, acquisition wall deadline and remaining monotonic age
-anchored to the assigned decision time. There is no dispatch TTL.
+The reservation trigger assigns the decision time. The fixture checks
+freshness after account contention and before capture persistence. It compares
+successive process-monotonic samples at full clock precision. The decision
+uses the minimum of the original approval expiry, stored exposure expiry,
+acquisition wall deadline and remaining monotonic age anchored to the assigned
+decision time. After claim and decision insertion, constraint validation,
+exact snapshot construction and durable marker synchronization, it checks
+database wall time and process-monotonic age again immediately before COMMIT.
+Time regression or expiration before submission rolls back the complete
+write set. Expiration during or after a valid COMMIT preserves the decision
+and the original consumed approval and expiry. There is no dispatch TTL.
 
 Operational claim events are inserted while the account lock is held as part
 of the fixture write. Ordinary historical evidence insert privileges are
@@ -94,10 +116,15 @@ persist the expected context aborts the transaction. An uncertain commit
 invalidates the original connection and reads through a separate physical,
 read-only connection on the writable primary. The scoped comparison covers
 the decision and linked authority rows, intent, observations and principal
-issuance snapshot. Positively verified exact state returns the original
-identity and clears the marker. Expired decisions retain their deadline.
-Missing or conflicting state, unavailable primary, and restart with a pending
-marker hold the fixture for reconciliation. No recovery path retries a write.
+issuance snapshot. Positively verified exact state returns the original identity with its
+original expiry. Readback leaves the existing pending marker intact, including
+after a successful match. It performs no unlink, marker replacement or
+directory sync. A crash or restart before a future protected clearance
+protocol leaves subsequent writes held, and exact readback can be repeated.
+Missing or conflicting state, an unavailable primary, and marker I/O errors
+also hold for reconciliation. No recovery path retries a write. Marker
+clearance remains deferred to a separately reviewed protected service
+lifecycle.
 
 Operational eligibility and a production protected database readback endpoint
 remain deferred.
