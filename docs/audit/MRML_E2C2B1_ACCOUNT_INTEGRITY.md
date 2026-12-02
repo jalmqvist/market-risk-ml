@@ -78,10 +78,17 @@ historical claim cannot satisfy the reverse relationship. Other keys bind
 the exact same-scope, same-intent acquisition attestation, reservation UUID
 and authorization, gate revision and `decided_at`, and approval issue and
 expiry timestamps. The previous approval operation and fingerprint and
-same-scope predecessor bindings remain active. A decision's effective expiry
-must follow its decision time and stay within the original approval and
-acquisition deadlines. Unique identities enforce one use of each original
-authorization, acquisition, attestation, reservation and operational claim.
+same-scope predecessor bindings remain active. Scoped composite foreign keys
+bind the acquisition's original capture completion and validity deadline, and
+the attestation's original timestamp. Both supporting timestamps must be
+finite. The decision must satisfy
+`captured_at <= attested_at <= decided_at < expires_at` and stay within the
+original approval and acquisition deadlines. The ordering applies when a
+decision references the pair. Historical administrative acquisitions and
+attestations retain their timestamps and remain representable at 0012 and
+0013, including pairs that fail the decision ordering. Unique identities
+enforce one use of each original authorization, acquisition, attestation,
+reservation and operational claim.
 
 These foreign keys establish consistency at constraint check and commit.
 E2C-2B.2 must create a new reservation in the protected admission transaction

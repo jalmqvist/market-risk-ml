@@ -169,10 +169,10 @@ def upgrade() -> None:
                 UNIQUE (id, scope_id, authorization_id, gate_revision, decided_at);
         ALTER TABLE mrml_authority.acquisition_attestations
             ADD CONSTRAINT uq_attestation_decision_binding
-                UNIQUE (scope_id, intent_id, acquisition_id, id);
+                UNIQUE (scope_id, intent_id, acquisition_id, id, attested_at);
         ALTER TABLE mrml_authority.trusted_acquisitions
-            ADD CONSTRAINT uq_acquisition_deadline_binding
-                UNIQUE (scope_id, id, local_valid_until);
+            ADD CONSTRAINT uq_acquisition_time_binding
+                UNIQUE (scope_id, id, captured_at, local_valid_until);
 
         ALTER TABLE mrml_authority.operational_decisions
             ADD COLUMN attestation_id uuid NOT NULL UNIQUE,
@@ -180,13 +180,16 @@ def upgrade() -> None:
             ADD COLUMN claim_id uuid NOT NULL UNIQUE,
             ADD COLUMN approval_issued_at timestamptz NOT NULL,
             ADD COLUMN approval_expires_at timestamptz NOT NULL,
+            ADD COLUMN acquisition_captured_at timestamptz NOT NULL,
+            ADD COLUMN acquisition_attested_at timestamptz NOT NULL,
             ADD COLUMN acquisition_valid_until timestamptz NOT NULL,
             ADD CONSTRAINT uq_decision_claim_binding
                 UNIQUE (scope_id, intent_id, claim_id, id),
             ADD CONSTRAINT fk_decision_attestation
-                FOREIGN KEY (scope_id, intent_id, acquisition_id, attestation_id)
+                FOREIGN KEY (scope_id, intent_id, acquisition_id, attestation_id,
+                    acquisition_attested_at)
                 REFERENCES mrml_authority.acquisition_attestations
-                    (scope_id, intent_id, acquisition_id, id),
+                    (scope_id, intent_id, acquisition_id, id, attested_at),
             ADD CONSTRAINT fk_decision_reservation
                 FOREIGN KEY (reservation_id, scope_id, authorization_id,
                     gate_revision, decided_at)
@@ -197,10 +200,16 @@ def upgrade() -> None:
                     approval_issued_at, approval_expires_at)
                 REFERENCES public.execution_approvals
                     (scope_id, authorization_id, issued_at, expires_at),
-            ADD CONSTRAINT fk_decision_acquisition_deadline
-                FOREIGN KEY (scope_id, acquisition_id, acquisition_valid_until)
+            ADD CONSTRAINT fk_decision_acquisition_time
+                FOREIGN KEY (scope_id, acquisition_id, acquisition_captured_at,
+                    acquisition_valid_until)
                 REFERENCES mrml_authority.trusted_acquisitions
-                    (scope_id, id, local_valid_until),
+                    (scope_id, id, captured_at, local_valid_until),
+            ADD CONSTRAINT ck_decision_acquisition_order CHECK (
+                isfinite(acquisition_captured_at) AND isfinite(acquisition_attested_at)
+                AND acquisition_captured_at <= acquisition_attested_at
+                AND acquisition_attested_at <= decided_at
+            ),
             ADD CONSTRAINT ck_decision_effective_window CHECK (
                 isfinite(approval_issued_at) AND isfinite(approval_expires_at)
                 AND approval_issued_at <= decided_at
@@ -259,6 +268,8 @@ def downgrade() -> None:
             DROP COLUMN attestation_id,
             DROP COLUMN approval_issued_at,
             DROP COLUMN approval_expires_at,
+            DROP COLUMN acquisition_captured_at,
+            DROP COLUMN acquisition_attested_at,
             DROP COLUMN acquisition_valid_until;
         ALTER TABLE public.execution_claims DROP COLUMN operational_decision_id;
         ALTER TABLE public.execution_approvals DROP CONSTRAINT uq_approval_time_binding;
@@ -267,7 +278,7 @@ def downgrade() -> None:
         ALTER TABLE mrml_authority.acquisition_attestations
             DROP CONSTRAINT uq_attestation_decision_binding;
         ALTER TABLE mrml_authority.trusted_acquisitions
-            DROP CONSTRAINT uq_acquisition_deadline_binding;
+            DROP CONSTRAINT uq_acquisition_time_binding;
         DROP TRIGGER reject_mapping_truncate
             ON mrml_authority.acquisition_service_scope;
         DROP TRIGGER serialize_scope_mapping

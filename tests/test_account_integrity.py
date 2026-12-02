@@ -30,7 +30,7 @@ ATTESTATION = text("""
         canonical_evidence
     )
     SELECT :attestation, scope_id, :intent, id, capture_id, session_id, :operator,
-        'mrml_admission_service', 1, clock_timestamp(), positions_sha256, orders_sha256,
+        'mrml_admission_service', 1, :attested, positions_sha256, orders_sha256,
         '{}'
     FROM mrml_authority.trusted_acquisitions WHERE id = :acquisition
 """)
@@ -52,15 +52,19 @@ DECISION = text("""
         id, scope_id, intent_id, authorization_id, acquisition_id, operation,
         gate_revision, policy_version, profile_version, fingerprint, decided_at,
         expires_at, attestation_id, reservation_id, claim_id, approval_issued_at,
-        approval_expires_at, acquisition_valid_until
+        approval_expires_at, acquisition_captured_at, acquisition_attested_at,
+        acquisition_valid_until
     ) VALUES (
         :decision, :scope, :intent, :approval, :acquisition, 'OPEN',
         :revision, 'synthetic', 'synthetic', :fingerprint, :decided,
-        :deadline, :attestation, :reservation, :claim, :issued, :expires, :valid_until
+        :deadline, :attestation, :reservation, :claim, :issued, :expires,
+        :captured, :attested, :valid_until
     )
 """)
 FIXTURE_ACQUISITION = text(
-    str(ACQUISITION).replace("interval '1 second'", "interval '20 seconds'")
+    str(ACQUISITION)
+    .replace("now()", "CAST(:captured AS timestamptz)")
+    .replace("interval '1 second'", "interval '20 seconds'")
 )
 
 
@@ -71,9 +75,8 @@ def scope_of(conn, intent):
     )
 
 
-def facts(conn, proposal):
+def facts(conn, proposal, *, capture_offset=-2, attestation_offset=-1):
     capture = acquisition(proposal.intent_id)
-    conn.execute(FIXTURE_ACQUISITION, capture)
     claim, decision, attestation = uuid4(), uuid4(), uuid4()
     params = {
         "scope": scope_of(conn, proposal.intent_id),
@@ -90,17 +93,27 @@ def facts(conn, proposal):
         "revision": 0,
         "fingerprint": proposal.fingerprint,
     }
-    conn.execute(ATTESTATION, params)
     conn.execute(CONSUMPTION, params | {"id": proposal.id})
+    # Anchor synthetic source timestamps to the exact 0010 reservation clock.
+    decided = conn.scalar(
+        text("SELECT decided_at FROM public.execution_reservations WHERE id = :id"),
+        {"id": proposal.id},
+    )
+    captured = decided + timedelta(microseconds=capture_offset)
+    attested = decided + timedelta(microseconds=attestation_offset)
+    conn.execute(FIXTURE_ACQUISITION, capture | {"captured": captured})
+    conn.execute(ATTESTATION, params | {"attested": attested})
     bounds = (
         conn.execute(
             text("""
             SELECT r.decided_at AS decided, a.issued_at AS issued,
                 a.expires_at AS expires, c.local_valid_until AS valid_until,
+                c.captured_at AS captured, t.attested_at AS attested,
                 least(c.local_valid_until, a.expires_at) AS deadline
             FROM public.execution_reservations r
             JOIN public.execution_approvals a USING (authorization_id)
             JOIN mrml_authority.trusted_acquisitions c ON c.id = :acquisition
+            JOIN mrml_authority.acquisition_attestations t ON t.id = :attestation
             WHERE r.id = :reservation
         """),
             params,
@@ -121,6 +134,13 @@ def unlock_disposable_fixture(conn):
     ("case", "constraint"),
     [
         ("valid", None),
+        ("inclusive_lower_bounds", None),
+        ("decision_before_capture", "ck_decision_acquisition_order"),
+        ("decision_before_attestation", "ck_decision_acquisition_order"),
+        ("attestation_before_capture", "ck_decision_acquisition_order"),
+        ("substituted_capture_time", "fk_decision_acquisition_time"),
+        ("substituted_attestation_time", "fk_decision_attestation"),
+        ("exclusive_expiry", "check constraint"),
         ("missing_decision", "fk_claim_operational_decision"),
         ("missing_claim", "fk_decision_claim"),
         ("historical_claim", "fk_decision_claim"),
@@ -148,7 +168,19 @@ def test_reciprocal_write_set(issuer_db, isolated_db, case, constraint):  # noqa
 
     def write_set():
         with owner.begin() as conn:
-            params = facts(conn, proposal)
+            offsets = {
+                "inclusive_lower_bounds": (0, 0),
+                "decision_before_capture": (1, 2),
+                "decision_before_attestation": (-1, 1),
+                "attestation_before_capture": (-1, -2),
+            }
+            capture_offset, attestation_offset = offsets.get(case, (-2, -1))
+            params = facts(
+                conn,
+                proposal,
+                capture_offset=capture_offset,
+                attestation_offset=attestation_offset,
+            )
             if case != "missing_claim":
                 conn.execute(CLAIM_EVENT, params)
                 provenance = {
@@ -159,9 +191,17 @@ def test_reciprocal_write_set(issuer_db, isolated_db, case, constraint):  # noqa
             if case != "missing_decision":
                 if case == "unattested_acquisition":
                     unattested = acquisition(proposal.intent_id)
-                    conn.execute(FIXTURE_ACQUISITION, unattested)
+                    conn.execute(
+                        FIXTURE_ACQUISITION,
+                        unattested | {"captured": params["captured"]},
+                    )
                     params["acquisition"] = unattested["id"]
                 overrides = {
+                    "exclusive_expiry": {"deadline": params["decided"]},
+                    "substituted_capture_time": {
+                        "captured": params["captured"] - timedelta(microseconds=1)
+                    },
+                    "substituted_attestation_time": {"attested": params["captured"]},
                     "wrong_claim": {"claim": uuid4()},
                     "wrong_scope": {"scope": scope_of(conn, other.id)},
                     "wrong_intent": {"intent": other.id},
@@ -188,6 +228,10 @@ def test_reciprocal_write_set(issuer_db, isolated_db, case, constraint):  # noqa
     executed = []
     if constraint is None:
         params = write_set()
+        if case == "inclusive_lower_bounds":
+            assert params["captured"] == params["attested"] == params["decided"]
+        else:
+            assert params["captured"] < params["attested"] < params["decided"]
         with (
             pytest.raises(DBAPIError, match="immutable") as error,
             owner.begin() as conn,
@@ -470,7 +514,8 @@ def test_populated_upgrade_and_downgrade_preserve_0012_history(isolated_db):  # 
         journal = GateJournal(owner)
         claim = journal.claim_dispatch(ACCOUNT, proposal.intent_id)
         with owner.begin() as conn:
-            params = facts(conn, proposal)
+            # A historical administrative attestation can predate capture.
+            params = facts(conn, proposal, capture_offset=-1, attestation_offset=-2)
             conn.execute(
                 text(
                     f"INSERT INTO {MAPPING} VALUES ('mrml_admission_service', :scope)"

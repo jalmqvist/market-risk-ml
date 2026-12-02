@@ -219,12 +219,13 @@ def test_evidence_bindings_and_database_insert_barrier(issuer_db, isolated_db): 
                     operation, gate_revision, policy_version, profile_version,
                     fingerprint, decided_at, expires_at, attestation_id, reservation_id,
                     claim_id, approval_issued_at, approval_expires_at,
+                    acquisition_captured_at, acquisition_attested_at,
                     acquisition_valid_until
                 )
                 SELECT :id, scope_id, intent_id, authorization_id, :capture,
                     operation, 0, 'synthetic', 'synthetic', fingerprint,
                     now(), now() + interval '1 second', :id, :id, :id,
-                    issued_at, expires_at, now() + interval '1 second'
+                    issued_at, expires_at, now(), now(), now() + interval '1 second'
                 FROM public.execution_approvals WHERE authorization_id = :approval
             """),
             {
