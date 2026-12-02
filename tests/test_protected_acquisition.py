@@ -288,12 +288,15 @@ def test_protected_api_exact_binding_and_immutable_history(
     for action in (
         "UPDATE mrml_authority.acquisition_attestations SET id = id",
         "DELETE FROM mrml_authority.acquisition_attestations",
-        "TRUNCATE mrml_authority.acquisition_attestations",
+        "TRUNCATE mrml_authority.acquisition_attestations, "
+        "mrml_authority.operational_decisions, execution_claims, "
+        "broker_gate_transitions",
         "UPDATE mrml_authority.trusted_acquisitions SET id = id",
         "DELETE FROM mrml_authority.trusted_acquisitions",
         "TRUNCATE mrml_authority.trusted_acquisitions, "
         "mrml_authority.operational_decisions,"
-        " mrml_authority.acquisition_attestations",
+        " mrml_authority.acquisition_attestations, execution_claims, "
+        "broker_gate_transitions",
     ):
         assert_denied(owner, action, code="55000")
     with pytest.raises(DBAPIError, match="Protected history"):
@@ -618,4 +621,43 @@ def test_rejects_malformed_envelopes_without_writes(protected_db, monkeypatch):
         assert_counts(db, acquisitions=1)
         assert not db.scalar(
             text("SELECT count(*) FROM mrml_authority.acquisition_attestations")
+        )
+
+
+def test_capture_rechecks_mapping_after_account_wait(protected_db, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_account_integrity import LOCK, scope_of, wait_for_lock
+
+    owner, _, _, dsn, intent, _, _, _ = protected_db
+    setup(monkeypatch)
+    capture = acquire_demo_execution_evidence(**CREDENTIALS)
+    operator, identity = uuid4(), _identity()
+    evidence = _canonical_evidence(capture, intent, operator, identity)
+    with (
+        owner.connect() as administrator,
+        psycopg.connect(dsn, autocommit=True) as service,
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        administrator.execute(LOCK, {"scope": scope_of(administrator, intent)})
+        administrator.exec_driver_sql(
+            "DELETE FROM mrml_authority.acquisition_service_scope"
+        )
+        result = pool.submit(
+            service.execute, RECORD, _arguments(intent, operator, identity, evidence)
+        )
+        wait_for_lock(
+            administrator,
+            service.info.backend_pid,
+            administrator.scalar(text("SELECT pg_backend_pid()")),
+        )
+        administrator.commit()
+        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="scope changed"):
+            result.result(timeout=5)
+        assert_counts(administrator, acquisitions=1)
+        assert (
+            administrator.scalar(
+                text("SELECT count(*) FROM mrml_authority.acquisition_attestations")
+            )
+            == 0
         )

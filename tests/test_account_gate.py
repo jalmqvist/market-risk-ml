@@ -809,6 +809,7 @@ def _seed_successor_claim(engine, scope, intent_id, identity, claimed_at):
                 claimed_at=claimed_at,
             )
         )
+        connection.exec_driver_sql("SET CONSTRAINTS ALL IMMEDIATE")
         connection.exec_driver_sql(
             "ALTER TABLE execution_claims ENABLE TRIGGER "
             "broker_claim_successive_admission"

@@ -230,7 +230,8 @@ def test_role_isolation_immutable_history_and_no_evidence_shortcut(issuer_db):  
     for sql in (
         "UPDATE execution_reservations SET gate_revision = 99",
         "DELETE FROM execution_reservations",
-        "TRUNCATE execution_reservations",
+        "TRUNCATE execution_reservations, execution_claims, "
+        "mrml_authority.operational_decisions, broker_gate_transitions",
     ):
         assert_denied(owner, sql, code="55000")
 

@@ -16,12 +16,23 @@ approved full CLOSE constitute the supported lifecycle. Trading remains disabled
   `UNTRUSTED` marker. The attestation establishes provenance under the isolated
   service trust model and the decision insert barrier continues to apply.
   [Protected acquisition audit](../audit/MRML_E2C2A_PROTECTED_ACQUISITION.md).
-- **E2C-2B** specifies the future reciprocal atomic decision, reservation and
-  claim transaction below.
+- **E2C-2B.1** implements the relational constraints, nullable claim provenance
+  and account serialization in revision 0013. The decision insertion barrier
+  and 0008 first-OPEN claim guard remain in force.
+  [Account integrity audit](../audit/MRML_E2C2B1_ACCOUNT_INTEGRITY.md).
+- **E2C-2B.2** defines the future protected transaction below, including a new
+  reservation, reciprocal claim, exact approval consumption and recovery.
 - **E2C-2C** requires verified Mini execution semantics, risk and funds, and
   protected reconciliation before operational readiness.
 - **B3/B4** are separately authorized stages for the controlled OPEN and full
   CLOSE demo lifecycle, including session continuity and dispatch barriers.
+
+D2B2 stores an issuer-configured operator string under its protected issuance
+boundary. E2C-2A derives an operator UUID from the authenticated Linux peer UID
+mapping. E2C-2B.2 requires an administrator-controlled stable principal binding
+serialized with admission for the affected account. A missing binding must
+prevent admission. Historical approvals retain their original operator string
+and diagnostic approvals retain their original status.
 
 ## Existing contracts
 
@@ -189,17 +200,17 @@ COMMIT
 return durable decision ID only after acknowledged COMMIT or verified readback
 ```
 
-All account-affecting writers participate in the same account-row locking
-protocol, including evidence, assessments, claims, gate changes, new protected
-policy/authorization changes, reservations and future dispatch attempt
-creation. Review every direct SQL write grant as part of implementation:
-today runtime can insert journal inputs directly. Narrow affected writes to
-typed functions acquiring that lock or enforce it on database write paths; a
-Python convention alone cannot serialize arbitrary runtime SQL. Immutable
-approval issuance can append concurrently since absence causes refusal and
-each authorization binds one immutable intent. Acquire the account lock before
-dependent rows or unique-key inserts; never acquire multiple account locks
-for one admission. Lock timeouts, deadlocks and unexpected rows fail closed.
+Gate-relevant writes serialize on the same account row at READ COMMITTED.
+Revision 0013 covers direct SQL, including new observations, assessments and
+inputs to an existing assessment. An intent or legacy evidence event referenced
+by exact immutable identity cannot change the contents of an existing
+snapshot. PostgreSQL serializes approval issuance before checking the
+confirmation window. Protected capture verifies its mapping and time bounds
+after obtaining the account lock. The future transaction must perform a new
+read after getting the lock and evaluate current policy, mapping and time.
+Acquire the account lock before dependent rows or unique-key inserts. An
+admission transaction takes only one account lock. Lock timeouts, deadlocks
+and unexpected rows fail closed.
 A second OPEN will see the winner's claim after the lock wait. Even across a
 revision change the lifecycle check holds. Unique constraints are a separate
 backstop.

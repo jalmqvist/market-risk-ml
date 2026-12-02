@@ -19,7 +19,7 @@ BEGIN
         RAISE EXCEPTION 'Connect as the MRML database-owning administrator';
     END IF;
     acquisition_api := EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num = '0012_protected_acquisition'
+        SELECT FROM public.alembic_version WHERE version_num IN ('0012_protected_acquisition', '0013_account_integrity')
     );
     IF acquisition_api AND NOT EXISTS (
         SELECT FROM pg_namespace
@@ -30,7 +30,7 @@ BEGIN
     END IF;
     authority_schema := EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num IN ('0011_atomic_admission_foundation', '0012_protected_acquisition')
+        WHERE version_num IN ('0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity')
     );
     IF authority_schema AND NOT EXISTS (
         SELECT FROM pg_namespace
@@ -49,14 +49,14 @@ BEGIN
         RAISE EXCEPTION 'Unexpected schema in dedicated MRML database';
     END IF;
     approval_schema := EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition')
+        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity')
     );
     IF (SELECT count(*) FROM public.alembic_version) <> 1
         OR (NOT approval_schema AND NOT EXISTS (
             SELECT FROM public.alembic_version
             WHERE version_num = '0008_successive_claims'
         )) THEN
-        RAISE EXCEPTION 'Privilege inventory requires reviewed Alembic revision 0008 through 0012';
+        RAISE EXCEPTION 'Privilege inventory requires reviewed Alembic revision 0008 through 0013';
     END IF;
 
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'mrml_runtime') THEN
@@ -188,7 +188,7 @@ GRANT SELECT ON public.execution_accounts, public.execution_intents TO mrml_issu
 
 DO $$ BEGIN
     IF EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition')
+        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity')
     ) THEN
         -- Read-only access supports existing full-close evidence verification.
         GRANT SELECT ON public.execution_approvals, public.execution_claims,
@@ -203,7 +203,7 @@ END $$;
 
 DO $$ BEGIN
     IF EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num = '0012_protected_acquisition'
+        SELECT FROM public.alembic_version WHERE version_num IN ('0012_protected_acquisition', '0013_account_integrity')
     ) THEN
         REVOKE ALL ON SCHEMA mrml_acquisition_api
             FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;

@@ -217,11 +217,14 @@ def test_evidence_bindings_and_database_insert_barrier(issuer_db, isolated_db): 
                 INSERT INTO mrml_authority.operational_decisions (
                     id, scope_id, intent_id, authorization_id, acquisition_id,
                     operation, gate_revision, policy_version, profile_version,
-                    fingerprint, decided_at, expires_at
+                    fingerprint, decided_at, expires_at, attestation_id, reservation_id,
+                    claim_id, approval_issued_at, approval_expires_at,
+                    acquisition_valid_until
                 )
                 SELECT :id, scope_id, intent_id, authorization_id, :capture,
                     operation, 0, 'synthetic', 'synthetic', fingerprint,
-                    now(), now() + interval '1 second'
+                    now(), now() + interval '1 second', :id, :id, :id,
+                    issued_at, expires_at, now() + interval '1 second'
                 FROM public.execution_approvals WHERE authorization_id = :approval
             """),
             {
@@ -254,7 +257,8 @@ def test_evidence_bindings_and_database_insert_barrier(issuer_db, isolated_db): 
     assert_denied(
         owner,
         "TRUNCATE mrml_authority.operational_decisions, "
-        "mrml_authority.trusted_acquisitions, mrml_authority.acquisition_attestations",
+        "mrml_authority.trusted_acquisitions, mrml_authority.acquisition_attestations, "
+        "execution_claims, broker_gate_transitions",
         code="55000",
     )
     with pytest.raises(DBAPIError, match="immutable admission history"):
