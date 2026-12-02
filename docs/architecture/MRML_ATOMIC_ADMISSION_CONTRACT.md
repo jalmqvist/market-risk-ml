@@ -1,9 +1,11 @@
 # MRML atomic admission contract and privilege boundary
 
-Version 1.0 proposal for independent review. Baseline `bb1194c` (PR #41), PostgreSQL
-revision `0010_execution_reservations`. Scope is `IG/demo`, the configured SEK CFD
-account, and EUR/USD Mini `CS.D.EURUSD.CEEM.IP`. One OPEN and one independently
-approved full CLOSE constitute the supported lifecycle. Trading remains disabled.
+Version 1.0 of the future contract was proposed against `bb1194c` (PR #41) at PostgreSQL
+revision `0010_execution_reservations`. This status checkpoint of 2026-12-02
+records implemented foundations through `0014_admission_principals`. Scope
+remains `IG/demo`, the configured SEK CFD account, and EUR/USD Mini
+`CS.D.EURUSD.CEEM.IP`. The planned lifecycle is one controlled OPEN and one
+independently approved full CLOSE. Trading remains disabled.
 
 ## Implementation increments
 
@@ -23,8 +25,9 @@ approved full CLOSE constitute the supported lifecycle. Trading remains disabled
 - **E2C-2B.2** adds scoped principal-at-issuance provenance, a typed decision
   manifest and transaction-composable acquisition persistence. A disposable
   PostgreSQL fixture rehearses the initial OPEN write set and exact recovery.
-  Production has no admission or recovery endpoint and retains the decision
-  barrier. [Atomic transaction audit](../audit/MRML_E2C2B2_ATOMIC_TRANSACTION.md).
+  Production has no admission or recovery endpoint. The unconditional
+  `operational_decisions_disabled CHECK (false)` and the 0008 first-OPEN
+  guard remain active. [Atomic transaction audit](../audit/MRML_E2C2B2_ATOMIC_TRANSACTION.md).
 - **E2C-2C** requires verified Mini execution semantics, risk and funds, and
   protected reconciliation before operational readiness.
 - **B3/B4** are separately authorized stages for the controlled OPEN and full
@@ -201,6 +204,8 @@ BEGIN ISOLATION LEVEL READ COMMITTED (bounded lock and statement timeouts)
     at that instant; expires_at = earliest applicable deadline, including the
     reviewed short dispatch TTL measured from decided_at
   validate deferred constraints; abort on any failed check or write
+  persist and synchronize the expected immutable write-set
+  verify wall time and process-monotonic freshness against the fixed expiry
 COMMIT
 return durable decision ID only after acknowledged COMMIT or verified readback
 ```
@@ -219,6 +224,11 @@ and unexpected rows fail closed.
 A second OPEN will see the winner's claim after the lock wait. Even across a
 revision change the lifecycle check holds. Unique constraints are a separate
 backstop.
+
+The disposable initial OPEN rehearsal rechecks wall time and successive
+process-monotonic samples after recovery-context synchronization and immediately
+before COMMIT. It rolls back if the fixed expiry is exhausted or time regresses.
+The rehearsal does not define a dispatch TTL or prove broker session continuity.
 
 Decision time is the database instant at which the write passed the temporal
 checks. An unbounded commit delay could outlast a deadline, so even a fully
@@ -262,7 +272,11 @@ immutable binding, including all IDs, canonical bytes, manifests, policy,
 blockers, evidence, timestamps and predecessor. Hold on any missing expected
 binding or disagreement. No automatic replacement, second consumption or
 broker retry. Reconciliation may establish durable state; it cannot extend an
-expiry or manufacture resolution.
+expiry or manufacture resolution. The disposable rehearsal verifies the original
+identity and deadline with exact readback. A successful match leaves the
+persistent recovery hold in place across restart. Production admission,
+scoped readback privileges and a reviewed hold-clearance lifecycle remain
+deferred.
 
 | Condition | Required result |
 | --- | --- |
