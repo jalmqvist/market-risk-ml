@@ -45,7 +45,8 @@ for continuity. B3 session continuity and dispatch require separate authorizatio
   authenticated operator UUID and PostgreSQL `session_user`. The request UUID
   also occupies the 0011 `capture_id` slot. The API inserts the acquisition first
   and derives both manifest hashes from that exact insert. It then inserts the
-  attestation and checks PostgreSQL time before completing. Conflicts and write
+  attestation. PostgreSQL checks clock ordering and the exclusive deadline
+  before insertion and after each insert. Conflicts and write
   failures roll back both inserts. History rejects UPDATE, DELETE and TRUNCATE.
   Administrative fixtures retain their 0011 `UNTRUSTED` provenance and the API
   has no operation to attach an attestation to a pre-existing acquisition.
@@ -57,8 +58,12 @@ for continuity. B3 session continuity and dispatch require separate authorizatio
   stays null. The native market update time stays a time label. Wall-clock
   bounds and monotonic elapsed observations have distinct fields. The local
   deadline uses the earlier of the E2A authentication wall-clock bound and the
-  conservative remaining monotonic allowance. Readback and restart give that
-  bound no new validity.
+  conservative remaining monotonic allowance at capture completion. The
+  service carries the original authenticated monotonic reference to the write.
+  After serialization, marker synchronization and database connection setup,
+  it checks elapsed age and wall-clock order immediately before submitting the
+  insert. This check can only refuse; it never moves the stored deadline.
+  Readback and restart give that bound no new validity.
 - Finite decimals use fixed-point JSON numbers without binary float conversion
   for broker amounts. Native values retain their fractional precision. Local
   monotonic observations use decimal encoding of the measured elapsed values.
@@ -68,16 +73,26 @@ for continuity. B3 session continuity and dispatch require separate authorizatio
   typed native market values, explicit availability and limitations, and fixed
   collector/profile versions. Unsupported optional exposure fields use null.
   Native status tokens retain their reviewed E2A spellings, including `pct`.
-  Only allowlisted typed facts enter canonical evidence. Raw responses,
-  transport credentials and tokens are excluded. Application exceptions
-  expose generic refusals or nonsecret write identities.
+  Canonical projection checks the reviewed field inventory of the native
+  market, its nested types and account balances. Upstream field additions
+  require a persistence review. Only allowlisted typed facts enter canonical
+  evidence. Raw responses, transport credentials and tokens are excluded.
+  The service sanitizes expected transport errors and exposes generic
+  refusals or nonsecret write identities.
+- PostgreSQL requires the exact version-1 envelope keys and rejects duplicate
+  JSON keys. It checks identity and account bindings, entitlement, collection
+  shape, timestamp ordering, numeric monotonic durations and their ordering,
+  typed native field and balance shapes, and required findings for unknown
+  broker session expiry, sequential exposure, unverified native terms and
+  non-dispatchable status. The collector supplies interpreted native evidence
+  and PostgreSQL continues to validate the 0011 exposure manifests.
 
 ## Privileges and trust model
 
 | Principal | Provisioned boundary at 0012 |
 | --- | --- |
 | Migration administrator | Owns private storage and schemas, controls the scope map and can inspect history. |
-| Admission owner | NOLOGIN, with no membership or CONNECT grant. Owns only the two API functions. Has schema USAGE, the intent and account columns used to resolve scope, read access to the private scope map, INSERT on acquisition and attestation, read access to returned manifest digest columns and execution of the three immutable validation/digest helpers. The 0011 insert trigger runs with this identity and reads the granted account columns. Foreign keys and statement triggers continue to enforce integrity. |
+| Admission owner | NOLOGIN, with no membership or CONNECT grant. Owns only the two API functions. Has schema USAGE, the intent and account columns used to resolve scope, read access to the private scope map, INSERT on acquisition and attestation, read access to returned manifest digest columns and execution of the four immutable validation/digest helpers. The 0011 insert trigger runs with this identity and reads the granted account columns. Foreign keys and statement triggers continue to enforce integrity. |
 | Admission service | NOLOGIN with no membership or CONNECT grant. Has API schema USAGE and EXECUTE on its two functions. Has no private or public application table/routine access. |
 | Runtime and issuer | Existing journal and issuance grants. No callable acquisition API or private authority access. |
 | PUBLIC | No access to either the acquisition API or private authority objects. |
@@ -105,8 +120,9 @@ Before sending a write, the service persists and synchronizes a pending marker
 with the original intent and nonsecret write identities in its protected local
 state directory. The directory must be pre-existing, service-owned, private and
 on persistent storage supporting file and directory synchronization. It must
-stay with the service through restart. The marker clears only after PostgreSQL
-acknowledges commit. A failed or uncertain write leaves the original identities
+stay with the service through restart. The marker clears after an acknowledged
+commit or after a local freshness refusal before the acquisition statement
+was submitted. A failed or uncertain write leaves the original identities
 available and stops further acquisition even after restart. An inaccessible or
 unreadable marker path fails closed. A protected reconciliation workflow to
 resolve and clear uncertain attempts is deferred.

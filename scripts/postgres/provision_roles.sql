@@ -222,6 +222,7 @@ DO $$ BEGIN
         GRANT SELECT (positions_sha256, orders_sha256)
             ON mrml_authority.trusted_acquisitions TO mrml_admission_owner;
         GRANT EXECUTE ON FUNCTION mrml_authority.acquisition_digest(text),
+            mrml_authority.acquisition_keys(jsonb, text[]),
             mrml_authority.collection_digest(jsonb),
             mrml_authority.valid_collection(jsonb, integer, boolean)
             TO mrml_admission_owner;

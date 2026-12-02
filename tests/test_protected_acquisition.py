@@ -4,14 +4,16 @@ import hashlib
 import json
 import os
 import socket
-from dataclasses import replace
+from dataclasses import fields, make_dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from uuid import uuid4
 
 import psycopg
 import pytest
 from alembic import command
+from requests.exceptions import RequestException
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
 from test_atomic_admission_foundation import ACQUISITION, acquisition, assert_counts
@@ -32,8 +34,11 @@ from test_postgres_roles import assert_denied, isolated_db, provision  # noqa: F
 
 from mrml.broker.evidence import Scope
 from mrml.broker.journal import ExecutionJournal
+from mrml.data import protected_acquisition
+from mrml.data.ig_broker_state import IGAccountBalance
 from mrml.data.ig_demo_execution_evidence import acquire_demo_execution_evidence
 from mrml.data.ig_eurusd_mini import MINI
+from mrml.data.ig_execution_market import IGExecutionMarket, NativeRule
 from mrml.data.protected_acquisition import (
     AcquisitionIdentity,
     AcquisitionRefused,
@@ -315,7 +320,9 @@ def test_protected_api_exact_binding_and_immutable_history(
         with pytest.raises(psycopg.errors.RaiseException, match="binding refused"):
             db.execute(RECORD, _arguments(intent, uuid4(), identity, data))
         with pytest.raises(psycopg.errors.RaiseException, match="freshness refused"):
-            stale = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+            stale = (datetime.now(UTC) - timedelta(minutes=1)).strftime(
+                "%Y-%m-%dT%H:%M:%S.%fZ"
+            )
             deadline = json.loads(data)["timing"]["local_valid_until"]
             db.execute(
                 RECORD,
@@ -450,4 +457,165 @@ def test_lost_commit_ack_preserves_receipt_on_restart(
         assert (
             db.scalar(text("SELECT id FROM mrml_authority.acquisition_attestations"))
             == first.value.identity.attestation
+        )
+
+
+def test_transport_diagnostics_are_redacted(monkeypatch, peer, tmp_path, caplog):
+    from contextlib import nullcontext
+
+    def transport_failure(**kwargs):
+        raise RequestException(f"sensitive transport diagnostic {PASSWORD}")
+
+    monkeypatch.setattr(
+        psycopg,
+        "connect",
+        lambda *args, **kwargs: nullcontext(
+            SimpleNamespace(
+                execute=lambda *args: SimpleNamespace(
+                    fetchone=lambda: (ACCOUNT.account_id,)
+                ),
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        protected_acquisition, "acquire_demo_execution_evidence", transport_failure
+    )
+    service = ProtectedAcquisitionService(_config("fixture", uuid4(), tmp_path))
+    with pytest.raises(
+        AcquisitionRefused, match="Protected acquisition refused"
+    ) as err:
+        service.acquire(uuid4(), peer)
+    assert err.value.__context__ is None
+    assert err.value.__cause__ is None
+    assert PASSWORD not in str(err.value)
+    assert PASSWORD not in caplog.text
+    assert not list(tmp_path.glob("pending-*.json"))
+
+
+@pytest.mark.parametrize("changed", [IGExecutionMarket, NativeRule, IGAccountBalance])
+def test_unreviewed_native_fields_are_refused(monkeypatch, changed):
+    setup(monkeypatch)
+    evidence = acquire_demo_execution_evidence(**CREDENTIALS)
+    capture = evidence.capture
+    evidence = replace(
+        evidence,
+        capture=replace(
+            capture,
+            account=replace(
+                capture.account,
+                balances=IGAccountBalance(Decimal("1"), Decimal("1"), None, None),
+            ),
+        ),
+    )
+    added = fields(make_dataclass("Unreviewed", [("diagnostic", str)]))
+    monkeypatch.setattr(
+        protected_acquisition,
+        "fields",
+        lambda model: fields(model) + added if model is changed else fields(model),
+    )
+    with pytest.raises(
+        AcquisitionRefused, match="Unreviewed acquisition evidence schema"
+    ):
+        _canonical_evidence(evidence, uuid4(), uuid4(), _identity())
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "wall_offset"),
+    [(31, 0), (1, -1), (-1, 0), (1, 31)],
+    ids=["processing-delay", "wall-regression", "monotonic-regression", "wall-expiry"],
+)
+def test_freshness_is_rechecked_after_sync(
+    protected_db, monkeypatch, peer, tmp_path, elapsed, wall_offset
+):
+    owner, _, _, dsn, intent, *_ = protected_db
+    setup(monkeypatch)
+    evidence = acquire_demo_execution_evidence(**CREDENTIALS)
+    capture = evidence.capture
+    monkeypatch.setattr(
+        protected_acquisition, "acquire_demo_execution_evidence", lambda **kw: evidence
+    )
+    marker = tmp_path / "pending-acquisition.json"
+    sync = ProtectedAcquisitionService._sync_state_directory
+
+    def sync_then_change_clock(service):
+        sync(service)
+        if marker.exists():
+            monkeypatch.setattr(
+                protected_acquisition,
+                "monotonic",
+                lambda: capture.session.authenticated_tick + elapsed,
+            )
+            monkeypatch.setattr(
+                protected_acquisition,
+                "datetime",
+                SimpleNamespace(
+                    now=lambda zone: (
+                        capture.finished_at + timedelta(seconds=wall_offset)
+                    )
+                ),
+            )
+
+    monkeypatch.setattr(
+        ProtectedAcquisitionService, "_sync_state_directory", sync_then_change_clock
+    )
+    service = ProtectedAcquisitionService(_config(dsn, uuid4(), tmp_path))
+    with pytest.raises(AcquisitionRefused, match="capture is stale"):
+        service.acquire(intent, peer)
+    assert not marker.exists()
+    with owner.connect() as db:
+        assert_counts(db, acquisitions=1)
+        assert not db.scalar(
+            text("SELECT count(*) FROM mrml_authority.acquisition_attestations")
+        )
+
+
+def test_rejects_malformed_envelopes_without_writes(protected_db, monkeypatch):
+    owner, _, _, dsn, intent, *_ = protected_db
+    setup(monkeypatch)
+    evidence = acquire_demo_execution_evidence(**CREDENTIALS)
+    operator, identity = uuid4(), _identity()
+    canonical = _canonical_evidence(evidence, intent, operator, identity)
+    with psycopg.connect(dsn, autocommit=True) as db:
+        for path, replacement in (
+            (("unexpected",), True),
+            (("orders_count",), "0"),
+            (("dealing_entitlement",), "UNKNOWN"),
+            (("account", "balances"), {"balance": 0}),
+            (("account", "unknown"), 0),
+            (("market", "ignored"), {"status": "missing", "value": None}),
+            (("market", "native_bid", "value"), "123"),
+            (("market", "margin_bands", "value"), [{"currency": None}]),
+            (("market", "minimum_deal_size", "value", "value", "value"), "1"),
+            (("limitations",), []),
+            (("monotonic_elapsed_seconds", "orders"), -1),
+            (("monotonic_elapsed_seconds", "exposure_age"), 31),
+            (("monotonic_elapsed_seconds", "session_age"), "1"),
+            (("timing", "market_received"), "2020-01-01T00:00:00.000000Z"),
+            (("timing", "broker_quote_at"), "2020-01-01T00:00:00.000000Z"),
+        ):
+            data = json.loads(canonical, parse_float=Decimal)
+            target = data
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = replacement
+            with pytest.raises(psycopg.errors.RaiseException, match="refused"):
+                db.execute(
+                    RECORD, _arguments(intent, operator, identity, _json_value(data))
+                )
+        for key in ("account", "market", "timing", "positions", "limitations"):
+            data = json.loads(canonical, parse_float=Decimal)
+            del data[key]
+            with pytest.raises(psycopg.errors.RaiseException, match="fields refused"):
+                db.execute(
+                    RECORD, _arguments(intent, operator, identity, _json_value(data))
+                )
+        with pytest.raises(psycopg.errors.RaiseException, match="encoding refused"):
+            db.execute(
+                RECORD,
+                _arguments(intent, operator, identity, '{"version":0,' + canonical[1:]),
+            )
+    with owner.connect() as db:
+        assert_counts(db, acquisitions=1)
+        assert not db.scalar(
+            text("SELECT count(*) FROM mrml_authority.acquisition_attestations")
         )

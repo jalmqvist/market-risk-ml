@@ -14,18 +14,32 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from threading import Lock
+from time import monotonic
 from uuid import UUID, uuid4
 
 import psycopg
+from requests.exceptions import RequestException
 
 from mrml.broker.gate import MAX_AGE
-from mrml.data.ig import IGError, validate_deal_id, validate_deal_reference
-from mrml.data.ig_broker_state import IGPosition, IGWorkingOrder
+from mrml.data.ig import (
+    IGError,
+    IGExecutionCapture,
+    validate_deal_id,
+    validate_deal_reference,
+)
+from mrml.data.ig_broker_state import IGAccountBalance, IGPosition, IGWorkingOrder
 from mrml.data.ig_demo_execution_evidence import (
     _DemoExecutionEvidence,
     acquire_demo_execution_evidence,
 )
 from mrml.data.ig_eurusd_mini import MINI
+from mrml.data.ig_execution_market import (
+    IGExecutionMarket,
+    MarginBand,
+    NativeField,
+    NativeRule,
+    OrderCurrency,
+)
 
 
 class AcquisitionRefused(RuntimeError):
@@ -138,16 +152,27 @@ class ProtectedAcquisitionService:
                 password=config.password,
             )
             evidence = _canonical_evidence(capture, intent, operator, identity)
-        except (psycopg.Error, IGError, ValueError, AcquisitionRefused):
+        except (
+            psycopg.Error,
+            IGError,
+            RequestException,
+            ValueError,
+            AcquisitionRefused,
+        ):
             # Leave the exception handler before raising. Even the exception
             # context should not retain a payload or connection diagnostics.
             pass
         else:
-            return self._persist(intent, operator, identity, evidence)
+            return self._persist(intent, operator, identity, capture.capture, evidence)
         raise AcquisitionRefused("Protected acquisition refused")
 
     def _persist(
-        self, intent: UUID, operator: UUID, identity: AcquisitionIdentity, evidence: str
+        self,
+        intent: UUID,
+        operator: UUID,
+        identity: AcquisitionIdentity,
+        capture: IGExecutionCapture,
+        evidence: str,
     ) -> AcquisitionIdentity:
         try:
             with self._pending.open("x", encoding="ascii") as marker:
@@ -166,18 +191,21 @@ class ProtectedAcquisitionService:
             self._sync_state_directory()
             with psycopg.connect(self._config.database_dsn) as db:
                 db.execute("SET LOCAL synchronous_commit = on")
-                db.execute(
-                    "SELECT mrml_acquisition_api.record_capture(%s,%s,%s,%s,%s,%s,%s)",
-                    (
-                        intent,
-                        identity.acquisition,
-                        identity.request,
-                        identity.session,
-                        identity.attestation,
-                        operator,
-                        evidence,
-                    ),
-                )
+                fresh = _fresh_for_write(capture)
+                if fresh:
+                    db.execute(
+                        "SELECT mrml_acquisition_api.record_capture"
+                        "(%s,%s,%s,%s,%s,%s,%s)",
+                        (
+                            intent,
+                            identity.acquisition,
+                            identity.request,
+                            identity.session,
+                            identity.attestation,
+                            operator,
+                            evidence,
+                        ),
+                    )
             self._pending.unlink()
             self._sync_state_directory()
         except FileExistsError:
@@ -188,6 +216,8 @@ class ProtectedAcquisitionService:
         except (OSError, psycopg.Error):
             self._unconfirmed = identity
         else:
+            if not fresh:
+                raise AcquisitionRefused("Protected acquisition capture is stale")
             return identity
         raise AcquisitionWriteUnconfirmed(identity)
 
@@ -197,6 +227,87 @@ class ProtectedAcquisitionService:
             os.fsync(directory)
         finally:
             os.close(directory)
+
+
+def _local_deadline(capture: IGExecutionCapture) -> datetime:
+    return min(
+        capture.session.authenticated_at + MAX_AGE,
+        capture.finished_at
+        + MAX_AGE
+        - timedelta(microseconds=int(capture.session_age_seconds * 1_000_000 + 1)),
+    )
+
+
+def _fresh_for_write(capture: IGExecutionCapture) -> bool:
+    elapsed = monotonic() - capture.session.authenticated_tick
+    now = datetime.now(UTC)
+    return (
+        capture.session.authenticated_at
+        <= capture.finished_at
+        <= now
+        < _local_deadline(capture)
+        and 0 <= capture.session_age_seconds <= elapsed < MAX_AGE.total_seconds()
+    )
+
+
+# Version 1 accepts only fields reviewed against the E2A typed parsers.
+_REVIEWED_FIELDS: dict[type, tuple[str, ...]] = {
+    IGAccountBalance: ("balance", "available", "deposit", "profit_loss"),
+    NativeField: ("status", "value"),
+    NativeRule: ("value", "unit"),
+    MarginBand: ("currency", "margin_percent", "minimum", "maximum"),
+    OrderCurrency: ("code", "default"),
+    IGExecutionMarket: (
+        "epic",
+        "instrument_type",
+        "expiry",
+        "size_unit",
+        "size_increment",
+        "size_precision",
+        "contract_size",
+        "lot_size",
+        "currencies",
+        "market_status",
+        "native_bid",
+        "native_offer",
+        "native_update_time",
+        "native_delay",
+        "market_order_preference",
+        "force_open_allowed",
+        "stops_limits_allowed",
+        "controlled_risk_allowed",
+        "minimum_deal_size",
+        "minimum_normal_stop_or_limit",
+        "minimum_controlled_risk_stop",
+        "maximum_stop_or_limit",
+        "minimum_step_distance",
+        "limited_risk_premium",
+        "slippage_factor",
+        "margin_factor",
+        "margin_factor_unit",
+        "margin_bands",
+        "quote_decimal_places_factor",
+        "scaling_factor",
+        "one_pip_means",
+        "value_of_one_pip",
+    ),
+}
+
+
+def _reviewed_value(value: object) -> object:
+    if type(value) in (str, bool, int, Decimal, type(None)):
+        return value
+    if isinstance(value, tuple):
+        return [_reviewed_value(item) for item in value]
+    model = type(value)
+    expected = _REVIEWED_FIELDS.get(model)
+    if (
+        expected is None
+        or not is_dataclass(model)
+        or tuple(field.name for field in fields(model)) != expected
+    ):
+        raise AcquisitionRefused("Unreviewed acquisition evidence schema")
+    return {key: _reviewed_value(getattr(value, key)) for key in expected}
 
 
 def _timestamp(value: datetime) -> str:
@@ -224,10 +335,6 @@ def _json_value(value: object) -> str:
         )
     if isinstance(value, (tuple, list)):
         return "[" + ",".join(map(_json_value, value)) + "]"
-    if is_dataclass(value) and not isinstance(value, type):
-        return _json_value(
-            {field.name: getattr(value, field.name) for field in fields(value)}
-        )
     return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
 
 
@@ -305,12 +412,7 @@ def _canonical_evidence(
         or len(capture.working_order_rows) != orders.count
     ):
         raise AcquisitionRefused("Protected acquisition capture binding refused")
-    local_deadline = min(
-        session.authenticated_at + MAX_AGE,
-        capture.finished_at
-        + MAX_AGE
-        - timedelta(microseconds=int(capture.session_age_seconds * 1_000_000 + 1)),
-    )
+    local_deadline = _local_deadline(capture)
     if not capture.finished_at < local_deadline:
         raise AcquisitionRefused("Protected acquisition capture is stale")
     return _json_value(
@@ -349,7 +451,7 @@ def _canonical_evidence(
                 else None,
                 "currency": account.currency,
                 "type": account.account_type,
-                "balances": account.balances,
+                "balances": _reviewed_value(account.balances),
             },
             "timing": {
                 "authenticated": _timestamp(session.authenticated_at),
@@ -378,7 +480,7 @@ def _canonical_evidence(
             "orders_count": orders.count,
             "positions": [_exposure(row) for row in capture.position_rows],
             "working_orders": [_exposure(row) for row in capture.working_order_rows],
-            "market": capture.market,
+            "market": _reviewed_value(capture.market),
             "limitations": [
                 *evidence.blockers,
                 "sequential_non_atomic_exposure",
@@ -386,6 +488,8 @@ def _canonical_evidence(
                 "local_session_closed_at_collection_completion",
                 "unrecognized_optional_exposure_fields_omitted",
                 "execution_readiness_not_evaluated",
+                "native_execution_terms_unverified",
+                "non_dispatchable",
             ],
         }
     )
