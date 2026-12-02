@@ -240,23 +240,29 @@ class OperationalAdmissionEvaluator:
             except (GateEvidenceError, JournalConflict, LookupError):
                 return ["full_close_binding_unverified"]
             return []
-        refusals = []
-        stop = row.stop_distance if row.stop_distance is not None else row.stop_level
-        if stop is None or stop <= 0:
-            refusals.append("protective_stop_required")
-        if (
-            row.request.get("order_type") != "MARKET"
-            or row.request.get("currency") != MINI.order_currency
-            or row.request.get("expiry") != capture.market.expiry.value
-            or row.request.get("force_open") is not True
-            or row.request.get("guaranteed_stop") is not False
-        ):
-            refusals.append("open_terms_outside_reviewed_profile")
-        if state.claims:
-            refusals.append("open_lifecycle_successor_unsupported")
-        if capture.position_rows or capture.working_order_rows:
-            refusals.append("open_requires_flat_account")
-        return refusals
+        return _open_refusals(row, state, capture)
+
+
+def _open_refusals(
+    row: IntentRow, state: GateState, capture: IGExecutionCapture
+) -> list[str]:
+    refusals = []
+    stop = row.stop_distance if row.stop_distance is not None else row.stop_level
+    if stop is None or stop <= 0:
+        refusals.append("protective_stop_required")
+    if (
+        row.request.get("order_type") != "MARKET"
+        or row.request.get("currency") != MINI.order_currency
+        or row.request.get("expiry") != capture.market.expiry.value
+        or row.request.get("force_open") is not True
+        or row.request.get("guaranteed_stop") is not False
+    ):
+        refusals.append("open_terms_outside_reviewed_profile")
+    if state.claims:
+        refusals.append("open_lifecycle_successor_unsupported")
+    if capture.position_rows or capture.working_order_rows:
+        refusals.append("open_requires_flat_account")
+    return refusals
 
 
 def _compare_exposure(

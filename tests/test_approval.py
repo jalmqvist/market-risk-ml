@@ -27,9 +27,9 @@ OPERATOR = "synthetic-operator"
 
 
 @pytest.fixture
-def issuer_db(isolated_db):  # noqa: F811
+def issuer_db(isolated_db, request):  # noqa: F811
     owner, url, config = isolated_db
-    command.upgrade(config, "head")
+    command.upgrade(config, getattr(request, "param", "head"))
     provision(owner)
     with owner.begin() as conn:
         conn.exec_driver_sql("ALTER ROLE mrml_issuer LOGIN")

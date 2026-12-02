@@ -20,8 +20,11 @@ approved full CLOSE constitute the supported lifecycle. Trading remains disabled
   and account serialization in revision 0013. The decision insertion barrier
   and 0008 first-OPEN claim guard remain in force.
   [Account integrity audit](../audit/MRML_E2C2B1_ACCOUNT_INTEGRITY.md).
-- **E2C-2B.2** defines the future protected transaction below, including a new
-  reservation, reciprocal claim, exact approval consumption and recovery.
+- **E2C-2B.2** adds scoped principal-at-issuance provenance, a typed decision
+  manifest and transaction-composable acquisition persistence. A disposable
+  PostgreSQL fixture rehearses the initial OPEN write set and exact recovery.
+  Production has no admission or recovery endpoint and retains the decision
+  barrier. [Atomic transaction audit](../audit/MRML_E2C2B2_ATOMIC_TRANSACTION.md).
 - **E2C-2C** requires verified Mini execution semantics, risk and funds, and
   protected reconciliation before operational readiness.
 - **B3/B4** are separately authorized stages for the controlled OPEN and full
@@ -29,9 +32,11 @@ approved full CLOSE constitute the supported lifecycle. Trading remains disabled
 
 D2B2 stores an issuer-configured operator string under its protected issuance
 boundary. E2C-2A derives an operator UUID from the authenticated Linux peer UID
-mapping. E2C-2B.2 requires an administrator-controlled stable principal binding
-serialized with admission for the affected account. A missing binding must
-prevent admission. Historical approvals retain their original operator string
+mapping. Revision 0014 stores an administrator-provisioned binding keyed by
+scope and exact issuer label. The issuer captures the principal only when a
+new protected approval commits. Permanent retirement serializes on the same
+account lock. Missing, retired or mismatched bindings prevent admission.
+Historical approvals retain their original operator string
 and diagnostic approvals retain their original status.
 
 ## Existing contracts

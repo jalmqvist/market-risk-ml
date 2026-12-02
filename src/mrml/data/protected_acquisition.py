@@ -193,19 +193,7 @@ class ProtectedAcquisitionService:
                 db.execute("SET LOCAL synchronous_commit = on")
                 fresh = _fresh_for_write(capture)
                 if fresh:
-                    db.execute(
-                        "SELECT mrml_acquisition_api.record_capture"
-                        "(%s,%s,%s,%s,%s,%s,%s)",
-                        (
-                            intent,
-                            identity.acquisition,
-                            identity.request,
-                            identity.session,
-                            identity.attestation,
-                            operator,
-                            evidence,
-                        ),
-                    )
+                    _record_capture(db, intent, operator, identity, evidence)
             self._pending.unlink()
             self._sync_state_directory()
         except FileExistsError:
@@ -229,6 +217,30 @@ class ProtectedAcquisitionService:
             os.close(directory)
 
 
+def _record_capture(
+    db: psycopg.Connection,
+    intent: UUID,
+    operator: UUID,
+    identity: AcquisitionIdentity,
+    evidence: str,
+) -> None:
+    """Persist through the protected function in the caller's transaction."""
+    if db.autocommit:
+        raise AcquisitionRefused("Protected capture requires an owned transaction")
+    db.execute(
+        "SELECT mrml_acquisition_api.record_capture(%s,%s,%s,%s,%s,%s,%s)",
+        (
+            intent,
+            identity.acquisition,
+            identity.request,
+            identity.session,
+            identity.attestation,
+            operator,
+            evidence,
+        ),
+    )
+
+
 def _local_deadline(capture: IGExecutionCapture) -> datetime:
     return min(
         capture.session.authenticated_at + MAX_AGE,
@@ -239,15 +251,21 @@ def _local_deadline(capture: IGExecutionCapture) -> datetime:
 
 
 def _fresh_for_write(capture: IGExecutionCapture) -> bool:
+    return _remaining_capture_age(capture) is not None
+
+
+def _remaining_capture_age(capture: IGExecutionCapture) -> timedelta | None:
     elapsed = monotonic() - capture.session.authenticated_tick
     now = datetime.now(UTC)
-    return (
+    if (
         capture.session.authenticated_at
         <= capture.finished_at
         <= now
         < _local_deadline(capture)
         and 0 <= capture.session_age_seconds <= elapsed < MAX_AGE.total_seconds()
-    )
+    ):
+        return MAX_AGE - timedelta(microseconds=int(elapsed * 1_000_000 + 1))
+    return None
 
 
 # Version 1 accepts only fields reviewed against the E2A typed parsers.

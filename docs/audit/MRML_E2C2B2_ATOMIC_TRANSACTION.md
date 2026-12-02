@@ -1,0 +1,109 @@
+# E2C-2B.2 parked atomic admission foundation
+
+The maintainer accepted 0013 on `komplett` at merge commit
+`63fb126fde55382d5480b64434c7767716125fa7` with result
+`deployed_and_verified`. The 143861-byte private backup passed its TOC check
+and a network-isolated restore and migration rehearsal. Execution and gate
+history and the original diagnostic approval were retained. Reservations,
+claims, acquisitions, attestations, operational decisions and scope mappings
+were empty. Eight account serialization triggers and both reciprocal
+constraints passed checks. Both admission roles remained staged.
+`mrml_a3_s3` remains at 0004 and `ryzzie` remains at its accepted 0012 baseline.
+
+## Principal binding and privileges
+
+`mrml_authority.operator_principals` binds a scope UUID and exact protected
+issuer label to a nonzero authenticated Linux-peer principal UUID. Each label
+and principal has one binding per scope. The database administrator
+provisions it. The label, principal and scope are immutable. Retirement may
+only change an active row to inactive. Administrators prelock the account
+before making this change, and the update trigger independently enforces the
+same lock for direct SQL. A retired label cannot be reassigned or reactivated.
+
+An administrator-owned, fixed-search-path AFTER INSERT trigger snapshots an
+active binding to `mrml_authority.approval_principals` only for a newly inserted
+approval with authenticated database session user `mrml_issuer`. Revision
+0013 takes the account lock before protected issuance reaches the trigger.
+The snapshot binds the original scope, authorization and exact issue and
+expiry timestamps. A replay or a later configuration change cannot bind a
+previously unbound approval. Historical approvals and authorized diagnostic
+issuance without an active binding remain available to their existing
+workflows. The old no-stop diagnostic approval remains ineligible.
+
+The decision references the same principal through the issuance snapshot and
+the protected acquisition attestation. Principal retirement must also be
+checked under the account lock at evaluation. No application role receives
+principal table privileges or new function execution grants. The trigger
+functions are inaccessible to PUBLIC. The existing acquisition API retains
+its ownership and execution grants. Neither admission role can log in or
+CONNECT under normal provisioning. Downgrade refuses to discard any binding,
+issuance snapshot or decision history.
+
+## Transaction and evidence
+
+The protected acquisition service uses a persistence helper that requires a
+caller-owned transaction and never commits. Its existing acquisition-only
+workflow still owns its transaction and pending marker. No production service
+or database function exposes the atomic write or readback transaction.
+The test-only kernel switches to the protected login for the real capture
+function and uses disposable fixture-owner capabilities for its other SQL.
+That fixture removes the 0011 decision check only in its test database.
+
+The fixture derives the operator from Linux peer credentials, owns all UUIDs,
+uses the reviewed canonical evidence projection, and acquires mocked broker
+evidence before locking. It uses bounded lock and statement waits at READ
+COMMITTED. After taking the account lock it reloads the committed intent,
+mapping, principal and unused approval, recovers the gate, and compares
+normalized stored and authenticated exposure. The initial OPEN requires flat
+exposure and an empty claim history, including preparatory claims. The
+existing diagnostic OPEN checks are shared with E2B, whose public result
+remains REFUSED or INCOMPLETE. The fixture policy and profile identifiers
+are constants only in the test module.
+
+The fixture inserts a new acquisition and attestation, a new E1 reservation
+using the decision UUID, then the claim event, claim, and reciprocal decision.
+It validates deferred constraints before commit. An already committed
+acquisition or reservation cannot be attached. Version 1 of the decision
+manifest uses typed position and working-order observation identities and
+digests bound by scoped foreign keys, existing policy and profile identifiers,
+and separate exposure and monotonic deadline bounds. Existing acquisition
+manifests and digests, exact approval, and 0013 temporal and reciprocal
+constraints remain in force. The supporting observations corroborate the
+protected acquisition. They convey no independent broker provenance.
+
+The reservation trigger assigns the decision time. The fixture rechecks
+capture freshness after contention and before and after the write, rejects
+clock regression, and takes the minimum of the original approval expiry,
+stored exposure expiry, acquisition wall deadline and remaining monotonic age
+anchored to the assigned decision time. There is no dispatch TTL.
+
+Operational claim events are inserted while the account lock is held as part
+of the fixture write. Ordinary historical evidence insert privileges are
+unchanged. An unlinked legacy event supplies no new operational claim. The
+first-OPEN guard remains active throughout the rehearsal.
+
+## Recovery rehearsal and deferred work
+
+The fixture reserves the E2C-2A pending marker exclusively in a private
+directory before writing. It atomically replaces the marker with a versioned
+expected snapshot, syncing the file and directory before commit. An unwired internal
+readback helper implements the marker sync and exact primary comparison. The
+snapshot retains database-assigned timestamps and exact immutable JSONB text
+without parsing financial numbers into floating point values. Failure to
+persist the expected context aborts the transaction. An uncertain commit
+invalidates the original connection and reads through a separate physical,
+read-only connection on the writable primary. The scoped comparison covers
+the decision and linked authority rows, intent, observations and principal
+issuance snapshot. Positively verified exact state returns the original
+identity and clears the marker. Expired decisions retain their deadline.
+Missing or conflicting state, unavailable primary, and restart with a pending
+marker hold the fixture for reconciliation. No recovery path retries a write.
+
+Operational eligibility and a production protected database readback endpoint
+remain deferred.
+E2C-2C must verify Mini quantity and precision, quote scaling and timestamps,
+stop conversion and rounding, serialized terms, SEK margin and funds, risk,
+protected reconciliation, session continuity, and broker-state race bounds.
+A protected accepted-and-attributed predecessor is required before designing
+operational CLOSE. Successive claims and dispatch remain disabled. The
+dedicated PostgreSQL server remains post-pre-release infrastructure work.
