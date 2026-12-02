@@ -12,9 +12,13 @@ schema and private-table access. All three private triggers were present and
 enabled. Approvals, reservations, claims, acquisitions and operational
 decisions were empty, and the decision constraint was `CHECK (false)`.
 
-The established `komplett` workstation remains at `0010_execution_reservations`
-pending its separately reviewed historical upgrade. Both 0011 private tables
-start empty even when the approval, reservation and claim ledgers contain history.
+The maintainer subsequently accepted the established `komplett` platform
+upgrade from 0010 to 0011. Private backup, network-isolated restore and migration
+rehearsals, provisioning and post-deployment checks were completed. The report
+returned `deployed_and_verified`. Execution and gate history were preserved,
+including the original diagnostic approval. Both 0011 private tables and the
+reservation and claim ledgers were empty. Both admission roles remained staged.
+The historical `mrml_a3_s3` database remained at `0004_ig_gap_revisit`.
 
 ## Storage at 0011
 

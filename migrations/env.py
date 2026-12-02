@@ -27,6 +27,27 @@ target_metadata = [
 ]
 
 
+# The parked authority schema is migration-owned. These reflected journal
+# objects bind to it without expanding the historical ORM contract.
+_AUTHORITY_BINDINGS = {
+    ("execution_claims", "column", "operational_decision_id"),
+    ("execution_claims", "unique_constraint", "uq_claim_decision_binding"),
+    ("execution_claims", "foreign_key_constraint", "fk_claim_operational_decision"),
+    ("execution_approvals", "unique_constraint", "uq_approval_time_binding"),
+    ("execution_reservations", "unique_constraint", "uq_reservation_decision_binding"),
+}
+
+
+def include_object(obj, name, type_, reflected, compare_to) -> bool:
+    if (
+        reflected
+        and compare_to is None
+        and type_ in {"column", "unique_constraint", "foreign_key_constraint"}
+    ):
+        return (obj.table.name, type_, name) not in _AUTHORITY_BINDINGS
+    return True
+
+
 def run_migrations_offline() -> None:
     context.configure(
         url=config.get_main_option("sqlalchemy.url"),
@@ -45,7 +66,11 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        context.configure(
+            connection=connection,
+            target_metadata=target_metadata,
+            include_object=include_object,
+        )
         with context.begin_transaction():
             context.run_migrations()
 

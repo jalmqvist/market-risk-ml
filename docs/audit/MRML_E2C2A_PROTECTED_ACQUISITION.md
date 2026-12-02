@@ -6,6 +6,18 @@ digests. Protected origin comes from the acquisition service and its database
 identity. Evaluating whether an exact proposed trade is operationally supported
 remains a separate step. E2B outcomes remain `REFUSED` and `INCOMPLETE`.
 
+## Maintainer deployment acceptance
+
+The maintainer accepted the 0011 to 0012 upgrade on `ryzzie` with PostgreSQL 16
+and Python 3.13.13 and the established `komplett` platform database. The
+`komplett` upgrade used private backup and network-isolated restore and migration
+rehearsals. Its report returned `deployed_and_verified`. The original diagnostic
+approval and execution and gate history were preserved. Reservations, claims,
+acquisitions, attestations, service/account mappings and operational decisions
+were empty. Both admission roles remained NOLOGIN and staged. Role privileges,
+protected API ownership and execution grants, and the decision insertion
+barrier passed verification. No approval issuance or broker mutation occurred.
+
 ## Service boundary
 
 The internal acquisition service accepts a committed intent UUID from a trusted

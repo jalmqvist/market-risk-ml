@@ -771,21 +771,32 @@ Mini size, quote, stop, SEK margin, funds and risk evidence.
 **B2-S4E2C-1 — Non-dispatchable foundation.** PostgreSQL revision 0011
 adds private immutable acquisition storage, staged roles and an unconditional
 decision insertion barrier. The clean `ryzzie` installation passed 0011
-acceptance on PostgreSQL 16 and Python 3.13.13 at `7a1f24a`. The established
-`komplett` workstation remains at 0010 pending a separately reviewed historical
-upgrade. [Migration and provisioning audit](audit/MRML_E2C1_ATOMIC_ADMISSION_FOUNDATION.md).
+acceptance on PostgreSQL 16 and Python 3.13.13 at `7a1f24a`. The maintainer
+also accepted the historical `komplett` platform upgrade from 0010 to 0011
+after private backup and network-isolated restore and migration rehearsals.
+[Migration and provisioning audit](audit/MRML_E2C1_ATOMIC_ADMISSION_FOUNDATION.md).
 
 **B2-S4E2C-2A — Protected acquisition provenance.** Revision 0012 adds
 a separate immutable attestation written with a new acquisition through the
 isolated service API. PostgreSQL binds the protected service login, scope and
 evidence digests. The IG client discards its local session on collection
-completion. The service remains staged and all operational decisions remain
-disabled. [Protected acquisition audit](audit/MRML_E2C2A_PROTECTED_ACQUISITION.md).
+completion. The maintainer accepted `ryzzie` and the established `komplett`
+platform upgrade from 0011 to 0012. Both admission roles remain staged.
+`komplett` retained its diagnostic approval and execution and gate history.
+Its separate historical `mrml_a3_s3` database remains at `0004_ig_gap_revisit`.
+[Protected acquisition audit](audit/MRML_E2C2A_PROTECTED_ACQUISITION.md).
 
-**B2-S4E2C-2B — Reciprocal atomic admission transaction (planned).** Bind
-each exact decision to one new approval consumption/reservation and one new
-operational claim under the account lock. Require reciprocal commit-time
-bindings and protected recovery before replacing the decision barrier.
+**B2-S4E2C-2B.1 — Relational integrity and serialization.** Revision 0013
+enforces the shared PostgreSQL account lock on gate-relevant writes and binds
+parked decisions to exact approval bounds, attestation, reservation and
+reciprocal operational claim provenance. The decision insertion barrier and
+first-OPEN claim guard remain in force.
+[Account integrity audit](audit/MRML_E2C2B1_ACCOUNT_INTEGRITY.md).
+
+**B2-S4E2C-2B.2 — Reciprocal atomic admission transaction (planned).** Add
+administrator-controlled operator principal binding, exact approval consumption
+by a new reservation and operational claim, and protected recovery. This work
+requires independent review under the pre-release execution scope.
 
 **B2-S4E2C-2C — Operational readiness (planned).** Verify the Mini execution
 profile, native order semantics, risk and SEK funds and margin. Require protected
