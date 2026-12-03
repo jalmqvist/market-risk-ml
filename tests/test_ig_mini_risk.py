@@ -355,6 +355,16 @@ def test_stale_repeated_future_and_regressing_quote():
     assert "broker_quote_future_at_receipt" in reasons(future)
     prior = native_v4(broker_second=1, start=0.75, end=1.25)
     assert assess(previous_v4=prior).remaining_validity == assess().remaining_validity
+    invalid_prior = replace(
+        prior,
+        v4_quote=replace(
+            prior.v4_quote,
+            price_ladder=(replace(prior.v4_quote.price_ladder[0], bid=D("sNaN")),),
+        ),
+    )
+    assert ("previous_v4_prices", "malformed") in assess(
+        previous_v4=invalid_prior
+    ).refusals
     assert "successive_v4_quotes" in reasons(
         assess(previous_v4=prior, market_v4=native_v4(broker_second=0.9))
     )

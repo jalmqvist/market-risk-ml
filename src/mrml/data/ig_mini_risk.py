@@ -217,6 +217,12 @@ def _expect(
         issues.append((label, "unsupported"))
 
 
+def _valid_prices(prices: IGPriceLevel) -> bool:
+    return (
+        _decimal(prices.bid) and _decimal(prices.ask) and 0 < prices.bid <= prices.ask
+    )
+
+
 def _prices(
     market: IGNativeMarket | None,
     version: int,
@@ -293,9 +299,7 @@ def _prices(
         return None
     else:
         prices = market.v4_quote.price_ladder[0]
-    if not (
-        _decimal(prices.bid) and _decimal(prices.ask) and 0 < prices.bid <= prices.ask
-    ):
+    if not _valid_prices(prices):
         issues.append((f"{label}_prices", "malformed"))
         return None
     return prices
@@ -566,7 +570,9 @@ def _timing(
             and v4.v4_quote
         ):
             old, new = previous.v4_quote, v4.v4_quote
-            if (
+            if not old.price_ladder or not _valid_prices(old.price_ladder[0]):
+                issues.append(("previous_v4_prices", "malformed"))
+            elif (
                 previous.account_scope != v4.account_scope
                 or (previous.version, previous.epic, previous.instrument_type)
                 != (4, v4.epic, v4.instrument_type)
@@ -576,7 +582,9 @@ def _timing(
                 or (
                     new.timestamp.native_milliseconds
                     == old.timestamp.native_milliseconds
-                    and old.price_ladder[:1] != new.price_ladder[:1]
+                    and new.price_ladder
+                    and _valid_prices(new.price_ladder[0])
+                    and old.price_ladder[0] != new.price_ladder[0]
                 )
             ):
                 issues.append(("successive_v4_quotes", "conflict"))
