@@ -821,6 +821,14 @@ the conservative dispatch deadline and broker-state race bounds. Review
 final privileges and accept the protected service deployment before its
 operational use. B3 and B4 require separate authorization.
 
+**E2C-2C.2A — Native broker evidence.** Bounded, separately timed market,
+inventory and history observations are available through the read-only IG
+client. [Implementation audit](audit/MRML_E2C_2C2A_NATIVE_BROKER_EVIDENCE.md).
+
+**E2C-2C.2B — Mini execution profile and risk policy (planned).** Review
+native quote and freshness policy, size and protection terms, and independent
+margin and available-funds assessment within the Mini scope.
+
 A dedicated continuously available PostgreSQL server is planned as
 post-pre-release infrastructure work.
 

@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from http.client import HTTPConnection
-from typing import Any, Self
+from typing import Any, Literal, Self
 from urllib.parse import quote
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -29,14 +29,32 @@ from mrml.data.ig_broker_state import (
     IGActivity,
     IGActivityAction,
     IGAffectedDeal,
+    IGBookedPositionTerms,
     IGConfirmation,
+    IGEmbeddedMarket,
     IGExposureWindow,
+    IGHistoricalTerms,
     IGPosition,
     IGPositionObservation,
     IGSessionObservation,
+    IGTransaction,
     IGWorkingOrder,
+    IGWorkingOrderTerms,
 )
-from mrml.data.ig_execution_market import IGExecutionMarket, parse_market_fields
+from mrml.data.ig_execution_market import (
+    IGExecutionMarket,
+    _boolean,
+    _currency,
+    _field,
+    _market_update_time,
+    parse_market_fields,
+)
+from mrml.data.ig_native_market import (
+    IGNativeMarket,
+    IGReadTiming,
+    MarketVersion,
+    parse_native_market,
+)
 
 DEMO_GATEWAY = "https://demo-api.ig.com/gateway/deal"
 SAMPLE_SIZE = 32
@@ -188,6 +206,15 @@ class IGExecutionCapture:
     market_started_at: datetime
     position_rows: tuple[IGPosition, ...]
     working_order_rows: tuple[IGWorkingOrder, ...]
+
+
+@dataclass(frozen=True, repr=False)
+class IGNativeExposure:
+    account: IGAccount
+    positions: tuple[IGPosition, ...]
+    working_orders: tuple[IGWorkingOrder, ...]
+    positions_timing: IGReadTiming
+    working_orders_timing: IGReadTiming
 
 
 @dataclass(frozen=True)
@@ -537,10 +564,17 @@ class IGClient:
         self.get_broker_accounts()
         return self._read_positions()
 
-    def _read_positions(self, *, discovery: bool = False) -> tuple[IGPosition, ...]:
-        payload = self._broker_request("/positions", 1)
+    def _read_positions(
+        self, *, discovery: bool = False, version: Literal[1, 2] = 1
+    ) -> tuple[IGPosition, ...]:
+        payload = self._broker_request("/positions", version)
         try:
             rows = self._read_exposure_rows(payload, "positions", discovery)
+            if version == 2:
+                return tuple(
+                    _position(row, size_field="size", level_field="level")
+                    for row in rows
+                )
             return tuple(_position(row) for row in rows)
         except ValueError:
             raise IGError("IG returned malformed position data") from None
@@ -564,6 +598,12 @@ class IGClient:
     ) -> list[Any]:
         if not discovery:
             return _broker_rows(payload, key)
+        self._verify_response_account(payload, evidence="exposure")
+        return _execution_rows(payload, key)
+
+    def _verify_response_account(
+        self, payload: dict[str, Any], *, evidence: str = "response"
+    ) -> None:
         metadata = payload.get("metadata")
         sources = (payload, metadata) if isinstance(metadata, dict) else (payload,)
         if any(
@@ -571,8 +611,9 @@ class IGClient:
             for source in sources
         ):
             self._invalidate_session()
-            raise IGEvidenceConflict("IG exposure account conflicts with the session")
-        return _execution_rows(payload, key)
+            raise IGEvidenceConflict(
+                f"IG {evidence} account conflicts with the session"
+            )
 
     def discover_execution_evidence(
         self, epic: str, *, account_id: str
@@ -612,20 +653,7 @@ class IGClient:
         market_started_at = datetime.now(UTC)
         payload = self._broker_request(f"/markets/{epic}", 2)
         market_observed_at = datetime.now(UTC)
-        try:
-            instrument = _object(payload.get("instrument"))
-            snapshot = _object(payload.get("snapshot"))
-            if (
-                instrument.get("epic") != epic
-                or not _is_eurusd(instrument.get("type"), _text(instrument.get("name")))
-                or ("epic" in snapshot and snapshot["epic"] != epic)
-                or ("epic" in payload and payload["epic"] != epic)
-            ):
-                raise ValueError("Conflicting market identity")
-        except ValueError:
-            raise IGMarketError(
-                "IG market details did not validate the configured EUR/USD EPIC"
-            ) from None
+        _verify_execution_market(epic, payload)
         market = parse_market_fields(epic, payload, _broker_decimal)
 
         start = time.monotonic()
@@ -700,9 +728,126 @@ class IGClient:
             raise IGSessionError("IG session read did not confirm the intended scope")
         return currency
 
-    def get_activity(self, start: datetime, end: datetime) -> tuple[IGActivity, ...]:
+    @contextmanager
+    def _native_account(self, account_id: str) -> Iterator[IGAccount]:
+        _text(account_id)
+        session = self._session_observation
+        if session is None or self._active_account_id != account_id:
+            raise IGSessionError("IG login account does not match the intended scope")
+        currency = self._check_execution_session(
+            account_id, session, confirm_client=True
+        )
+        account = next(row for row in self.get_broker_accounts() if row.active)
+        if account.account_type != "CFD" or account.currency != currency:
+            self._invalidate_session()
+            raise IGSessionError("IG enabled CFD account and session did not agree")
+        yield account
+        if (
+            self._check_execution_session(account_id, session, confirm_client=True)
+            != currency
+        ):
+            self._invalidate_session()
+            raise IGSessionError("IG session currency changed during the read")
+
+    def get_native_market(
+        self, epic: str, *, account_id: str, version: MarketVersion
+    ) -> IGNativeMarket:
+        """Read one bounded native market response under explicit CFD account scope."""
+        validate_epic(epic)
+        if type(version) is not int or version not in (2, 4):
+            raise ValueError("Unsupported native market version")
+        with self._native_account(account_id):
+            started_at, started_tick = datetime.now(UTC), time.monotonic()
+            payload = self._broker_request(f"/markets/{epic}", version)
+            timing = IGReadTiming(
+                started_at, datetime.now(UTC), started_tick, time.monotonic()
+            )
+            self._verify_response_account(payload)
+            _verify_execution_market(epic, payload)
+            try:
+                return parse_native_market(
+                    epic, version, timing, payload, _broker_decimal
+                )
+            except ValueError:
+                raise IGMalformedResponse(
+                    "IG returned malformed native market evidence"
+                ) from None
+
+    def get_native_exposure(self, *, account_id: str) -> IGNativeExposure:
+        """Read separate account-wide position v2 and working-order v2 inventories."""
+        with self._native_account(account_id) as account:
+            started_at, started_tick = datetime.now(UTC), time.monotonic()
+            positions = self._read_positions(discovery=True, version=2)
+            observed_at, observed_tick = datetime.now(UTC), time.monotonic()
+            positions_timing = IGReadTiming(
+                started_at, observed_at, started_tick, observed_tick
+            )
+            started_at, started_tick = datetime.now(UTC), time.monotonic()
+            orders = self._read_working_orders(discovery=True)
+            orders_timing = IGReadTiming(
+                started_at, datetime.now(UTC), started_tick, time.monotonic()
+            )
+            if any(
+                len({row.deal_id for row in rows}) != len(rows)
+                for rows in (positions, orders)
+            ):
+                raise IGEvidenceConflict(
+                    "IG exposure returned duplicate deal identities"
+                )
+            return IGNativeExposure(
+                account, positions, orders, positions_timing, orders_timing
+            )
+
+    def get_transactions(
+        self, start: datetime, end: datetime, *, account_id: str
+    ) -> tuple[IGTransaction, ...]:
+        """Read one bounded, complete v2 transaction-history page."""
         validate_activity_window(start, end)
-        self.get_broker_accounts()
+        with self._native_account(account_id):
+            payload = self._broker_request(
+                "/history/transactions",
+                2,
+                params={
+                    "from": start.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                    "to": end.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                    "pageSize": ACTIVITY_PAGE_SIZE,
+                    "pageNumber": 1,
+                },
+            )
+            self._verify_response_account(payload)
+            try:
+                rows = _broker_rows(payload, "transactions", limit=ACTIVITY_PAGE_SIZE)
+                metadata = _object(payload.get("metadata"))
+                page = _object(metadata.get("pageData"))
+                page_size = _nonnegative_integer(page.get("pageSize"))
+                pages = _nonnegative_integer(page.get("totalPages"))
+                if (
+                    _nonnegative_integer(page.get("pageNumber")) != 1
+                    or not len(rows) <= page_size <= ACTIVITY_PAGE_SIZE
+                    or _nonnegative_integer(metadata.get("size")) != len(rows)
+                    or pages > 1
+                    or (pages == 0 and rows)
+                ):
+                    raise ValueError("Incomplete transaction page")
+                return tuple(_transaction(row) for row in rows)
+            except ValueError:
+                raise IGMalformedResponse(
+                    "IG returned malformed or incomplete transaction history"
+                ) from None
+
+    def get_activity(
+        self, start: datetime, end: datetime, *, account_id: str | None = None
+    ) -> tuple[IGActivity, ...]:
+        validate_activity_window(start, end)
+        if account_id is None:
+            self.get_broker_accounts()
+            return self._read_activity(start, end)
+        with self._native_account(account_id):
+            return self._read_activity(start, end, verify_account=True)
+
+    def _read_activity(
+        self, start: datetime, end: datetime, *, verify_account: bool = False
+    ) -> tuple[IGActivity, ...]:
         payload = self._broker_request(
             "/history/activity",
             3,
@@ -714,6 +859,8 @@ class IGClient:
                 "pageSize": ACTIVITY_PAGE_SIZE,
             },
         )
+        if verify_account:
+            self._verify_response_account(payload)
         try:
             rows = _broker_rows(payload, "activities", limit=ACTIVITY_PAGE_SIZE)
             paging = _object(_object(payload.get("metadata")).get("paging"))
@@ -1235,6 +1382,67 @@ def _confirmation(payload: dict[str, Any]) -> IGConfirmation:
     )
 
 
+def _verify_execution_market(epic: str, payload: dict[str, Any]) -> None:
+    try:
+        instrument = _object(payload.get("instrument"))
+        snapshot = _object(payload.get("snapshot"))
+        if (
+            instrument.get("epic") != epic
+            or not _is_eurusd(instrument.get("type"), _text(instrument.get("name")))
+            or ("epic" in snapshot and snapshot["epic"] != epic)
+            or ("epic" in payload and payload["epic"] != epic)
+        ):
+            raise ValueError("Conflicting market identity")
+    except ValueError:
+        raise IGMarketError(
+            "IG market details did not validate the configured EUR/USD EPIC"
+        ) from None
+
+
+def _booked_terms(
+    position: dict[str, Any], market: dict[str, Any]
+) -> IGBookedPositionTerms:
+    return IGBookedPositionTerms(
+        _field(position, "contractSize", _broker_decimal),
+        _field(position, "currency", _currency),
+        _field(position, "stopLevel", _broker_decimal),
+        _field(position, "limitLevel", _broker_decimal),
+        _field(position, "controlledRisk", _boolean),
+        _field(position, "trailingStep", _broker_decimal),
+        _field(position, "trailingStopDistance", _broker_decimal),
+        IGEmbeddedMarket(
+            _field(market, "bid", _broker_decimal),
+            _field(market, "offer", _broker_decimal),
+            _field(market, "marketStatus", _broker_enum),
+            _field(market, "updateTime", _market_update_time),
+            _field(market, "delayTime", _broker_decimal),
+            _field(market, "scalingFactor", _broker_decimal),
+            _field(market, "instrumentName", _text),
+            _field(market, "instrumentType", _broker_enum),
+        ),
+    )
+
+
+def _transaction(value: Any) -> IGTransaction:
+    row = _object(value)
+    cash = row.get("cashTransaction")
+    return IGTransaction(
+        reference=_optional_text(row.get("reference")),
+        raw_date=_optional_text(row.get("date")),
+        raw_date_utc=_optional_text(row.get("dateUtc")),
+        raw_open_date_utc=_optional_text(row.get("openDateUtc")),
+        instrument_name=_optional_text(row.get("instrumentName")),
+        transaction_type=_optional_text(row.get("transactionType")),
+        currency=_optional_text(row.get("currency")),
+        profit_and_loss=_optional_text(row.get("profitAndLoss")),
+        size=_optional_text(row.get("size")),
+        open_level=_optional_text(row.get("openLevel")),
+        close_level=_optional_text(row.get("closeLevel")),
+        period=_optional_text(row.get("period")),
+        cash_transaction=_boolean(cash) if cash is not None else None,
+    )
+
+
 def _position(
     value: Any, *, size_field: str = "dealSize", level_field: str = "openLevel"
 ) -> IGPosition:
@@ -1251,6 +1459,7 @@ def _position(
         open_level=_optional_broker_decimal(position.get(level_field)),
         created_date=_optional_text(position.get("createdDate")),
         created_date_utc=_optional_text(position.get("createdDateUTC")),
+        booked_terms=_booked_terms(position, market) if size_field == "size" else None,
     )
 
 
@@ -1275,6 +1484,13 @@ def _working_order(value: Any) -> IGWorkingOrder:
         created_date=_optional_text(order.get("createdDate")),
         created_date_utc=_optional_text(order.get("createdDateUTC")),
         good_till_date=_optional_text(order.get("goodTillDate")),
+        attached_terms=IGWorkingOrderTerms(
+            _field(order, "currencyCode", _currency),
+            _field(order, "guaranteedStop", _boolean),
+            _field(order, "stopDistance", _broker_decimal),
+            _field(order, "limitDistance", _broker_decimal),
+            _field(order, "goodTillDateISO", _text),
+        ),
     )
 
 
@@ -1306,6 +1522,20 @@ def _activity(value: Any) -> IGActivity:
         activity_type=_optional_broker_enum(item.get("type")),
         channel=_optional_broker_enum(item.get("channel")),
         actions=actions,
+        terms=IGHistoricalTerms(
+            _field(details, "level", _broker_decimal),
+            _field(details, "stopLevel", _broker_decimal),
+            _field(details, "stopDistance", _broker_decimal),
+            _field(details, "limitLevel", _broker_decimal),
+            _field(details, "limitDistance", _broker_decimal),
+            _field(details, "goodTillDate", _text),
+            _field(details, "expiry", _text),
+            _field(item, "period", _text),
+            _field(details, "currency", _currency),
+            _field(details, "guaranteedStop", _boolean),
+            _field(details, "trailingStep", _broker_decimal),
+            _field(details, "trailingStopDistance", _broker_decimal),
+        ),
     )
 
 
