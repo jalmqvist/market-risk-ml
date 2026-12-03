@@ -131,3 +131,35 @@ FX provenance, margin and funds. The empirical arithmetic and settlement
 adjustment remain hypotheses within their respective scopes. Protected
 operational admission, recovery and reconciliation, session and dispatch
 safeguards, and separately authorized B3/B4 trials remain subsequent work.
+
+## Maintainer-run L1 authenticated read-only acceptance
+
+On 2026-12-03 the maintainer reported all eight planned read-only objectives
+completed at revision `c07a0bae59c21950d14fce54f9bb47d117361019` under report
+schema `mrml-e2c-2c2a-l1-v1`. The supplied SHA-256 was
+`0c2313ff3dcd3693a272edc9611b897966902e4aff6ba8d1ea86eb2665615b12`.
+The private bytes were unavailable for independent digest recomputation.
+The report and diagnostic script are outside the repository and CI.
+
+- Exact IG demo account scope matched and currency was SEK. Both v2 and v4
+  were TRADEABLE with bid 10814.8 and ask 10816.1. Native USD base rates
+  were 0.09658942 on v2 and 0.09658901 on v4.
+- v4 timestamp 1796332077964 decoded to 2026-12-03T21:07:57.964000Z,
+  with apparent age 0.781335 s and future-at-receipt false. The response
+  had five price levels and one currency ladder.
+- Available funds was present. Positions and working orders were empty.
+  Account, positions and working orders took approximately 102.724 ms,
+  60.741 ms and 61.728 ms respectively. Combined wall span was 225.233 ms.
+- S4A history identified WEB execution, one POSITION_OPENED and one
+  POSITION_CLOSED with matching affected-deal linkage, and one transaction
+  matching localized fields and settlement text. Currency was SK and
+  profitAndLoss was SK-1.77.
+- S4B history identified WEB execution, two LIMIT_ORDER_OPENED and two
+  WORKING_ORDER_DELETED with matching affected-deal linkage, and zero
+  transaction rows.
+
+The maintainer reported zero broker mutations and database writes during L1.
+Authenticated parsing of nonempty current inventories remains untested.
+The funds check established field presence only. No REST order submission
+or operational freshness, session lifetime or admission eligibility was
+established. These are historical, sequential diagnostic observations.
