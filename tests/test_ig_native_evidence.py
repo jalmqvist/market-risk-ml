@@ -10,6 +10,7 @@ from test_ig_broker_state import ACCOUNTS, activity_payload
 from test_ig_h1_range import Stream
 from test_ig_probe import ACCOUNT, LOGIN, client_for, login
 
+from mrml.broker.evidence import Scope
 from mrml.data import ig
 from mrml.data.ig import IGError, IGMalformedResponse, IGMarketError, IGQuotaError
 from mrml.data.protected_acquisition import _exposure
@@ -78,9 +79,11 @@ def scoped(*reads, final=True, accounts=ACCOUNTS):
     return [SESSION, accounts, *reads, *([SESSION] if final else [])]
 
 
-def connected(*payloads):
+def connected(*payloads, account_id=ACCOUNT):
+    login_reply = login()
+    login_reply.payload = {**login_reply.payload, "currentAccountId": account_id}
     client, transport = client_for(
-        login(),
+        login_reply,
         *(value if isinstance(value, Stream) else Stream(value) for value in payloads),
     )
     client.authenticate()
@@ -108,7 +111,12 @@ def test_market_versions_quote_and_currency_chronology(monkeypatch):
         *scoped(v4(stamp=STAMP - 1, bid="10811.9")),
         *scoped(v4(stamp=STAMP + 10_000)),
     )
-    offsets = (-3, -2, -0.02, 0.05, 2, 2.25, 3, 3.25, 4, 4.25)
+    reads = [(-3, -2), (-0.02, 0.05), (2, 2.25), (3, 3.25), (4, 4.25)]
+    offsets = [
+        offset
+        for start, end in reads
+        for offset in (start - 0.2, start - 0.1, start, end)
+    ]
     clock(monkeypatch, *(UPDATE + timedelta(seconds=x) for x in offsets))
 
     baseline = client.get_native_market(EPIC, account_id=ACCOUNT, version=2)
@@ -421,3 +429,124 @@ def test_native_market_scope_rechecks_session_and_rejects_mismatched_cfd():
     with pytest.raises(ig.IGSessionError, match="CFD"):
         client.get_native_market(EPIC, account_id=ACCOUNT, version=2)
     assert len(transport.calls) == 3
+
+
+def read_for_scope(account_id, currency):
+    accounts = {
+        "accounts": [
+            {
+                **ACCOUNTS["accounts"][1],
+                "accountId": account_id,
+                "currency": currency,
+            }
+        ]
+    }
+    session = {**SESSION, "accountId": account_id, "currency": currency}
+    client, _ = connected(session, accounts, V2, session, account_id=account_id)
+    return client.get_native_market(EPIC, account_id=account_id, version=2)
+
+
+def test_native_market_retains_verified_identity_and_currency():
+    first = read_for_scope(ACCOUNT, "EUR")
+    same = read_for_scope(ACCOUNT, "EUR")
+    other_account = read_for_scope("different-private-account", "EUR")
+    other_currency = read_for_scope(ACCOUNT, "USD")
+
+    assert first.account_scope.scope == Scope("IG", "demo", ACCOUNT)
+    assert first.account_scope.currency == "EUR"
+    assert first.account_scope == same.account_scope
+    assert first.currencies.account_scope == first.account_scope
+    assert first.account_scope != other_account.currencies.account_scope
+    assert first.account_scope != other_currency.currencies.account_scope
+    assert first.compare_top_prices(other_account) == "matched"
+    assert first.compare_top_prices(other_currency) == "matched"
+    for observation in (first, other_account):
+        private_id = observation.account_scope.scope.account_id
+        for view in (observation, observation.currencies, observation.account_scope):
+            assert private_id not in repr(view)
+
+
+def test_native_market_refuses_account_currency_disagreement():
+    client, transport = connected({**SESSION, "currency": "USD"}, ACCOUNTS)
+    with pytest.raises(
+        ig.IGSessionError, match="account and session did not agree"
+    ) as error:
+        client.get_native_market(EPIC, account_id=ACCOUNT, version=2)
+    assert ACCOUNT not in str(error.value)
+    assert len(transport.calls) == 3
+
+
+def test_native_exposure_retains_independent_account_read_timing(monkeypatch):
+    client, transport = connected(*scoped({"positions": []}, {"workingOrders": []}))
+    walls = [START + timedelta(seconds=seconds) for seconds in (0, 1, 3, 5, 8, 11)]
+    clock(monkeypatch, *walls)
+    ticks = iter((20, 20.25, 21, 21.5, 22, 23))
+    monkeypatch.setattr(ig.time, "monotonic", ticks.__next__)
+
+    exposure = client.get_native_exposure(account_id=ACCOUNT)
+
+    for index, timing in enumerate(
+        (
+            exposure.account_timing,
+            exposure.positions_timing,
+            exposure.working_orders_timing,
+        )
+    ):
+        assert timing.started_at == walls[2 * index]
+        assert timing.received_at == walls[2 * index + 1]
+        assert timing.started_tick == 20 + index
+        assert timing.elapsed_seconds == (0.25, 0.5, 1)[index]
+    assert exposure.account.balances.available == Decimal("0.0001")
+    assert exposure.account_scope.scope == Scope("IG", "demo", ACCOUNT)
+    assert exposure.account_scope.currency == "EUR"
+    assert [call["url"].rsplit("/", 1)[-1] for call in transport.calls] == [
+        "session",
+        "session",
+        "accounts",
+        "positions",
+        "workingorders",
+        "session",
+    ]
+
+
+@pytest.mark.parametrize("target", ["price", "ladder_size", "currency", "v2_price"])
+@pytest.mark.parametrize("digits", [100, 101])
+def test_native_market_decimal_coefficient_bound(target, digits):
+    version = 2 if target == "v2_price" else 4
+    payload = deepcopy(V2) if version == 2 else v4()
+    native = "1." + "2" * (digits - 1)
+    if target in {"price", "v2_price"}:
+        # Keep the v4 bid ladder ordered while varying only coefficient length.
+        native = "10811." + "8" * (digits - 5)
+    if target == "price":
+        payload["snapshot"]["priceLadder"][0]["bid"] = native
+    elif target == "v2_price":
+        payload["snapshot"]["bid"] = native
+    elif target == "ladder_size":
+        payload["snapshot"]["currencyLadders"][0]["bidSizes"][0] = native
+    else:
+        payload["instrument"]["currencies"][0]["baseExchangeRate"] = native
+
+    client, _ = connected(*scoped(payload))
+    if digits == 101 and target in {"price", "ladder_size"}:
+        with pytest.raises(IGMalformedResponse, match="malformed native market"):
+            client.get_native_market(EPIC, account_id=ACCOUNT, version=version)
+        return
+
+    market = client.get_native_market(EPIC, account_id=ACCOUNT, version=version)
+    if target in {"currency", "v2_price"}:
+        native_field = (
+            market.currencies.currencies.value[0].base_exchange_rate
+            if target == "currency"
+            else market.v2_details.native_bid
+        )
+        if digits == 101:
+            assert native_field.status == "malformed"
+            assert native_field.value is None
+            return
+        value = native_field.value
+    elif target == "price":
+        value = market.top_prices.bid
+    else:
+        value = market.v4_quote.currency_ladders[0].bid_sizes[0]
+    assert value.as_tuple() == Decimal(native).as_tuple()

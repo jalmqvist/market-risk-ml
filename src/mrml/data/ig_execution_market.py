@@ -75,6 +75,13 @@ class IGExecutionMarket:
     value_of_one_pip: NativeField[Decimal]
 
 
+def _bounded_native_decimal(value: Decimal) -> Decimal:
+    # Preserve the exact coefficient and exponent within the native field budget.
+    if value < 0 or abs(value.adjusted()) > 100 or len(value.as_tuple().digits) > 100:
+        raise ValueError("Invalid native numeric field")
+    return value
+
+
 def parse_market_fields(
     epic: str, payload: dict[str, Any], decimal: Callable[[Any], Decimal]
 ) -> IGExecutionMarket:
@@ -84,15 +91,7 @@ def parse_market_fields(
     rules = payload.get("dealingRules")
 
     def number(item: Any) -> Decimal:
-        value = decimal(item)
-        # Keep exact scientific notation compact without forwarding arbitrary text.
-        if (
-            value < 0
-            or abs(value.adjusted()) > 100
-            or len(value.as_tuple().digits) > 100
-        ):
-            raise ValueError("Invalid native numeric field")
-        return value
+        return _bounded_native_decimal(decimal(item))
 
     def rule(item: dict[str, Any], units: set[str] = _RULE_UNITS) -> NativeRule:
         return NativeRule(_field(item, "value", number), _enum(item, "unit", units))

@@ -19,10 +19,16 @@ five. Requests run sequentially under one explicitly authenticated session.
   currency ladder must contain matching counts of bid and ask sizes, aligned
   with the price ladder. Invalid, empty, oversized, crossed or unordered price
   ladders and inconsistent currency ladders fail with a sanitized response error.
-  Prices and sizes remain Decimal values in native units. The acquisition
+  Prices and sizes remain Decimal values in native units. Both market versions
+  enforce the same 100-digit coefficient bound without rounding. Overlong
+  optional values are marked malformed and overlong required ladder values
+  invalidate the v4 quote. The acquisition
   infers neither an executable quantity nor guaranteed liquidity from them.
 - `compare_top_prices` reports equality, difference or unavailability between
-  observations of the same EPIC. Each read has its own wall-clock start and
+  observations of the same EPIC, including across account scopes. The result
+  compares raw prices only. Account-specific evidence compatibility requires
+  equality of the retained provider, environment, account and currency scope.
+  Each read has its own wall-clock start and
   local receipt, plus monotonic ticks. Sequential differences are valid. The
   v2 quote matching v4's first ladder level in S3A/S3B was empirical agreement
   only.
@@ -41,7 +47,10 @@ five. Requests run sequentially under one explicitly authenticated session.
   so apparent age can grow while reported delay is zero. None of these
   observations establishes operational freshness.
 - Native currency fields retain code, symbol, default flag and both Decimal
-  rates with their own receipt provenance. Missing or malformed values carry
+  rates with their own receipt provenance and the verified demo account scope
+  and account currency. The scope travels with the currency observation and
+  omits account identifiers from ordinary representations. Missing or malformed
+  values carry
   field status. S3B showed rate movement across unchanged quote timestamps.
   Reciprocal `baseExchangeRate` remains a candidate for scoped SEK margin
   conversion. Settlement and marking have separate provenance and policy.
@@ -52,7 +61,10 @@ five. Requests run sequentially under one explicitly authenticated session.
 
 - `get_native_exposure` uses account-wide `/positions` v2 and
   `/workingorders` v2 and returns both inventories with separate timing and
-  the scoped account balance fields. Each response must pass the existing
+  the scoped account balance fields. The earlier account-state GET has its own
+  wall-clock and monotonic start and receipt interval. Account, position and
+  working-order observations are sequential. The request count is unchanged.
+  Each response must pass the existing
   coverage checks with distinct deal IDs within its own inventory. The reads
   are sequential. Booked position terms retain the v2 `size`, `level`,
   endpoint-specific `contractSize`, currency, stop/limit, controlled-risk

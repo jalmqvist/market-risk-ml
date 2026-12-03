@@ -24,6 +24,7 @@ from requests import Response, Session
 from requests.exceptions import RequestException
 from requests.structures import CaseInsensitiveDict
 
+from mrml.broker.evidence import Scope
 from mrml.data.ig_broker_state import (
     IGAccountBalance,
     IGActivity,
@@ -50,6 +51,7 @@ from mrml.data.ig_execution_market import (
     parse_market_fields,
 )
 from mrml.data.ig_native_market import (
+    IGNativeAccountScope,
     IGNativeMarket,
     IGReadTiming,
     MarketVersion,
@@ -209,8 +211,17 @@ class IGExecutionCapture:
 
 
 @dataclass(frozen=True, repr=False)
+class _IGNativeAccountRead:
+    account: IGAccount
+    scope: IGNativeAccountScope
+    timing: IGReadTiming
+
+
+@dataclass(frozen=True, repr=False)
 class IGNativeExposure:
     account: IGAccount
+    account_scope: IGNativeAccountScope
+    account_timing: IGReadTiming
     positions: tuple[IGPosition, ...]
     working_orders: tuple[IGWorkingOrder, ...]
     positions_timing: IGReadTiming
@@ -729,7 +740,7 @@ class IGClient:
         return currency
 
     @contextmanager
-    def _native_account(self, account_id: str) -> Iterator[IGAccount]:
+    def _native_account(self, account_id: str) -> Iterator[_IGNativeAccountRead]:
         _text(account_id)
         session = self._session_observation
         if session is None or self._active_account_id != account_id:
@@ -737,11 +748,17 @@ class IGClient:
         currency = self._check_execution_session(
             account_id, session, confirm_client=True
         )
-        account = next(row for row in self.get_broker_accounts() if row.active)
+        started_at, started_tick = datetime.now(UTC), time.monotonic()
+        accounts = self.get_broker_accounts()
+        timing = IGReadTiming(
+            started_at, datetime.now(UTC), started_tick, time.monotonic()
+        )
+        account = next(row for row in accounts if row.active)
         if account.account_type != "CFD" or account.currency != currency:
             self._invalidate_session()
             raise IGSessionError("IG enabled CFD account and session did not agree")
-        yield account
+        scope = IGNativeAccountScope(Scope("IG", "demo", account.account_id), currency)
+        yield _IGNativeAccountRead(account, scope, timing)
         if (
             self._check_execution_session(account_id, session, confirm_client=True)
             != currency
@@ -756,7 +773,7 @@ class IGClient:
         validate_epic(epic)
         if type(version) is not int or version not in (2, 4):
             raise ValueError("Unsupported native market version")
-        with self._native_account(account_id):
+        with self._native_account(account_id) as account_read:
             started_at, started_tick = datetime.now(UTC), time.monotonic()
             payload = self._broker_request(f"/markets/{epic}", version)
             timing = IGReadTiming(
@@ -766,7 +783,7 @@ class IGClient:
             _verify_execution_market(epic, payload)
             try:
                 return parse_native_market(
-                    epic, version, timing, payload, _broker_decimal
+                    epic, version, timing, account_read.scope, payload, _broker_decimal
                 )
             except ValueError:
                 raise IGMalformedResponse(
@@ -775,7 +792,7 @@ class IGClient:
 
     def get_native_exposure(self, *, account_id: str) -> IGNativeExposure:
         """Read separate account-wide position v2 and working-order v2 inventories."""
-        with self._native_account(account_id) as account:
+        with self._native_account(account_id) as account_read:
             started_at, started_tick = datetime.now(UTC), time.monotonic()
             positions = self._read_positions(discovery=True, version=2)
             observed_at, observed_tick = datetime.now(UTC), time.monotonic()
@@ -795,7 +812,13 @@ class IGClient:
                     "IG exposure returned duplicate deal identities"
                 )
             return IGNativeExposure(
-                account, positions, orders, positions_timing, orders_timing
+                account=account_read.account,
+                account_scope=account_read.scope,
+                account_timing=account_read.timing,
+                positions=positions,
+                working_orders=orders,
+                positions_timing=positions_timing,
+                working_orders_timing=orders_timing,
             )
 
     def get_transactions(

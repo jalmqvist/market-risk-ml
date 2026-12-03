@@ -8,10 +8,12 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
+from mrml.broker.evidence import Scope
 from mrml.data.ig_execution_market import (
     IGExecutionMarket,
     NativeField,
     _boolean,
+    _bounded_native_decimal,
     _currency,
     _field,
     _rows,
@@ -62,8 +64,15 @@ class IGNativeCurrency:
     symbol: NativeField[str]
 
 
+@dataclass(frozen=True, repr=False)
+class IGNativeAccountScope:
+    scope: Scope
+    currency: str
+
+
 @dataclass(frozen=True)
 class IGCurrencyObservation:
+    account_scope: IGNativeAccountScope
     received_at: datetime
     currencies: NativeField[tuple[IGNativeCurrency, ...]]
 
@@ -107,6 +116,10 @@ class IGNativeMarket:
     v4_quote: IGMarketV4Quote | None
 
     @property
+    def account_scope(self) -> IGNativeAccountScope:
+        return self.currencies.account_scope
+
+    @property
     def top_prices(self) -> IGPriceLevel | None:
         if self.v4_quote is not None:
             return self.v4_quote.price_ladder[0]
@@ -120,7 +133,7 @@ class IGNativeMarket:
     def compare_top_prices(
         self, other: IGNativeMarket
     ) -> Literal["matched", "differed", "unavailable"]:
-        """Compare observed native values across separate reads."""
+        """Compare raw prices for the same EPIC, independently of account scope."""
         first, second = self.top_prices, other.top_prices
         if self.epic != other.epic or first is None or second is None:
             return "unavailable"
@@ -146,6 +159,7 @@ def parse_native_market(
     epic: str,
     version: MarketVersion,
     timing: IGReadTiming,
+    account_scope: IGNativeAccountScope,
     payload: dict[str, Any],
     decimal: Callable[[Any], Decimal],
 ) -> IGNativeMarket:
@@ -154,10 +168,7 @@ def parse_native_market(
     snapshot = payload["snapshot"]
 
     def number(value: Any) -> Decimal:
-        parsed = decimal(value)
-        if parsed < 0 or abs(parsed.adjusted()) > 100:
-            raise ValueError("Invalid native numeric field")
-        return parsed
+        return _bounded_native_decimal(decimal(value))
 
     def positive(value: Any) -> Decimal:
         parsed = number(value)
@@ -223,7 +234,7 @@ def parse_native_market(
         size_unit=_field(instrument, "unit", _token),
         contract_size=_field(instrument, "contractSize", positive),
         lot_size=_field(instrument, "lotSize", positive),
-        currencies=IGCurrencyObservation(timing.received_at, currencies),
+        currencies=IGCurrencyObservation(account_scope, timing.received_at, currencies),
         market_status=_field(snapshot, "marketStatus", _token),
         delay=_field(snapshot, "delayTime", number),
         scaling_factor=_field(snapshot, "scalingFactor", number),
