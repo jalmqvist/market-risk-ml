@@ -14,6 +14,73 @@ from mrml.broker.evidence import (
     Provenance,
     WorkingOrder,
 )
+from mrml.data.ig_execution_market import NativeField
+
+
+@dataclass(frozen=True, repr=False)
+class IGEmbeddedMarket:
+    bid: NativeField[Decimal]
+    offer: NativeField[Decimal]
+    market_status: NativeField[str]
+    update_time: NativeField[str]
+    delay: NativeField[Decimal]
+    scaling_factor: NativeField[Decimal]
+    instrument_name: NativeField[str]
+    instrument_type: NativeField[str]
+
+
+@dataclass(frozen=True, repr=False)
+class IGBookedPositionTerms:
+    contract_size: NativeField[Decimal]
+    currency: NativeField[str]
+    stop_level: NativeField[Decimal]
+    limit_level: NativeField[Decimal]
+    controlled_risk: NativeField[bool]
+    trailing_step: NativeField[Decimal]
+    trailing_stop_distance: NativeField[Decimal]
+    market: IGEmbeddedMarket
+
+
+@dataclass(frozen=True, repr=False)
+class IGWorkingOrderTerms:
+    currency_code: NativeField[str]
+    guaranteed_stop: NativeField[bool]
+    stop_distance: NativeField[Decimal]
+    limit_distance: NativeField[Decimal]
+    good_till_date_iso: NativeField[str]
+
+
+@dataclass(frozen=True, repr=False)
+class IGHistoricalTerms:
+    level: NativeField[Decimal]
+    stop_level: NativeField[Decimal]
+    stop_distance: NativeField[Decimal]
+    limit_level: NativeField[Decimal]
+    limit_distance: NativeField[Decimal]
+    good_till_date: NativeField[str]
+    expiry: NativeField[str]
+    period: NativeField[str]
+    currency: NativeField[str]
+    guaranteed_stop: NativeField[bool]
+    trailing_step: NativeField[Decimal]
+    trailing_stop_distance: NativeField[Decimal]
+
+
+@dataclass(frozen=True, repr=False)
+class IGTransaction:
+    reference: str | None
+    raw_date: str | None
+    raw_date_utc: str | None
+    raw_open_date_utc: str | None
+    instrument_name: str | None
+    transaction_type: str | None
+    currency: str | None
+    profit_and_loss: str | None
+    size: str | None
+    open_level: str | None
+    close_level: str | None
+    period: str | None
+    cash_transaction: bool | None
 
 
 @dataclass(frozen=True, repr=False)
@@ -35,6 +102,7 @@ class IGPosition:
     open_level: Decimal | None
     created_date: str | None
     created_date_utc: str | None = None
+    booked_terms: IGBookedPositionTerms | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -51,6 +119,7 @@ class IGWorkingOrder:
     created_date: str | None
     created_date_utc: str | None
     good_till_date: str | None
+    attached_terms: IGWorkingOrderTerms | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -72,6 +141,7 @@ class IGActivity:
     activity_type: str | None
     channel: str | None
     actions: tuple[IGActivityAction, ...] | None
+    terms: IGHistoricalTerms | None = None
 
 
 @dataclass(frozen=True, repr=False)
