@@ -342,12 +342,23 @@ def _dealing(market: IGExecutionMarket, issues: Issues) -> None:
         ("expiry", market.expiry, "-"),
     ):
         _expect(cast(NativeField[object], field), label, expected, issues)
-    minimum = _field(
-        market.minimum_normal_stop_or_limit, "ordinary_stop_minimum", issues
-    )
-    if minimum is not None:
-        _expect(minimum.unit, "ordinary_stop_minimum_unit", "POINTS", issues)
-        _expect(minimum.value, "ordinary_stop_minimum_value", Decimal(2), issues)
+    _expect(market.one_pip_means, "one_pip_means", "0.0001 USD/EUR", issues)
+    _expect(market.value_of_one_pip, "value_of_one_pip", Decimal("1.00"), issues)
+    for label, rule_field, value, unit in (
+        ("minimum_deal_size", market.minimum_deal_size, Decimal("0.1"), "POINTS"),
+        (
+            "ordinary_stop_minimum",
+            market.minimum_normal_stop_or_limit,
+            Decimal(2),
+            "POINTS",
+        ),
+        ("stop_step", market.minimum_step_distance, Decimal(5), "POINTS"),
+        ("stop_maximum", market.maximum_stop_or_limit, Decimal(75), "PERCENTAGE"),
+    ):
+        rule = _field(rule_field, label, issues)
+        if rule is not None:
+            _expect(rule.unit, label + "_unit", unit, issues)
+            _expect(rule.value, label + "_value", value, issues)
 
 
 def _margin_metadata(market: IGExecutionMarket, issues: Issues) -> bool:

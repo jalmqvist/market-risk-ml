@@ -68,10 +68,17 @@ def timing(start, end):
     )
 
 
-def native_v2(factor="3.3300000000000000710542735760100185871124267578125"):
+def native_v2(
+    factor="3.3300000000000000710542735760100185871124267578125",
+    *,
+    instrument=None,
+    rules=None,
+):
     payload = deepcopy(V2)
     payload["instrument"].update(
         expiry="-",
+        onePipMeans="0.0001 USD/EUR",
+        valueOfOnePip="1.00",
         stopsLimitsAllowed=True,
         forceOpenAllowed=True,
         marginFactor=factor,
@@ -89,10 +96,13 @@ def native_v2(factor="3.3300000000000000710542735760100185871124267578125"):
     )
     payload["dealingRules"] = {
         "marketOrderPreference": "AVAILABLE_DEFAULT_OFF",
+        "minDealSize": {"value": "0.1", "unit": "POINTS"},
         "minNormalStopOrLimitDistance": {"unit": "POINTS", "value": 2},
         "minStepDistance": {"unit": "POINTS", "value": 5},
         "maxStopOrLimitDistance": {"unit": "PERCENTAGE", "value": 75},
     }
+    payload["instrument"].update(instrument or {})
+    payload["dealingRules"].update(rules or {})
     return parse_native_market(
         MINI.epic, 2, timing(0, 0.5), NATIVE_SCOPE, payload, _broker_decimal
     )
@@ -434,3 +444,122 @@ def test_clock_assumptions_and_policy_validation():
         replace(POLICY, max_clock_error=timedelta(days=2))
     with pytest.raises(TypeError):
         MiniRiskPolicy(policy_id="missing_required_parameters")
+
+
+@pytest.mark.parametrize(
+    "field,wire_value,refusal",
+    [
+        (
+            "minDealSize",
+            {"value": "0.2", "unit": "POINTS"},
+            ("minimum_deal_size_value", "unsupported"),
+        ),
+        (
+            "minDealSize",
+            {"value": "0.01", "unit": "POINTS"},
+            ("minimum_deal_size_value", "unsupported"),
+        ),
+        (
+            "minDealSize",
+            {"value": "0.1", "unit": "PERCENTAGE"},
+            ("minimum_deal_size_unit", "unsupported"),
+        ),
+        ("minDealSize", None, ("minimum_deal_size", "missing")),
+        ("minDealSize", ["0.1"], ("minimum_deal_size", "malformed")),
+        (
+            "minDealSize",
+            {"value": "NaN", "unit": "POINTS"},
+            ("minimum_deal_size_value", "malformed"),
+        ),
+        (
+            "minStepDistance",
+            {"value": 4, "unit": "POINTS"},
+            ("stop_step_value", "unsupported"),
+        ),
+        (
+            "minStepDistance",
+            {"value": 5, "unit": "PERCENTAGE"},
+            ("stop_step_unit", "unsupported"),
+        ),
+        (
+            "maxStopOrLimitDistance",
+            {"value": 74, "unit": "PERCENTAGE"},
+            ("stop_maximum_value", "unsupported"),
+        ),
+        (
+            "maxStopOrLimitDistance",
+            {"value": 75, "unit": "POINTS"},
+            ("stop_maximum_unit", "unsupported"),
+        ),
+        (
+            "maxStopOrLimitDistance",
+            {"value": 75, "unit": "OTHER"},
+            ("stop_maximum_unit", "unsupported"),
+        ),
+    ],
+)
+def test_incompatible_native_dealing_rules_refuse_with_candidate_arithmetic(
+    field, wire_value, refusal
+):
+    result = assess(market_v2=native_v2(rules={field: wire_value}))
+    assert refusal in result.refusals
+    assert result.diagnostic_policy_outcome == "refused"
+    assert result.remaining_validity is None
+    assert result.economics == assess().economics
+
+
+@pytest.mark.parametrize(
+    "field,label",
+    [
+        ("minimum_normal_stop_or_limit", "ordinary_stop_minimum"),
+        ("minimum_step_distance", "stop_step"),
+        ("maximum_stop_or_limit", "stop_maximum"),
+    ],
+)
+@pytest.mark.parametrize("status", ["missing", "malformed", "unsupported", "ambiguous"])
+def test_unavailable_native_stop_rule_refuses(field, label, status):
+    market = native_v2()
+    details = replace(market.v2_details, **{field: NativeField(status)})
+    result = assess(market_v2=replace(market, v2_details=details))
+    assert (label, status) in result.refusals
+    assert result.diagnostic_policy_outcome == "refused"
+    assert result.remaining_validity is None
+
+
+@pytest.mark.parametrize(
+    "field,wire_value,refusal",
+    [
+        ("onePipMeans", "0.001 USD/EUR", ("one_pip_means", "unsupported")),
+        ("onePipMeans", "0.000100 USD/EUR", ("one_pip_means", "unsupported")),
+        ("onePipMeans", None, ("one_pip_means", "missing")),
+        ("onePipMeans", "anything", ("one_pip_means", "malformed")),
+        ("valueOfOnePip", "1.01", ("value_of_one_pip", "unsupported")),
+        ("valueOfOnePip", None, ("value_of_one_pip", "missing")),
+        ("valueOfOnePip", "NaN", ("value_of_one_pip", "malformed")),
+    ],
+)
+def test_incompatible_pip_metadata_refuses_with_candidate_arithmetic(
+    field, wire_value, refusal
+):
+    result = assess(market_v2=native_v2(instrument={field: wire_value}))
+    assert refusal in result.refusals
+    assert result.diagnostic_policy_outcome == "refused"
+    assert result.remaining_validity is None
+    assert result.economics == assess().economics
+
+
+def test_observed_terms_accept_equivalent_decimal_encodings():
+    market = native_v2(
+        instrument={"valueOfOnePip": "1"},
+        rules={
+            "minDealSize": {"value": "0.10", "unit": "POINTS"},
+            "minStepDistance": {"value": "5.0", "unit": "POINTS"},
+            "maxStopOrLimitDistance": {"value": "75.00", "unit": "PERCENTAGE"},
+        },
+    )
+    result = assess(market_v2=market)
+    baseline = assess()
+    assert result.diagnostic_policy_outcome == "within_policy"
+    assert result.economics == baseline.economics
+    assert result.conversion == baseline.conversion
+    assert result.remaining_validity == baseline.remaining_validity

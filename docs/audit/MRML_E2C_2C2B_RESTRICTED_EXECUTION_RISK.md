@@ -30,13 +30,34 @@ take-profit slot. The explicitly conventional-pip distance must be positive
 and the native ordinary minimum must match 2 POINTS. The only supported
 candidate distance is the empirically booked 100 points. Absolute stops,
 other distances and quantities, CLOSE and pending orders are outside this
-profile. The percentage maximum and step semantics remain unresolved.
-The candidate stop level is economic arithmetic, with no REST payload.
+profile. The candidate stop level is economic arithmetic, with no REST
+payload. Actual fill-relative protection and REST serialization remain
+unverified.
 
 Both markets require contract units, the 10,000 EUR contract, lot size 1,
 scaling and decimal factors 1, TRADEABLE status and reported delay zero.
 The v2 projection also requires the observed undated expiry label, market
-order preference and stop and force-open support. Native bid/ask must be
+order preference and stop and force-open support. Favorable policy compliance
+requires the following current v2 metadata to match the empirical Mini terms.
+
+| Native field | Required observation |
+| --- | --- |
+| `minDealSize` | `0.1 POINTS` |
+| `onePipMeans` | Exact text `0.0001 USD/EUR` |
+| `valueOfOnePip` | Decimal `1.00` |
+| `minNormalStopOrLimitDistance` | `2 POINTS` |
+| `minStepDistance` | `5 POINTS` |
+| `maxStopOrLimitDistance` | `75 PERCENTAGE` |
+
+Numeric fields compare by exact Decimal equality, including equivalent
+trailing-zero encodings. The pip label and units compare exactly.
+These checks establish compatibility with the empirical inputs. Quantity
+increments, REST acceptance, general pip economics, a stop lattice and
+the percentage basis remain unverified. Incompatible metadata refuses
+policy compliance and removes remaining validity while retaining candidate
+arithmetic when its profile assumptions can still be applied.
+
+Native bid/ask must be
 finite, positive and non-crossed. v2 and v4 are sequential, and distinct
 quotes are allowed. There is no cross-version price tolerance requirement.
 The latest supplied v4 best level supplies the reference. Ladder sizes
