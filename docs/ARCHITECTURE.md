@@ -1,4 +1,4 @@
-# MRML Architecture (v0.5 platform-first, status updated 2026-12-02)
+# MRML Architecture (v0.5 platform-first, status updated 2026-12-04)
 
 This document describes the current IG demo platform-first architecture.
 [The roadmap](ROADMAP.md) governs delivery status and acceptance; the
@@ -56,6 +56,15 @@ active. Production admission, recovery and broker dispatch are disabled.
 [Atomic admission contract](architecture/MRML_ATOMIC_ADMISSION_CONTRACT.md) ·
 [Account integrity audit](audit/MRML_E2C2B1_ACCOUNT_INTEGRITY.md) ·
 [Atomic transaction audit and deployment acceptance](audit/MRML_E2C2B2_ATOMIC_TRANSACTION.md).
+
+**Protected native evidence (E2C-2C.3A).** Revision 0015 adds a separately
+versioned immutable observation and attestation ledger alongside the existing
+acquisition v1 ledger. The protected process binds the committed intent,
+account, active principal and exact diagnostic policy. The capture separates
+local receipt, broker quote-update, assessment and database times. The
+historical diagnostic can be reproduced from the stored bytes. Independently
+approved policy, current risk and operational authorization remain later
+stages. Deployment acceptance is pending. [Native evidence audit](audit/MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md).
 
 **Planned — manual IG demo lifecycle.** E2C-2C establishes operational
 eligibility and the protected service boundary. B3 then requires one

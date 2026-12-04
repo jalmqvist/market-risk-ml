@@ -3,29 +3,39 @@
 MRML is a minimal, independent trading, risk and operational platform,
 intended to become the execution layer of the BSVE → MSML → MPML → MRML
 research stack. **The current priority is an end-to-end IG Markets demo
-platform that works without MPML or MSML.** First prove one explicit,
-operator-authorized demo opening, independent readback, and separately
-authorized closing. Then complete independent risk controls, the minimal
-terminal workflow and, later, recommendations and forward testing.
+platform that works without MPML or MSML.** Establish independent risk and
+execution safeguards, then prove one explicit operator-authorized demo OPEN
+and one separately approved full CLOSE, with independent readback through a
+minimal terminal workflow. Recommendation-driven operation and forward
+testing follow the platform acceptance.
 
-**Status (2026-12-02).** Milestone A's read-only IG demo ingestion and
+**Status (2026-12-04).** Milestone A's read-only IG demo ingestion and
 PostgreSQL readback are verified. B0–B2 provide the implemented and tested
 journal, account gate and reconciliation foundation. Protected exact-action
 approval issuance is verified. Owner-only reservations, authenticated
 read-only acquisition, protected acquisition provenance, account serialization
-and stable operator principal binding are implemented.
+and stable operator principal binding are implemented. PRs #48–50 added
+empirical Mini verification, native market and account evidence, and
+restricted diagnostic risk. The maintainer completed read-only integration
+acceptance. E2C-2C.3A adds an immutable protected native evidence contract
+and a proposed migration, with deployment acceptance pending.
 
 The complete initial OPEN admission transaction and exact recovery were
 verified only in disposable PostgreSQL tests. Production operational admission
 and broker dispatch remain disabled. **Zero IG orders have been opened or
 closed through MRML.** The EUR/USD Mini candidate is `CS.D.EURUSD.CEEM.IP`.
 The v0.1 target remains one operator-authorized demo OPEN and one separately
-approved full CLOSE, with independent readback and durable reconciliation.
-See the [readiness checkpoint](docs/audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-02)
+approved full CLOSE, with independent readback durable reconciliation and safe restart behavior.
+See the [readiness checkpoint](docs/audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-04)
 and [Mini ticket evidence](docs/audit/MRML_B2_S4C3B_EURUSD_MINI_TICKET_EVIDENCE.md).
 
 [Roadmap](docs/ROADMAP.md) · [Current architecture](docs/ARCHITECTURE.md) ·
 [B2-S3 account-gate audit](docs/audit/MRML_B2_S3_ACCOUNT_GATE_RECOVERY.md)
+
+A broker request carries no authorization. A broker response and order ID
+are inputs to independent verification. Reconcile positions with orders and
+durable history, preserve uncertainty across restart, and keep risk authority
+independent of strategy recommendations.
 
 ## Setup
 

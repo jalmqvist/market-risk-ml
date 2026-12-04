@@ -12,8 +12,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
-from typing import Any
+from decimal import InvalidOperation
 from uuid import UUID
 
 from sqlalchemy import Engine, create_engine, text
@@ -26,10 +25,9 @@ from mrml.broker.evidence import Scope
 from mrml.broker.gate import GateEvidenceError, GateJournal
 from mrml.broker.journal import (
     _AMOUNT_FIELDS,
-    ApprovedRequest,
     JournalConflict,
-    _canonical,
     _json,
+    _request_from_canonical,
 )
 from mrml.broker.journal_models import IntentRow
 from mrml.data.ig_eurusd_mini import MINI
@@ -56,27 +54,24 @@ def _clock(session: Session) -> datetime:
     return session.execute(text("SELECT clock_timestamp()")).scalar_one()
 
 
-def _verified_request(row: IntentRow) -> str:
+def _verified_request(row: IntentRow, *, version: int = 1) -> str:
     request = row.request
-    if not isinstance(request, dict):
+    if (
+        not isinstance(request, dict)
+        or type(request.get("version")) is not int
+        or request["version"] != version
+    ):
         raise ApprovalRefused("committed request binding refused")
     canonical = _json(request)
-    terms: dict[str, Any] = dict(request)
-    terms.pop("version", None)
     try:
+        terms = _request_from_canonical(canonical, version=version)
         for name in _AMOUNT_FIELDS:
-            value = terms[name]
-            if value is not None and not isinstance(value, str):
-                raise ValueError("invalid canonical amount")
-            terms[name] = Decimal(value) if value is not None else None
-            if terms[name] != getattr(row, name):
+            if getattr(terms, name) != getattr(row, name):
                 raise ValueError("inconsistent stored amount")
-        rebuilt = _json(_canonical(ApprovedRequest(**terms)))
     except (KeyError, TypeError, ValueError, InvalidOperation):
         raise ApprovalRefused("committed request binding refused") from None
     if (
-        rebuilt != canonical
-        or request.get("operation") != row.operation
+        request.get("operation") != row.operation
         or request.get("instrument") != MINI.epic
         or request.get("request_reference") != row.request_reference
         or row.fingerprint != hashlib.sha256(canonical.encode()).hexdigest()

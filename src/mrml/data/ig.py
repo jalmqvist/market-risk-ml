@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from http.client import HTTPConnection
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, TypeVar
 from urllib.parse import quote
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -44,6 +44,7 @@ from mrml.data.ig_broker_state import (
 )
 from mrml.data.ig_execution_market import (
     IGExecutionMarket,
+    NativeField,
     _boolean,
     _currency,
     _field,
@@ -57,6 +58,8 @@ from mrml.data.ig_native_market import (
     MarketVersion,
     parse_native_market,
 )
+
+_ExposureRow = TypeVar("_ExposureRow", IGPosition, IGWorkingOrder)
 
 DEMO_GATEWAY = "https://demo-api.ig.com/gateway/deal"
 SAMPLE_SIZE = 32
@@ -228,6 +231,24 @@ class IGNativeExposure:
     working_orders_timing: IGReadTiming
 
 
+@dataclass(frozen=True, repr=False)
+class _IGNativeCapture:
+    session: IGSessionObservation
+    started_at: datetime
+    started_tick: float
+    completed_at: datetime
+    completed_tick: float
+    account: _IGNativeAccountRead
+    market_v2: NativeField[IGNativeMarket]
+    market_v2_timing: IGReadTiming
+    market_v4: NativeField[IGNativeMarket]
+    market_v4_timing: IGReadTiming
+    positions: NativeField[tuple[IGPosition, ...]]
+    positions_timing: IGReadTiming
+    working_orders: NativeField[tuple[IGWorkingOrder, ...]]
+    orders_timing: IGReadTiming
+
+
 @dataclass(frozen=True)
 class IGMarket:
     epic: str = field(repr=False)
@@ -363,8 +384,19 @@ def _retry_at(value: str | None) -> datetime | None:
         return None
 
 
+def _native_wire_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("Duplicate IG native field")
+    return value
+
+
+def _native_wire_constant(_: str) -> Any:
+    raise ValueError("Non-finite IG native value")
+
+
 def _bounded_json(
-    response: Response, *, broker_state: bool = False
+    response: Response, *, broker_state: bool = False, strict_native: bool = False
 ) -> dict[str, Any] | None:
     with response:
         data = bytearray()
@@ -375,6 +407,15 @@ def _bounded_json(
                     raise IGError("IG broker-state response exceeds the byte budget")
                 raise IGMarketError("IG historical response exceeds the byte budget")
         try:
+            if strict_native:
+                return _object(
+                    json.loads(
+                        data,
+                        parse_float=Decimal,
+                        parse_constant=_native_wire_constant,
+                        object_pairs_hook=_native_wire_object,
+                    )
+                )
             return _object(
                 json.loads(data, parse_float=Decimal if broker_state else None)
             )
@@ -400,6 +441,7 @@ class IGClient:
         *,
         session: Session | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        strict_native: bool = False,
     ) -> None:
         if not _header(api_key) or not username.strip() or not password.strip():
             raise ValueError("IG demo requires a valid API key, username and password")
@@ -415,6 +457,7 @@ class IGClient:
         if self._owns_session:
             self._session.trust_env = False
         self._sleep = sleep
+        self._strict_native = strict_native
 
     def __enter__(self) -> Self:
         return self
@@ -774,21 +817,92 @@ class IGClient:
         if type(version) is not int or version not in (2, 4):
             raise ValueError("Unsupported native market version")
         with self._native_account(account_id) as account_read:
-            started_at, started_tick = datetime.now(UTC), time.monotonic()
-            payload = self._broker_request(f"/markets/{epic}", version)
-            timing = IGReadTiming(
-                started_at, datetime.now(UTC), started_tick, time.monotonic()
-            )
-            self._verify_response_account(payload)
-            _verify_execution_market(epic, payload)
-            try:
-                return parse_native_market(
-                    epic, version, timing, account_read.scope, payload, _broker_decimal
-                )
-            except ValueError:
+            _, market = self._read_native_market(epic, version, account_read)
+            if market.value is None:
                 raise IGMalformedResponse(
                     "IG returned malformed native market evidence"
-                ) from None
+                )
+            return market.value
+
+    def _timed_broker_read(
+        self, path: str, version: int
+    ) -> tuple[IGReadTiming, dict[str, Any]]:
+        started_at, started_tick = datetime.now(UTC), time.monotonic()
+        payload = self._broker_request(path, version)
+        return IGReadTiming(
+            started_at, datetime.now(UTC), started_tick, time.monotonic()
+        ), payload
+
+    def _read_native_market(
+        self, epic: str, version: MarketVersion, account: _IGNativeAccountRead
+    ) -> tuple[IGReadTiming, NativeField[IGNativeMarket]]:
+        timing, payload = self._timed_broker_read(f"/markets/{epic}", version)
+        self._verify_response_account(payload)
+        _verify_execution_market(epic, payload)
+        try:
+            market = parse_native_market(
+                epic, version, timing, account.scope, payload, _broker_decimal
+            )
+        except ValueError:
+            return timing, NativeField("malformed")
+        return timing, NativeField("available", market)
+
+    def _native_inventory(
+        self, path: str, key: str, parse: Callable[[Any], _ExposureRow]
+    ) -> tuple[IGReadTiming, NativeField[tuple[_ExposureRow, ...]]]:
+        timing, payload = self._timed_broker_read(path, 2)
+        self._verify_response_account(payload, evidence="exposure")
+        try:
+            rows = _execution_rows(payload, key)
+        except _IncompleteExposure:
+            return timing, NativeField("unsupported")
+        except ValueError:
+            return timing, NativeField("missing" if key not in payload else "malformed")
+        try:
+            records = tuple(map(parse, rows))
+        except ValueError:
+            return timing, NativeField("malformed")
+        if len({row.deal_id for row in records}) != len(records):
+            return timing, NativeField("ambiguous")
+        return timing, NativeField("available", records)
+
+    def _collect_native_capture(
+        self, epic: str, *, account_id: str
+    ) -> _IGNativeCapture:
+        validate_epic(epic)
+        session = self._session_observation
+        if session is None:
+            raise IGSessionError("IG session is unavailable")
+        started_at, started_tick = datetime.now(UTC), time.monotonic()
+        with self._native_account(account_id) as account:
+            if account.scope.currency != "SEK":
+                raise IGSessionError("IG account currency refused")
+            v2_timing, v2 = self._read_native_market(epic, 2, account)
+            v4_timing, v4 = self._read_native_market(epic, 4, account)
+            positions_timing, positions = self._native_inventory(
+                "/positions",
+                "positions",
+                lambda row: _position(row, size_field="size", level_field="level"),
+            )
+            orders_timing, orders = self._native_inventory(
+                "/workingorders", "workingOrders", _working_order
+            )
+        return _IGNativeCapture(
+            session,
+            started_at,
+            started_tick,
+            datetime.now(UTC),
+            time.monotonic(),
+            account,
+            v2,
+            v2_timing,
+            v4,
+            v4_timing,
+            positions,
+            positions_timing,
+            orders,
+            orders_timing,
+        )
 
     def get_native_exposure(self, *, account_id: str) -> IGNativeExposure:
         """Read separate account-wide position v2 and working-order v2 inventories."""
@@ -1213,7 +1327,11 @@ class IGClient:
                             response.close()
                         raise IGError("IG returned an unexpected redirect")
                     payload = (
-                        _bounded_json(response, broker_state=broker_state)
+                        _bounded_json(
+                            response,
+                            broker_state=broker_state,
+                            strict_native=self._strict_native,
+                        )
                         if bounded_body
                         else _json(response)
                     )
@@ -1298,6 +1416,10 @@ def _broker_rows(
     return rows
 
 
+class _IncompleteExposure(ValueError):
+    pass
+
+
 def _execution_rows(payload: dict[str, Any], key: str) -> list[Any]:
     metadata = payload.get("metadata")
     coverage_markers = {
@@ -1319,7 +1441,7 @@ def _execution_rows(payload: dict[str, Any], key: str) -> list[Any]:
         or (metadata is not None and not isinstance(metadata, dict))
         or (isinstance(metadata, dict) and coverage_markers.intersection(metadata))
     ):
-        raise ValueError("Account-wide collection has unknown coverage")
+        raise _IncompleteExposure("Account-wide collection has unknown coverage")
     return _broker_rows(payload, key)
 
 

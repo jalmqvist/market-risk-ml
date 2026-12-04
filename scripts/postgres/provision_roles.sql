@@ -19,7 +19,7 @@ BEGIN
         RAISE EXCEPTION 'Connect as the MRML database-owning administrator';
     END IF;
     acquisition_api := EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num IN ('0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals')
+        SELECT FROM public.alembic_version WHERE version_num IN ('0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence')
     );
     IF acquisition_api AND NOT EXISTS (
         SELECT FROM pg_namespace
@@ -30,7 +30,7 @@ BEGIN
     END IF;
     authority_schema := EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num IN ('0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals')
+        WHERE version_num IN ('0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence')
     );
     IF authority_schema AND NOT EXISTS (
         SELECT FROM pg_namespace
@@ -49,14 +49,14 @@ BEGIN
         RAISE EXCEPTION 'Unexpected schema in dedicated MRML database';
     END IF;
     approval_schema := EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals')
+        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence')
     );
     IF (SELECT count(*) FROM public.alembic_version) <> 1
         OR (NOT approval_schema AND NOT EXISTS (
             SELECT FROM public.alembic_version
             WHERE version_num = '0008_successive_claims'
         )) THEN
-        RAISE EXCEPTION 'Privilege inventory requires reviewed Alembic revision 0008 through 0014';
+        RAISE EXCEPTION 'Privilege inventory requires reviewed Alembic revision 0008 through 0015';
     END IF;
 
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'mrml_runtime') THEN
@@ -99,7 +99,9 @@ BEGIN
                         AND classid = 'pg_proc'::regclass
                         AND objid IN (
                             to_regprocedure('mrml_acquisition_api.resolve_intent(uuid)'),
-                            to_regprocedure('mrml_acquisition_api.record_capture(uuid,uuid,uuid,uuid,uuid,uuid,text)')
+                            to_regprocedure('mrml_acquisition_api.record_capture(uuid,uuid,uuid,uuid,uuid,uuid,text)'),
+                            to_regprocedure('mrml_acquisition_api.resolve_native_intent(uuid,uuid)'),
+                            to_regprocedure('mrml_acquisition_api.record_native_capture(uuid,uuid,uuid,text,text)')
                         )
                     )
             ) THEN
@@ -188,7 +190,7 @@ GRANT SELECT ON public.execution_accounts, public.execution_intents TO mrml_issu
 
 DO $$ BEGIN
     IF EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals')
+        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence')
     ) THEN
         -- Read-only access supports existing full-close evidence verification.
         GRANT SELECT ON public.execution_approvals, public.execution_claims,
@@ -203,7 +205,7 @@ END $$;
 
 DO $$ BEGIN
     IF EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num IN ('0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals')
+        SELECT FROM public.alembic_version WHERE version_num IN ('0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence')
     ) THEN
         REVOKE ALL ON SCHEMA mrml_acquisition_api
             FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
@@ -234,6 +236,28 @@ DO $$ BEGIN
         ) OWNER TO mrml_admission_owner;
         GRANT EXECUTE ON FUNCTION mrml_acquisition_api.resolve_intent(uuid),
             mrml_acquisition_api.record_capture(uuid, uuid, uuid, uuid, uuid, uuid, text)
+            TO mrml_admission_service;
+    END IF;
+END $$;
+
+DO $$ BEGIN
+    IF EXISTS (
+        SELECT FROM public.alembic_version WHERE version_num = '0015_native_evidence'
+    ) THEN
+        REVOKE ALL ON mrml_authority.native_evidence
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
+        GRANT INSERT ON mrml_authority.native_evidence TO mrml_admission_owner;
+        GRANT SELECT (operation, fingerprint, request_reference, quantity, level,
+            stop_level, stop_distance, limit_level, limit_distance)
+            ON public.execution_intents TO mrml_admission_owner;
+        GRANT SELECT (scope_id, principal_id, active)
+            ON mrml_authority.operator_principals TO mrml_admission_owner;
+        ALTER FUNCTION mrml_acquisition_api.resolve_native_intent(uuid, uuid)
+            OWNER TO mrml_admission_owner;
+        ALTER FUNCTION mrml_acquisition_api.record_native_capture(uuid, uuid, uuid, text, text)
+            OWNER TO mrml_admission_owner;
+        GRANT EXECUTE ON FUNCTION mrml_acquisition_api.resolve_native_intent(uuid, uuid),
+            mrml_acquisition_api.record_native_capture(uuid, uuid, uuid, text, text)
             TO mrml_admission_service;
     END IF;
 END $$;

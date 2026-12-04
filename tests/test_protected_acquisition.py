@@ -661,3 +661,26 @@ def test_capture_rechecks_mapping_after_account_wait(protected_db, monkeypatch):
             )
             == 0
         )
+
+
+def test_native_migration_preserves_historical_v1_bytes(
+    protected_db, monkeypatch, peer, tmp_path
+):
+    owner, _, migration, dsn, intent, *_ = protected_db
+    command.downgrade(migration, "0014_admission_principals")
+    setup(monkeypatch)
+    service = ProtectedAcquisitionService(_config(dsn, uuid4(), tmp_path))
+    receipt = service.acquire(intent, peer)
+    query = text("""
+        SELECT canonical_evidence, evidence_sha256, positions_sha256, orders_sha256
+        FROM mrml_authority.acquisition_attestations WHERE id = :id
+    """)
+    params = {"id": receipt.attestation}
+    with owner.connect() as db:
+        original = db.execute(query, params).one()
+    command.upgrade(migration, "head")
+    with owner.connect() as db:
+        assert db.execute(query, params).one() == original
+        assert (
+            db.scalar(text("SELECT count(*) FROM mrml_authority.native_evidence")) == 0
+        )

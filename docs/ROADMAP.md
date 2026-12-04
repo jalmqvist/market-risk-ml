@@ -1,6 +1,6 @@
-# MRML Roadmap (v0.10, status reconciled 2026-12-02)
+# MRML Roadmap (v0.10, status reconciled 2026-12-04)
 
-> **Current status (2026-12-02).** Milestone A's bounded IG demo ingestion and PostgreSQL readback are verified. B0–B2 provide the journal, gate and reconciliation foundation, protected exact-action approval, owner-only reservation and authenticated acquisition. E2C foundations through 0014 are merged and accepted on `komplett`. Atomic initial OPEN and exact recovery were demonstrated in disposable PostgreSQL only. `ryzzie` remains at its accepted 0012 baseline. E2C-2C operational readiness is next. Production admission and broker dispatch remain disabled. **Zero IG orders have been opened or closed through MRML.** [Pre-release readiness checkpoint](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-02).
+> **Current status (2026-12-04).** B0–B2 provide the journal, gate and reconciliation foundation. E2C foundations through 0014 are accepted on `komplett`. PRs #48–50 established the empirical Mini findings, native read-only evidence and restricted diagnostic risk. E2C-2C.3A defines protected native evidence in revision 0015 with deployment acceptance pending. Operational admission and broker dispatch remain disabled. **Zero IG orders have been opened or closed through MRML.** [Pre-release readiness checkpoint](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-04).
 
 ## Scope baseline and guiding principle (v0)
 
@@ -831,9 +831,27 @@ explicit evidence, clock, margin, risk and funds assumptions. Operational
 eligibility remains deferred.
 [Implementation audit](audit/MRML_E2C_2C2B_RESTRICTED_EXECUTION_RISK.md).
 
-**E2C-2C.3 — Protected admission boundary (planned).** Review authenticated
-evidence provenance, exact policy and intent binding, and independent
-re-evaluation within the serialized account boundary.
+**E2C-2C.3A — Protected native evidence contract.** Capture v2/v4 market,
+currency and independent account inventories under protected provenance.
+Persist the exact committed intent, diagnostic policy, reproducible assessment
+and original timing under revision 0015. [Implementation audit](audit/MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md).
+
+**E2C-2C.3B — Protected admission integration (planned).** Bind independent
+approved policy and exact approval to the committed intent. Re-evaluate
+freshness and risk inside the serialized account transaction, including all
+unresolved blockers and existing holds.
+
+**E2C-2C.3C — Protected recovery and deployment acceptance (planned).** Review
+scoped exact readback, uncertain commit handling, persistent recovery holds,
+privilege provisioning and the isolated service deployment.
+
+**E2C-2C.4 — Protected reconciliation (planned).** Establish accepted and
+attributed predecessor evidence, reviewed hold clearance and full CLOSE
+eligibility.
+
+**E2C-2C.5 — Session continuity and dispatch safeguards (planned).** Establish
+session continuity through the send, conservative dispatch bounds and
+durable uncertainty handling.
 
 A dedicated continuously available PostgreSQL server is planned as
 post-pre-release infrastructure work.
