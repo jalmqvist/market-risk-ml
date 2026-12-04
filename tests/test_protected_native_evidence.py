@@ -381,7 +381,26 @@ def test_bad_provenance_never_promoted(native_db, peer, monkeypatch):
         scope=ACCOUNT,
         request=replace(REQUEST_V2, quantity=Decimal(".11")),
     )
-    for target in (uuid4(), version_one.id, unsupported.id):
+    duplicate_intent = uuid4()
+    with owner.begin() as db:
+        db.execute(
+            text("""
+            INSERT INTO public.execution_intents (
+                id, scope_id, idempotency_key, operation, request, fingerprint,
+                quantity, stop_distance, authorization_id, created_at
+            )
+            SELECT :duplicate_id, scope_id, 'duplicate-keys', operation,
+                cast(:request AS json), fingerprint, quantity, stop_distance,
+                authorization_id, clock_timestamp()
+            FROM public.execution_intents WHERE id = :original_id
+        """),
+            {
+                "duplicate_id": duplicate_intent,
+                "request": '{"side":"SELL",' + intent.canonical_request[1:],
+                "original_id": intent.id,
+            },
+        )
+    for target in (uuid4(), version_one.id, unsupported.id, duplicate_intent):
         with pytest.raises(AcquisitionRefused):
             service.acquire(target, peer)
     for alternate in (

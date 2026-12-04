@@ -75,6 +75,7 @@ def upgrade() -> None:
             WHERE session_user = 'mrml_admission_service'
                 AND p.principal_id = principal AND p.active
                 AND i.operation = 'OPEN'
+                AND i.request::text IS JSON OBJECT WITH UNIQUE KEYS
                 AND i.request::jsonb @> '{
                     "version": 2, "operation": "OPEN", "order_type": "MARKET",
                     "instrument": "CS.D.EURUSD.CEEM.IP", "expiry": "-",
