@@ -345,7 +345,12 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
             WHERE p.pronamespace = 'mrml_acquisition_api'::regnamespace
         """)
             )
-        ) == {"resolve_intent", "record_capture"}
+        ) == {
+            "resolve_intent",
+            "record_capture",
+            "resolve_native_intent",
+            "record_native_capture",
+        }
         assert not conn.scalar(
             text("""
             SELECT EXISTS (

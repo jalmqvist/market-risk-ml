@@ -8,13 +8,14 @@ import re
 import socket
 import stat
 import struct
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from threading import Lock
 from time import monotonic
+from typing import TypeVar
 from uuid import UUID, uuid4
 
 import psycopg
@@ -40,6 +41,8 @@ from mrml.data.ig_execution_market import (
     NativeRule,
     OrderCurrency,
 )
+
+_WriteResult = TypeVar("_WriteResult")
 
 
 class AcquisitionRefused(RuntimeError):
@@ -174,11 +177,37 @@ class ProtectedAcquisitionService:
         capture: IGExecutionCapture,
         evidence: str,
     ) -> AcquisitionIdentity:
+        def write() -> bool:
+            with psycopg.connect(self._config.database_dsn) as db:
+                db.execute("SET LOCAL synchronous_commit = on")
+                fresh = _fresh_for_write(capture)
+                if fresh:
+                    _record_capture(db, intent, operator, identity, evidence)
+            return fresh
+
+        if not self._write_with_marker(intent, identity, write):
+            raise AcquisitionRefused("Protected acquisition capture is stale")
+        return identity
+
+    def _write_with_marker(
+        self,
+        intent: UUID,
+        identity: AcquisitionIdentity,
+        write: Callable[[], _WriteResult],
+        *,
+        contract: str | None = None,
+        evidence_digest: str | None = None,
+    ) -> _WriteResult:
         try:
             with self._pending.open("x", encoding="ascii") as marker:
                 json.dump(
                     {
                         "intent": str(intent),
+                        **(
+                            {"contract": contract, "sha256": evidence_digest}
+                            if contract is not None
+                            else {}
+                        ),
                         **{
                             field.name: str(getattr(identity, field.name))
                             for field in fields(identity)
@@ -189,24 +218,22 @@ class ProtectedAcquisitionService:
                 marker.flush()
                 os.fsync(marker.fileno())
             self._sync_state_directory()
-            with psycopg.connect(self._config.database_dsn) as db:
-                db.execute("SET LOCAL synchronous_commit = on")
-                fresh = _fresh_for_write(capture)
-                if fresh:
-                    _record_capture(db, intent, operator, identity, evidence)
-            self._pending.unlink()
-            self._sync_state_directory()
         except FileExistsError:
             self._require_clear_state()
             raise AcquisitionRefused(
                 "Protected acquisition recovery state conflicted"
             ) from None
-        except (OSError, psycopg.Error):
+        except OSError:
             self._unconfirmed = identity
         else:
-            if not fresh:
-                raise AcquisitionRefused("Protected acquisition capture is stale")
-            return identity
+            try:
+                result = write()
+                self._pending.unlink()
+                self._sync_state_directory()
+            except (OSError, psycopg.Error, AcquisitionRefused):
+                self._unconfirmed = identity
+            else:
+                return result
         raise AcquisitionWriteUnconfirmed(identity)
 
     def _sync_state_directory(self) -> None:

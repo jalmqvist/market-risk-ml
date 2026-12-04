@@ -210,3 +210,40 @@ Pre-release v0.1 remains a minimal independent IG demo platform. The dedicated
 PostgreSQL server is post-pre-release infrastructure. MPML/MSML integration
 and automated recommendation-driven operation remain later work. Live capital
 is outside scope.
+
+## Evidence and deployment checkpoint (2026-12-04)
+
+- PR #48 recorded the December 3 empirical investigations. They included
+  manually driven WEB opening and closing and working-order creation and deletion,
+  read-only investigation of quote, currency, dealing and settlement observations,
+  and comparison of observed native Mini scaling and stop arithmetic. REST
+  submission and independent execution attribution remain open. [Empirical verification](MRML_E2C_2C1_MINI_EXECUTION_EMPIRICAL_VERIFICATION.md)
+- PR #49 implemented native v2/v4 market, exposure and history parsing. The
+  maintainer completed L1 authenticated read-only acceptance on December 3, with
+  both inventories empty and with distinct broker quote and currency receipt
+  provenance. Nonempty inventories have synthetic coverage. L1 involved zero
+  broker mutations and database writes. [Native broker evidence and L1 acceptance](MRML_E2C_2C2A_NATIVE_BROKER_EVIDENCE.md#maintainer-run-l1-authenticated-read-only-acceptance)
+- PR #50 implemented independent candidate margin, stress, funds and freshness
+  checks for the restricted EUR/USD Mini market OPEN profile. Its example
+  policy is diagnostic. Session expiry, Mini size increment and REST size
+  acceptance, native quote scaling and freshness, REST stop conversion and SEK
+  execution margin remain formally blocked. [Restricted execution risk](MRML_E2C_2C2B_RESTRICTED_EXECUTION_RISK.md)
+- E2C-2C.3A adds the protected, immutable native evidence contract and
+  diagnostic replay. It binds a committed conventional-pip intent to a scoped
+  operator, service, session and exact diagnostic policy. E2C-2C.3B integrates
+  independent protected admission under the account lock. E2C-2C.3C addresses
+  protected recovery and deployment acceptance. Reconciliation, hold clearance
+  and full CLOSE eligibility follow in 2C.4, then session continuity and dispatch
+  safeguards in 2C.5. [Protected native evidence audit](MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md)
+- The accepted local baseline remains `komplett` at revision 0014 with the
+  original diagnostic approval and no operational authority records,
+  `ryzzie` at accepted revision 0012 with later upgrades deferred, and
+  `mrml_a3_s3` unchanged at revision 0004. Revision 0015 was exercised in
+  disposable PostgreSQL. Local deployment acceptance is pending.
+
+Zero IG orders have been opened or closed through MRML. The pre-release
+target is one separately authorized controlled demo OPEN, one separately
+approved full CLOSE, durable reconciliation and safe restart through a
+minimal terminal workflow. Dedicated PostgreSQL infrastructure, broader
+portfolio risk, multiple instruments and cycles, and MPML/MSML integration
+are outside the initial critical path.

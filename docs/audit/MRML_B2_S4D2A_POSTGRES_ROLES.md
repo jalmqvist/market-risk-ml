@@ -262,3 +262,22 @@ login and assumes the NOLOGIN issuer role only for privilege tests. Its
 authentication setup does not establish workstation SCRAM or PAM readiness.
 
 [Local authentication feasibility](MRML_B2_S4D2A_LOCAL_AUTH_FEASIBILITY.md)
+
+### Revision 0015 native evidence provisioning
+
+Rehearse the upgrade from 0014 and reapply `scripts/postgres/provision_roles.sql`
+on a disposable PostgreSQL 16 restore before accepting deployment. Inventory
+the original v1 attestation bytes and digests before and after the rehearsal.
+Confirm that both admission roles remain NOLOGIN with CONNECT denied, the
+runtime and issuer have no acquisition API access, and PUBLIC has no EXECUTE.
+The staged service gets the exact native resolve and record functions. Their
+NOLOGIN owner can read the referenced intent and principal fields and insert
+native evidence through the checked path. The service has no direct rights to
+the new ledger.
+
+The isolated bootstrap needs the exact configured demo account, a reviewed
+diagnostic policy, the existing service-to-scope mapping, an active scoped
+principal and its Linux peer UID mapping, and private durable recovery state.
+Service login, owner-only migration, readback and unresolved marker handling
+remain separate deployment tasks. Local deployment acceptance of 0015 is
+pending. [Native evidence trust and recovery contract](MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md)

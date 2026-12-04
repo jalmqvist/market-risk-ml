@@ -68,6 +68,7 @@ class ApprovedRequest:
     limit_level: Decimal | None = None
     limit_distance: Decimal | None = None
     time_in_force: str | None = None
+    stop_distance_unit: str | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -199,11 +200,44 @@ def _canonical(request: ApprovedRequest) -> dict[str, str | bool | int | None]:
             payload[name] = _amount(value)
     if payload["quantity"] is None or request.quantity <= 0:
         raise ValueError("Execution quantity must be positive")
-    return {"version": 1, **payload}
+    if request.stop_distance_unit is None:
+        del payload["stop_distance_unit"]
+        return {"version": 1, **payload}
+    if (
+        request.stop_distance_unit != "CONVENTIONAL_PIPS"
+        or request.operation != "OPEN"
+        or request.order_type != "MARKET"
+        or request.stop_distance is None
+        or request.stop_distance <= 0
+    ):
+        raise ValueError("Unsupported diagnostic stop distance")
+    return {"version": 2, **payload}
 
 
 def _json(payload: dict[str, str | bool | int | None]) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _request_from_canonical(canonical: str, *, version: int) -> ApprovedRequest:
+    # Byte-for-byte reconstruction also rejects duplicate keys, missing optional
+    # fields, and noncanonical tokens even when the JSON decoder accepts them.
+    try:
+        terms = json.loads(canonical)
+        if type(terms) is not dict or type(terms.get("version")) is not int:
+            raise ValueError
+        if terms.pop("version") != version:
+            raise ValueError
+        for name in _AMOUNT_FIELDS:
+            value = terms[name]
+            if value is not None and type(value) is not str:
+                raise ValueError
+            terms[name] = Decimal(value) if value is not None else None
+        request = ApprovedRequest(**terms)
+        if _json(_canonical(request)) == canonical:
+            return request
+    except (ArithmeticError, KeyError, RecursionError, TypeError, ValueError):
+        pass
+    raise ValueError("Invalid canonical execution request")
 
 
 def _validate_scope(scope: Scope) -> None:
@@ -380,6 +414,8 @@ class ExecutionJournal:
     ) -> DispatchClaim:
         with self._transaction() as session:
             row = self._scoped_intent(session, scope, intent_id, lock=True)
+            if row.request.get("version") == 2:
+                raise DispatchHeld("Diagnostic intent cannot allocate a dispatch claim")
             if row.operation != "OPEN" or session.scalar(
                 select(ClaimRow.id).where(ClaimRow.scope_id == row.scope_id).limit(1)
             ):
