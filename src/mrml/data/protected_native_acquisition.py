@@ -132,13 +132,16 @@ def _native_observations(raw: _IGNativeCapture) -> NativeCapture:
 
 
 def _record_native_capture(
-    db: psycopg.Connection, evidence: NativeEvidence, authenticated_tick: float
-) -> None:
+    db: psycopg.Connection,
+    evidence: NativeEvidence,
+    authenticated_tick: float,
+    previous: tuple[float, datetime] | None = None,
+) -> tuple[float, datetime]:
     """Stage an immutable record in the caller's transaction."""
     if db.autocommit:
         raise AcquisitionRefused("Protected capture requires an owned transaction")
     canonical = encode_native_evidence(evidence)
-    _check_record_window(evidence, authenticated_tick)
+    before_write = _check_record_window(evidence, authenticated_tick, previous)
     identity = evidence.identity
     db.execute(
         "SELECT mrml_acquisition_api.record_native_capture(%s,%s,%s,%s,%s)",
@@ -150,16 +153,29 @@ def _record_native_capture(
             digest(canonical),
         ),
     )
-    _check_record_window(evidence, authenticated_tick)
+    return _check_record_window(evidence, authenticated_tick, before_write)
 
 
-def _check_record_window(evidence: NativeEvidence, authenticated_tick: float) -> None:
+def _check_record_window(
+    evidence: NativeEvidence,
+    authenticated_tick: float,
+    previous: tuple[float, datetime] | None = None,
+) -> tuple[float, datetime]:
     elapsed = monotonic() - authenticated_tick
-    if not (
-        evidence.clock.evaluated_tick <= elapsed < _RECORD_WINDOW.total_seconds()
-        and evidence.assessed_at <= datetime.now(UTC) < evidence.record_before
-    ):
+    wall = datetime.now(UTC)
+    previous_elapsed, previous_wall = (
+        previous
+        if previous is not None
+        else (evidence.clock.evaluated_tick, evidence.assessed_at)
+    )
+    budget = (
+        evidence.record_before - evidence.capture.authenticated_at
+    ).total_seconds()
+    if elapsed < previous_elapsed or wall < previous_wall:
+        raise AcquisitionRefused("Protected native capture recording clock regressed")
+    if not (previous_elapsed <= elapsed < budget and wall < evidence.record_before):
         raise AcquisitionRefused("Protected native capture recording window expired")
+    return elapsed, wall
 
 
 class ProtectedNativeAcquisitionService(ProtectedAcquisitionService):
@@ -207,7 +223,10 @@ class ProtectedNativeAcquisitionService(ProtectedAcquisitionService):
                     "SELECT * FROM mrml_acquisition_api.resolve_native_intent(%s,%s)",
                     (intent, operator),
                 ).fetchone()
-            if row is None or row.pop("account_id") != config.account_id:
+            if (
+                not isinstance(row, dict)
+                or row.pop("account_id", None) != config.account_id
+            ):
                 raise AcquisitionRefused("Protected native account refused")
             stored = IntentRow(**row)
             canonical_intent = _verified_request(stored, version=2)
@@ -255,11 +274,15 @@ class ProtectedNativeAcquisitionService(ProtectedAcquisitionService):
                 BLOCKERS,
             )
             canonical = encode_native_evidence(evidence)
-            _check_record_window(evidence, raw.session.authenticated_tick)
+            before_marker = _check_record_window(
+                evidence, raw.session.authenticated_tick
+            )
         except (
             psycopg.Error,
             IGError,
             RequestException,
+            KeyError,
+            TypeError,
             ValueError,
             AcquisitionRefused,
         ):
@@ -271,7 +294,13 @@ class ProtectedNativeAcquisitionService(ProtectedAcquisitionService):
                     config.database_dsn, connect_timeout=5, options=_DB_OPTIONS
                 ) as db:
                     db.execute("SET LOCAL synchronous_commit = on")
-                    _record_native_capture(db, evidence, raw.session.authenticated_tick)
+                    after_write = _record_native_capture(
+                        db, evidence, raw.session.authenticated_tick, before_marker
+                    )
+                    _check_record_window(
+                        evidence, raw.session.authenticated_tick, after_write
+                    )
+                    db.commit()
 
             self._write_with_marker(
                 intent,

@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import InvalidOperation
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import Engine, create_engine, text
@@ -62,13 +62,16 @@ def _verified_request(row: IntentRow, *, version: int = 1) -> str:
         or request["version"] != version
     ):
         raise ApprovalRefused("committed request binding refused")
-    canonical = _json(request)
     try:
+        canonical = _json(request)
         terms = _request_from_canonical(canonical, version=version)
         for name in _AMOUNT_FIELDS:
-            if getattr(terms, name) != getattr(row, name):
+            amount = getattr(row, name)
+            if (amount is not None and type(amount) is not Decimal) or (
+                getattr(terms, name) != amount
+            ):
                 raise ValueError("inconsistent stored amount")
-    except (KeyError, TypeError, ValueError, InvalidOperation):
+    except (ArithmeticError, KeyError, RecursionError, TypeError, ValueError):
         raise ApprovalRefused("committed request binding refused") from None
     if (
         request.get("operation") != row.operation

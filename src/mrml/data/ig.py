@@ -499,7 +499,11 @@ class IGClient:
             datetime.now(UTC),
             time.monotonic(),
             dealing_enabled if type(dealing_enabled) is bool else None,
-            dealing_enabled is not None and type(dealing_enabled) is not bool,
+            type(dealing_enabled) is not bool
+            and (
+                dealing_enabled is not None
+                or (self._strict_native and "dealingEnabled" in payload)
+            ),
         )
         offset = payload.get("timezoneOffset")
         if isinstance(offset, Decimal) and offset.is_finite():

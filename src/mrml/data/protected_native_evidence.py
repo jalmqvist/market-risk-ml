@@ -25,14 +25,20 @@ from mrml.data.ig_broker_state import (
 )
 from mrml.data.ig_eurusd_mini import MINI
 from mrml.data.ig_eurusd_mini_assessment import MiniOpenProposal
-from mrml.data.ig_execution_market import NativeField
+from mrml.data.ig_execution_market import (
+    IGExecutionMarket,
+    MarginBand,
+    NativeField,
+    NativeRule,
+    OrderCurrency,
+)
 from mrml.data.ig_mini_risk import (
     MiniCandidateConversion,
     MiniCandidateEconomics,
     MiniDiagnosticClock,
     MiniRiskPolicy,
     RestrictedMiniIntent,
-    assess_restricted_mini_open,
+    assess_restricted_mini_open_v1,
 )
 from mrml.data.ig_native_market import (
     IGCurrencyLadder,
@@ -45,7 +51,7 @@ from mrml.data.ig_native_market import (
     IGQuoteTimestamp,
     IGReadTiming,
 )
-from mrml.data.protected_acquisition import _REVIEWED_FIELDS, _timestamp
+from mrml.data.protected_acquisition import _timestamp
 
 CONTRACT: Final = "ig-demo-mini-native-evidence-v1"
 COLLECTOR: Final = "e2c-2c3a-v1"
@@ -283,7 +289,7 @@ def diagnostic_result(
             capture.positions_timing,
             capture.orders_timing,
         )
-    result = assess_restricted_mini_open(
+    result = assess_restricted_mini_open_v1(
         intent,
         expected_scope=capture.account_scope.scope,
         policy=policy,
@@ -292,18 +298,29 @@ def diagnostic_result(
         market_v4=capture.market_v4.value,
         exposure=exposure,
     )
+    entitlement = capture.dealing_enabled
+    refusals: tuple[tuple[str, str], ...] = result.refusals
+    if entitlement.status == "available" and entitlement.value is False:
+        refusals += (("session_dealing_permission", "disabled"),)
+    elif entitlement.status != "available" or entitlement.value is not True:
+        reason = (
+            entitlement.status
+            if entitlement.status in ("missing", "malformed")
+            else "unsupported"
+        )
+        refusals += (("session_dealing_permission", reason),)
     return DiagnosticResult(
         result.profile_version,
         result.assessment_version,
         result.limitations,
-        result.diagnostic_policy_outcome,
+        "refused" if refusals else "within_policy",
         result.economics,
         result.conversion,
         result.available_sek,
         result.required_sek,
         result.headroom_sek,
-        result.remaining_validity,
-        result.refusals,
+        None if refusals else result.remaining_validity,
+        refusals,
         None,
     )
 
@@ -311,7 +328,19 @@ def diagnostic_result(
 # Exact field lists for native-v1. The shared v2 market subtree has the same
 # reviewed field inventory as acquisition v1, with this contract's own codec.
 _FIELDS = {
-    **{model: " ".join(names) for model, names in _REVIEWED_FIELDS.items()},
+    NativeField: "status value",
+    NativeRule: "value unit",
+    MarginBand: "currency margin_percent minimum maximum",
+    OrderCurrency: "code default",
+    IGExecutionMarket: "epic instrument_type expiry size_unit size_increment "
+    "size_precision "
+    "contract_size lot_size currencies market_status native_bid native_offer "
+    "native_update_time native_delay market_order_preference force_open_allowed "
+    "stops_limits_allowed controlled_risk_allowed minimum_deal_size "
+    "minimum_normal_stop_or_limit minimum_controlled_risk_stop maximum_stop_or_limit "
+    "minimum_step_distance limited_risk_premium slippage_factor margin_factor "
+    "margin_factor_unit margin_bands quote_decimal_places_factor scaling_factor "
+    "one_pip_means value_of_one_pip",
     Scope: "provider environment account_id",
     NativeIdentity: "scope_id scope intent_id intent_sha256 operator_id service "
     "acquisition_id request_id session_id attestation_id",
@@ -375,6 +404,24 @@ def _schema(model: type) -> dict[str, Any]:
 
 
 _SCHEMAS = {model: _schema(model) for model in _FIELDS}
+
+
+def _schema_digest() -> str:
+    fields_by_model = {
+        model.__name__: {name: str(hint) for name, hint in schema.items()}
+        for model, schema in _SCHEMAS.items()
+    }
+    encoded = json.dumps(fields_by_model, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("ascii")).hexdigest()
+
+
+# Keep the reviewed runtime types stable as well as the field names.
+# A changed shared model needs a compatible v1 projection before it can evolve.
+if (
+    _schema_digest()
+    != "5aa6ef6678a3d89d4e0f83dc57ff71ee1312a163bf99a0d9a96394ca5dea501a"
+):
+    raise ValueError("Incompatible native-v1 evidence field types")
 
 
 def _decimal(value: Decimal) -> str:

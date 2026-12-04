@@ -717,7 +717,7 @@ def _conversion(
     )
 
 
-def assess_restricted_mini_open(
+def assess_restricted_mini_open_v1(
     intent: RestrictedMiniIntent,
     *,
     expected_scope: Scope,
@@ -813,3 +813,7 @@ def assess_restricted_mini_open(
         validity if not issues else None,
         tuple(issues),
     )
+
+
+# Keep v1 and its calculation helpers stable for historical evidence replay.
+assess_restricted_mini_open = assess_restricted_mini_open_v1

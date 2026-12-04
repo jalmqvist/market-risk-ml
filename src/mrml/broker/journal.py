@@ -219,20 +219,25 @@ def _json(payload: dict[str, str | bool | int | None]) -> str:
 
 
 def _request_from_canonical(canonical: str, *, version: int) -> ApprovedRequest:
-    terms = json.loads(canonical)
-    if type(terms) is not dict or type(terms.get("version")) is not int:
-        raise ValueError("Invalid execution request version")
-    if terms.pop("version") != version:
-        raise ValueError("Unsupported execution request version")
-    for name in _AMOUNT_FIELDS:
-        value = terms[name]
-        if value is not None and type(value) is not str:
-            raise ValueError("Invalid canonical amount")
-        terms[name] = Decimal(value) if value is not None else None
-    request = ApprovedRequest(**terms)
-    if _json(_canonical(request)) != canonical:
-        raise ValueError("Invalid canonical execution request")
-    return request
+    # Byte-for-byte reconstruction also rejects duplicate keys, missing optional
+    # fields, and noncanonical tokens even when the JSON decoder accepts them.
+    try:
+        terms = json.loads(canonical)
+        if type(terms) is not dict or type(terms.get("version")) is not int:
+            raise ValueError
+        if terms.pop("version") != version:
+            raise ValueError
+        for name in _AMOUNT_FIELDS:
+            value = terms[name]
+            if value is not None and type(value) is not str:
+                raise ValueError
+            terms[name] = Decimal(value) if value is not None else None
+        request = ApprovedRequest(**terms)
+        if _json(_canonical(request)) == canonical:
+            return request
+    except (ArithmeticError, KeyError, RecursionError, TypeError, ValueError):
+        pass
+    raise ValueError("Invalid canonical execution request")
 
 
 def _validate_scope(scope: Scope) -> None:

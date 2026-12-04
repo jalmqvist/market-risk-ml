@@ -77,6 +77,31 @@ are aware UTC with six fractional digits and a `Z` suffix. Durations use
 integer microseconds. The v4 quote stamp remains an integer in milliseconds.
 Arrays are bounded to 100 items and the canonical record to 4,000,000 bytes.
 
+## Native-v1 maintenance and review corrections
+
+Native-v1 owns its field inventory, including the shared market subtree. The
+codec checks the ordered field names and a fingerprint of their resolved types
+at load time. The frozen synthetic native-v1 fixture pins the exact canonical
+bytes and digest, fixed identities and timestamps, policy, refusals and
+candidate calculations. Replay explicitly invokes
+`assess_restricted_mini_open_v1()`. Keep its calculation helpers and constants
+stable for historical replay. Incompatible field, type, encoding or
+calculation changes require a new version while retaining native-v1 decoding
+and reproduction. Legacy acquisition-v1 has its own unchanged contract.
+
+The diagnostic appends a dealing-permission refusal after the risk assessor's
+findings when authenticated session entitlement is disabled, missing, malformed
+or unsupported. Missing means the login omitted the field. A present null or
+non-Boolean value is malformed in the native capture. The candidate economics
+remain available where the underlying evidence supports them. Market dealing
+status and authenticated session entitlement are independent observations.
+
+Python verifies the exact committed intent by canonical reconstruction and
+checks the fingerprint, operation, reference and exact stored numeric columns.
+Missing, unknown or duplicate keys, type substitutions, malformed amounts,
+and incompatible terms refuse at the protected boundary. The separate SQL
+scope and intent restrictions remain in force. Version 2 stays diagnostic-only.
+
 ## Timing, persistence and recovery
 
 Chronology starts with authentication, then the capture start, individual
@@ -92,7 +117,13 @@ The risk windows and account recording limit have separate meanings.
 
 The 30-second authentication-to-recording limit is an upper bound on
 recording an authenticated historical observation. The protected process
-checks wall and process-monotonic bounds before and after the SQL write.
+checks wall and process-monotonic bounds before and after the SQL write,
+then explicitly samples both clocks immediately before calling COMMIT. It
+compares successive samples with their full available precision and keeps the
+original deadline. Regression or expiry at the final check rolls back without
+submitting COMMIT and retains the original durable marker. A valid precommit
+sample governs submission timing. PostgreSQL independently runs the deferred
+wall check during commit, and eventual commit acknowledgement can arrive later.
 PostgreSQL serializes on the existing account row, then rechecks the mapped
 scope, active principal and intent and validates the recording time. A
 deferred check also enforces the database wall deadline at transaction end
@@ -114,7 +145,8 @@ binds bytes. Broker authenticity depends on the protected acquisition.
 
 The native write helper uses a caller-owned transaction and never commits.
 The staged service holds an exclusive native request lock on its private
-state directory and shares the existing durable pending marker with v1. The marker is created exclusively,
+state directory and shares the existing durable pending marker with v1. The
+marker is created exclusively,
 fsynced and includes exact intent and receipt identities, contract and
 evidence digest before a write. An acknowledged synchronous commit clears
 the marker. A failed or unconfirmed write preserves the original marker
