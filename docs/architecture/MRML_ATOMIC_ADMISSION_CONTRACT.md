@@ -252,8 +252,14 @@ process-monotonic samples after recovery-context synchronization and immediately
 before COMMIT. It rolls back if the fixed expiry is exhausted or time regresses.
 The rehearsal does not define a dispatch TTL or prove broker session continuity.
 
-Decision time is the database instant at which the write passed the temporal
-checks. An unbounded commit delay could outlast a deadline, so even a fully
+The legacy decision instant is the database time at which the reservation
+write passed the temporal checks. Native protected writes separate this
+from the conservative `decided_at` anchor, which is the database time of
+the original same-transaction native recording. `risk_evaluated_at` records
+the protected process's post-record evaluation. The database supplies
+`guarded_write_at` after validation just before the native decision insert.
+The deferred commit-window check uses that actual write time and the fixed
+expiry. An unbounded commit delay could outlast a deadline, so even a fully
 committed decision may arrive expired with its approval spent. Successful
 readback of a committed decision never extends that deadline. B3 must use a
 fresh database clock at the dispatch barrier and the worker's conservative

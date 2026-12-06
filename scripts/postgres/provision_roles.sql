@@ -140,10 +140,10 @@ BEGIN
         LEFT JOIN pg_roles AS r ON r.oid = acl.grantee
         WHERE n.nspname IN ('public', 'mrml_authority', 'mrml_acquisition_api')
             AND (acl.grantee = 0
-                OR r.rolname IN ('mrml_admission_service', 'mrml_admission_owner')
-                OR (n.nspname <> 'public' AND r.rolname IN ('mrml_runtime', 'mrml_issuer')))
+                OR r.rolname IN ('mrml_admission_service', 'mrml_admission_owner',
+                    'mrml_runtime', 'mrml_issuer'))
     LOOP
-        EXECUTE format('REVOKE ALL (%I) ON TABLE %I.%I FROM %s',
+        EXECUTE format('REVOKE ALL (%I) ON TABLE %I.%I FROM %s CASCADE',
             column_grant.attname, column_grant.nspname,
             column_grant.relname, column_grant.grantee);
     END LOOP;
@@ -312,7 +312,8 @@ DO $$ BEGIN
             native_recorded_at, native_record_before, claim_id, reservation_id,
             gate_revision, approval_issued_at, approval_expires_at, positions_id,
             positions_digest, orders_id, orders_digest, decided_at, expires_at,
-            exposure_valid_until, monotonic_valid_until, risk_evaluated_at, risk_context) ON mrml_authority.native_open_decisions
+            exposure_valid_until, monotonic_valid_until, risk_evaluated_at, risk_context,
+            guarded_write_at) ON mrml_authority.native_open_decisions
             TO mrml_admission_owner;
 
         ALTER FUNCTION mrml_acquisition_api.native_open_inputs(uuid, uuid)

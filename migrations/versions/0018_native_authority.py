@@ -32,9 +32,39 @@ _RESERVATION = """
 """
 
 
+_DECISION_WINDOW = """
+    CREATE OR REPLACE FUNCTION mrml_authority.native_decision_commit_window()
+    RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+    BEGIN
+        IF NOT ({earliest} <= clock_timestamp()
+            AND clock_timestamp() < NEW.expires_at) THEN
+            RAISE EXCEPTION 'Native admission commit deadline reached';
+        END IF;
+        RETURN NEW;
+    END;
+    $$;
+"""
+
+
 def upgrade() -> None:
     if op.get_context().dialect.name != "postgresql":
         return
+    op.execute("""
+        ALTER TABLE mrml_authority.native_open_decisions
+            ADD COLUMN guarded_write_at timestamptz,
+            ADD CONSTRAINT ck_native_guarded_write_at CHECK (
+                guarded_write_at IS NULL OR (
+                    isfinite(guarded_write_at)
+                    AND risk_evaluated_at <= guarded_write_at
+                    AND guarded_write_at < expires_at
+                )
+            )
+    """)
+    op.execute(
+        _DECISION_WINDOW.format(
+            earliest="coalesce(NEW.guarded_write_at, NEW.decided_at)"
+        )
+    )
     op.execute(
         _RESERVATION.format(
             stamp="""
@@ -161,6 +191,7 @@ def upgrade() -> None:
             approval jsonb;
             locked_at timestamptz;
             decided timestamptz;
+            guarded_at timestamptz;
             written_at timestamptz;
         BEGIN
             -- The write can be called without a previous read. Re-resolve and
@@ -193,9 +224,16 @@ def upgrade() -> None:
                 AND pos.started_at IS NOT NULL AND ord.started_at IS NOT NULL
                 AND pos.member_count = 0 AND ord.member_count = 0
                 AND pos.payload = '[]'::jsonb AND ord.payload = '[]'::jsonb
-                AND greatest(pos.observed_at, ord.observed_at) <= locked_at
+                -- The interval constraint already supplies start <= end <= observed
+                -- for each row with a non-null start. Check the combined interval
+                -- and independently require both observations to remain fresh.
                 AND greatest(pos.observed_at, ord.observed_at)
-                    <= least(pos.started_at, ord.started_at) + interval '10 seconds'
+                    BETWEEN least(pos.started_at, ord.started_at)
+                        AND (least(pos.started_at, ord.started_at)
+                            + interval '10 seconds')
+                AND greatest(pos.observed_at, ord.observed_at) <= locked_at
+                AND locked_at < pos.started_at + interval '30 seconds'
+                AND locked_at < ord.started_at + interval '30 seconds'
                 AND capture.canonical_evidence::jsonb#>'{capture,positions}'
                     = jsonb_build_object('status', 'available', 'value', '[]'::jsonb)
                 AND capture.canonical_evidence::jsonb#>'{capture,working_orders}'
@@ -231,6 +269,10 @@ def upgrade() -> None:
             INSERT INTO public.execution_claims (
                 id, scope_id, intent_id, claimed_at, native_decision_id
             ) VALUES (claim, wanted_scope, target, decided, decision);
+            guarded_at := clock_timestamp();
+            IF NOT locked_at <= guarded_at OR guarded_at >= deadline THEN
+                RAISE EXCEPTION 'Native write clock or deadline refused';
+            END IF;
             INSERT INTO mrml_authority.native_open_decisions (
                 id, scope_id, intent_id, authorization_id, principal_id, policy_id,
                 policy_digest, fingerprint, native_id, native_digest,
@@ -238,7 +280,7 @@ def upgrade() -> None:
                 native_record_before, claim_id, reservation_id, gate_revision,
                 approval_issued_at, approval_expires_at, positions_id, positions_digest,
                 orders_id, orders_digest, decided_at, expires_at, exposure_valid_until,
-                monotonic_valid_until, risk_evaluated_at, risk_context
+                monotonic_valid_until, risk_evaluated_at, risk_context, guarded_write_at
             ) VALUES (
                 decision, wanted_scope, target, (approval->>'authorization_id')::uuid,
                 principal, (facts->>'policy')::uuid, facts->>'digest',
@@ -248,13 +290,13 @@ def upgrade() -> None:
                 (approval->>'expires_at')::timestamptz, pos.id, pos.digest,
                 ord.id, ord.digest, decided, deadline,
                 (facts->>'exposure_deadline')::timestamptz, monotonic_deadline,
-                evaluated, risk_context
+                evaluated, risk_context, guarded_at
             );
             SET CONSTRAINTS public.fk_claim_native_decision,
                 public.fk_reservation_native_decision,
                 mrml_authority.fk_native_decision_claim IMMEDIATE;
             written_at := clock_timestamp();
-            IF NOT locked_at <= written_at OR written_at >= deadline THEN
+            IF NOT guarded_at <= written_at OR written_at >= deadline THEN
                 RAISE EXCEPTION 'Native write clock or deadline refused';
             END IF;
             RETURN QUERY SELECT capture.attested_at, capture.recorded_at, written_at;
@@ -383,7 +425,8 @@ def downgrade() -> None:
                     positions_id, positions_digest, orders_id, orders_digest,
                     decided_at, expires_at,
                     exposure_valid_until, monotonic_valid_until, risk_evaluated_at,
-                    risk_context) ON mrml_authority.native_open_decisions
+                    risk_context, guarded_write_at)
+                    ON mrml_authority.native_open_decisions
                     FROM mrml_admission_owner;
                 GRANT SELECT (id, provider, environment, account_id)
                     ON public.execution_accounts TO mrml_admission_owner;
@@ -395,4 +438,9 @@ def downgrade() -> None:
                     ON mrml_authority.operator_principals TO mrml_admission_owner;
             END IF;
         END $$;
+    """)
+    op.execute(_DECISION_WINDOW.format(earliest="NEW.decided_at"))
+    op.execute("""
+        ALTER TABLE mrml_authority.native_open_decisions
+            DROP COLUMN guarded_write_at
     """)

@@ -41,10 +41,13 @@ reservations, evidence, claims and native decisions covers only the named
 writer columns in the provisioner. History has no UPDATE, DELETE or
 TRUNCATE grants. Foreign key and immutable triggers remain active.
 
-Provisioning clears stale table, column, sequence, routine and schema ACLs
-for the reviewed admission roles. It also clears PUBLIC column ACLs in
-those schemas. Existing elevated-role, membership and unexpected ownership
-checks remain. Runtime and issuer retain their prior access. The runtime
+Provisioning clears stale table, sequence, routine and schema ACLs for the
+reviewed roles. It removes independent PUBLIC, runtime, issuer and both
+admission-role column grants in the public and two protected schemas,
+including grant options and delegations from those column grants. It then
+restores the explicit allowlist, including the ordinary runtime column
+grants on accounts, runs, orders and ingestion attempts. Existing
+elevated-role, membership and unexpected ownership checks remain. The runtime
 journal trigger now reserves the native operational claim reason and
 `operational:` deduplication prefix for protected authority provenance.
 Downgrade refuses once native decision history exists and removes the added
@@ -76,26 +79,70 @@ returning. It exposes no independent reservation, event, claim or
 decision operation. PostgreSQL independently rejects old, wrong-scope or
 partial authority writes.
 
-The native recording instant supplies the protected decision's original
-database anchor. It is the database-derived time of the exact native row,
-before the post-record risk evaluation. The reservation and decision use that
-same anchor. The writer also checks the actual database times before and
-after its writes against the fixed expiry. Existing administrator-only
-rehearsals retain the reservation trigger's original timestamp behavior.
-The worker still carries nested recorder samples forward, fsyncs the
-original pending marker and the expected snapshot, verifies monotonic and
-wall-clock progression, and submits COMMIT once. PostgreSQL commit-window
-and first-OPEN checks remain active.
+### Timestamp semantics
 
-Version 3 markers select protected readback and retain the same fifteen
-immutable records as version 2. Versions 1 and 2 retain their historical
-administrator-side decoding and snapshot queries. The protected reader
-requires current service mapping and agrees with all original identities.
-Historical policy retirement and principal retirement do not invalidate
-these records or revive their eligibility. A fresh physical connection
-verifies the primary and compares exact snapshot bytes. Missing, mismatched
-or unavailable reads preserve the original hold. Successful readback also
-leaves it in place.
+| Fact | Source and use |
+| --- | --- |
+| Native recording time | PostgreSQL supplies `native_evidence.recorded_at` during the protected recorder call |
+| Current risk evaluation time | The protected process supplies `risk_evaluated_at` and the matching risk context after recording, using its original monotonic origin |
+| Deadline anchor | The same-transaction native recording time anchors the reservation and decision's `decided_at`. An early anchor preserves the original chronology and never renews approval or capture freshness |
+| Guarded write time | PostgreSQL stamps `guarded_write_at` after the temporal checks and immediately before the final native decision insert. The writer checks for regression and expiry across the remaining writes |
+| Commit-window verification | PostgreSQL checks the immutable expiry and requires the deferred check to run at or after the guarded write time. The worker checks both clocks around marker fsync and before COMMIT |
+
+The guarded write timestamp is the audit time of the protected write. A
+future dispatch TTL still requires separate design and acceptance.
+Administrator-only historical rehearsals retain the reservation trigger's
+insertion timestamp and the original commit-window lower bound. Historical
+decisions have a null guarded-write timestamp.
+
+Version 3 markers select scoped readback and retain the same fifteen
+immutable records, including the guarded-write timestamp for new native
+decisions. Version 2 readback omits the added column to preserve existing
+snapshot bytes. Versions 1 and 2 retain their historical administrative
+queries. The protected reader requires current service mapping and agrees
+with all original identities. Policy and principal retirement preserve
+historical truth. A fresh physical connection verifies the primary and
+compares exact snapshot bytes. All readback outcomes retain the existing
+hold.
+
+### Normalized exposure checks
+
+The database selects the exact latest positions and working orders per
+mapped account, using the gate's observation, recording and UUID order.
+The writer reselects under lock and refuses different IDs, including
+earlier valid reads. Existing observation CHECK constraints require the
+correct kind and collection shape, start ≤ end ≤ observed for a recorded
+interval, and payload membership consistent with the member count.
+The writer independently requires complete account-wide collections with
+present starts, no targeted deal, empty payloads and zero members. It
+rejects an observation in the future, an exhausted individual 30-second
+freshness budget and a combined interval outside the reviewed 10-second
+bound. The fixed deadline remains bounded by the earlier collection start.
+The worker still reconstructs canonical evidence and verifies both
+observation digests, then independently evaluates current risk and
+freshness using its original monotonic context.
+
+Direct tests use the dedicated service login to record native evidence
+and invoke the guarded write without the eligibility wrapper. They cover
+scope, principal, policy and native digests, missing approval and retired
+policy, stale normalized observation IDs, non-flat native exposure, missing
+dealing entitlement, invalid deadlines and future, stale or incompatible
+normalized windows. A positive case uses Python's trusted risk evaluation.
+Refusal cases roll back the protected statement and can commit only the
+original standalone diagnostic capture.
+
+### Recording-window regression
+
+The prior CI failure reproduced with the real production window check.
+For monotonic origin `2.001`, `(origin + 30.0) - origin` evaluates to
+`29.999999999999996`. The old injection could therefore fall inside
+the exclusive 30-second window. A fixed ten-nanosecond regression could
+also round away at a sufficiently large origin. The integration fixture
+now advances beyond the actual capture budget and constructs a
+representable regression based on the float spacing. A separate
+controlled test verifies acceptance immediately below and rejection
+exactly at a representable 30-second boundary. Production recording
+limits and freshness comparisons are unchanged.
 
 ## Scope of verification
 

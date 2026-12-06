@@ -63,7 +63,8 @@ SNAPSHOT = text("""
 
 NATIVE_SNAPSHOT = text("""
     SELECT jsonb_build_array(
-        to_jsonb(d), to_jsonb(n), to_jsonb(r), to_jsonb(j), to_jsonb(e),
+        to_jsonb(d) - 'guarded_write_at', to_jsonb(n), to_jsonb(r),
+        to_jsonb(j), to_jsonb(e),
         to_jsonb(a), to_jsonb(b), to_jsonb(i), to_jsonb(p), to_jsonb(o),
         to_jsonb(s), to_jsonb(u) - 'active', to_jsonb(ap), to_jsonb(pd),
         to_jsonb(pa) - 'retired_at' - 'retired_by'

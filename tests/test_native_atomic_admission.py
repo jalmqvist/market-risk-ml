@@ -4,6 +4,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from math import ulp
 from queue import Queue
 from threading import Event
 from uuid import UUID, uuid4
@@ -15,6 +16,7 @@ from sqlalchemy import Connection, create_engine, event, text
 from sqlalchemy.exc import DBAPIError, OperationalError
 from test_approval_policy import approve, publish, retire
 from test_execution_reservation import binding
+from test_ig_broker_state import POSITION
 from test_ig_mini_risk import POLICY, native_v2_payload
 from test_operational_admission import SCOPE, commit, stored_reads
 from test_postgres_roles import assert_denied, isolated_db, provision  # noqa: F401
@@ -51,9 +53,9 @@ TABLES = (
 @pytest.fixture
 def rehearsal(native_db, request):  # noqa: F811
     owner, url, _, _, _, _, config = native_db
-    intent = commit(
-        GateJournal(owner), replace(REQUEST_V2, side=getattr(request, "param", "BUY"))
-    )
+    profile = getattr(request, "param", "BUY")
+    side, observation_age = profile if isinstance(profile, tuple) else (profile, 2)
+    intent = commit(GateJournal(owner), replace(REQUEST_V2, side=side))
     definition = publish(owner, SCOPE)
     with owner.begin() as conn:
         approve(conn, definition)
@@ -66,7 +68,7 @@ def rehearsal(native_db, request):  # noqa: F811
         journal.issue(*journal.present(intent.id))
     finally:
         issuer.dispose()
-    stored_reads(GateJournal(owner))
+    stored_reads(GateJournal(owner), ago=observation_age)
     service = create_engine(
         url.set(username="mrml_admission_service"), hide_parameters=True
     )
@@ -163,6 +165,13 @@ def test_complete_native_write_set(rehearsal, monkeypatch, peer, outcome):
             <= min(decision.approval_expires_at, decision.native_record_before)
         )
         assert decision.expires_at - decision.decided_at < timedelta(seconds=5)
+        assert decision.decided_at == decision.native_recorded_at
+        assert (
+            decision.risk_evaluated_at
+            <= decision.guarded_write_at
+            < decision.expires_at
+        )
+        assert "guarded_write_at" in json.loads(marker["snapshot"])[0]
         with owner.begin() as conn:
             retire(conn, decision.policy_id)
             conn.exec_driver_sql(
@@ -440,7 +449,10 @@ def test_subdeadline_regression_prevents_commit(rehearsal, monkeypatch, peer, cl
         elapsed, wall = sample = record(conn, evidence, origin, previous)
         initial.update(json.loads(worker._pending.read_bytes()))
         if clock == "monotonic":
-            monkeypatch.setattr(collector, "monotonic", lambda: origin + elapsed - 1e-6)
+            tick = origin + elapsed
+            regressed_tick = tick - max(1e-6, 4 * ulp(tick))
+            assert regressed_tick - origin < elapsed
+            monkeypatch.setattr(collector, "monotonic", lambda: regressed_tick)
         elif clock == "wall":
 
             class RegressedWall(datetime):
@@ -744,6 +756,16 @@ def test_writer_direct_invocation_and_reprovisioning(rehearsal, monkeypatch):
         conn.exec_driver_sql("""
             GRANT INSERT ON mrml_authority.mini_policy_approvals TO mrml_admission_owner
         """)
+        conn.exec_driver_sql("""
+            GRANT INSERT (id) ON public.execution_reservations
+                TO mrml_runtime WITH GRANT OPTION;
+            GRANT SELECT (native_decision_id) ON public.execution_reservations
+                TO mrml_issuer;
+            GRANT UPDATE (native_decision_id) ON public.execution_claims
+                TO mrml_runtime;
+            GRANT INSERT (native_decision_id) ON public.execution_claims TO mrml_issuer;
+            GRANT UPDATE (authorization_id) ON public.execution_intents TO mrml_runtime;
+        """)
     provision(owner)
     provision(owner)
     with owner.begin() as conn:
@@ -764,6 +786,38 @@ def test_writer_direct_invocation_and_reprovisioning(rehearsal, monkeypatch):
             text("""
             SELECT has_database_privilege('mrml_admission_service',
                 current_database(), 'CONNECT,TEMP,CREATE')
+        """)
+        )
+        for role, table, column, privilege in (
+            ("mrml_runtime", "execution_reservations", "id", "INSERT"),
+            (
+                "mrml_runtime",
+                "execution_reservations",
+                "id",
+                "INSERT WITH GRANT OPTION",
+            ),
+            ("mrml_issuer", "execution_reservations", "native_decision_id", "SELECT"),
+            ("mrml_runtime", "execution_claims", "native_decision_id", "UPDATE"),
+            ("mrml_issuer", "execution_claims", "native_decision_id", "INSERT"),
+            ("mrml_runtime", "execution_intents", "authorization_id", "UPDATE"),
+        ):
+            assert not conn.scalar(
+                text("SELECT has_column_privilege(:role, :table, :column, :privilege)"),
+                {
+                    "role": role,
+                    "table": f"public.{table}",
+                    "column": column,
+                    "privilege": privilege,
+                },
+            )
+        assert conn.scalar(
+            text("""
+            SELECT has_column_privilege('mrml_runtime', 'public.runs',
+                    'status', 'UPDATE')
+                AND has_column_privilege('mrml_runtime', 'public.execution_accounts',
+                    'id', 'UPDATE')
+                AND has_table_privilege('mrml_issuer', 'public.execution_claims',
+                    'SELECT')
         """)
         )
         conn.exec_driver_sql("ALTER ROLE mrml_admission_service LOGIN")
@@ -799,3 +853,162 @@ def test_writer_direct_invocation_and_reprovisioning(rehearsal, monkeypatch):
         with service.begin() as conn, pytest.raises(DBAPIError, match=expected):
             conn.execute(native._WRITE, params | changes)
     assert counts(owner) == (1,) + (0,) * (len(TABLES) - 1)
+
+
+@pytest.mark.parametrize(
+    ("rehearsal", "case", "refusal"),
+    [
+        (("BUY", 60 if case == "normalized_stale" else 2), case, refusal)
+        for case, refusal in (
+            ("ok", None),
+            ("scope", "scope mismatch"),
+            ("principal", "native intent or principal refused"),
+            ("policy_digest", "query returned no rows"),
+            ("native_digest", "query returned no rows"),
+            ("approval_missing", "policy and principal refused"),
+            ("policy_retired", "policy and principal refused"),
+            ("positions_id", "query returned no rows"),
+            ("orders_id", "query returned no rows"),
+            ("native_nonflat", "exposure or deadline refused"),
+            ("entitlement", "exposure or deadline refused"),
+            ("deadline_past", "exposure or deadline refused"),
+            ("deadline_excess", "exposure or deadline refused"),
+            ("normalized_span", "exposure or deadline refused"),
+            ("normalized_future", "exposure or deadline refused"),
+            ("normalized_stale", "exposure or deadline refused"),
+        )
+    ],
+    indirect=["rehearsal"],
+)
+def test_direct_guarded_write_with_current_capture(
+    rehearsal, monkeypatch, case, refusal
+):
+    owner, config, intent, service = rehearsal
+    structural_schema(owner)
+    substitute(monkeypatch)
+    principal = next(iter(config.operators.values()))
+    args = {}
+    if case == "policy_digest":
+        config = replace(config, diagnostic_policy=replace(POLICY, policy_id="other"))
+    if case == "approval_missing":
+        intent = commit(GateJournal(owner), REQUEST_V2)
+    if case == "native_nonflat":
+        args["positions"] = {
+            "positions": [
+                {
+                    **POSITION,
+                    "position": {
+                        **POSITION["position"],
+                        "size": POSITION["position"]["dealSize"],
+                        "level": "10813.1",
+                    },
+                }
+            ]
+        }
+    if case == "entitlement":
+        args["dealing_fields"] = {"dealingEnabled": False}
+    if case == "policy_retired":
+        with owner.begin() as conn:
+            retire(
+                conn,
+                conn.scalar(
+                    text("SELECT policy_id FROM mrml_authority.mini_policy_approvals")
+                ),
+            )
+    if case in ("normalized_span", "normalized_future"):
+        gate = GateJournal(owner)
+        end = datetime.now(UTC)
+        span = timedelta(seconds=11)
+        if case == "normalized_future":
+            end += timedelta(seconds=3)
+            span = timedelta(seconds=1)
+        gate.record_collection(
+            uuid4(),
+            PositionRead(Provenance("late-positions", SCOPE, end, "fixture"), True, ()),
+            Collection("COMPLETE", end - span, end),
+        )
+    old_read = None
+    if case in ("positions_id", "orders_id"):
+        end = datetime.now(UTC) - timedelta(seconds=10)
+        read_type = PositionRead if case == "positions_id" else WorkingOrderRead
+        old_read = (
+            GateJournal(owner)
+            .record_collection(
+                uuid4(),
+                read_type(Provenance("older", SCOPE, end, "fixture"), True, ()),
+                Collection("COMPLETE", end - timedelta(seconds=1), end),
+            )
+            .id
+        )
+    transport(monkeypatch, market=native_v2_payload(), **args)
+    worker = native.ParkedNativeAdmission(config, service)
+    evidence, origin = worker._collect_native(intent.id, principal)
+    if case == "native_nonflat":
+        assert evidence.capture.positions.status == "available"
+        assert len(evidence.capture.positions.value) == 1
+    identity = evidence.identity
+    with owner.connect() as conn:
+        observations = dict(
+            conn.execute(
+                text("""
+            SELECT DISTINCT ON (kind) kind, id FROM public.broker_observations
+            WHERE scope_id = :scope
+            ORDER BY kind, observed_at DESC, recorded_at DESC, id DESC
+        """),
+                {"scope": identity.scope_id},
+            ).all()
+        )
+    with service.begin() as conn:
+        sample = native._record_native_capture(
+            conn.connection.driver_connection, evidence, origin
+        )
+        # Positive invocation uses the trusted evaluator. The adverse
+        # cases exercise SQL's own validation independently.
+        if case == "ok":
+            lifetime = native._Lifetime(evidence, origin)
+            lifetime.advance(sample)
+            checked = lifetime.check(POLICY)
+            deadline = lifetime.wall_deadline
+            risk_context = lifetime.risk_context
+        else:
+            checked = datetime.now(UTC)
+            deadline = checked + timedelta(seconds=1)
+            risk_context = "[]"
+        params = {
+            "intent": intent.id,
+            "principal": principal,
+            "scope": identity.scope_id,
+            "attestation": identity.attestation_id,
+            "decision": uuid4(),
+            "claim": uuid4(),
+            "sha256": native.digest(native.encode_native_evidence(evidence)),
+            "positions": observations["POSITIONS"],
+            "orders": observations["WORKING_ORDERS"],
+            "evaluated": checked,
+            "deadline": deadline,
+            "monotonic_deadline": deadline,
+            "risk_context": risk_context,
+        }
+        changes = {
+            "scope": {"scope": uuid4()},
+            "principal": {"principal": uuid4()},
+            "native_digest": {"sha256": "0" * 64},
+            "positions_id": {"positions": old_read},
+            "orders_id": {"orders": old_read},
+            "deadline_past": {"deadline": checked - timedelta(seconds=1)},
+            "deadline_excess": {
+                "deadline": evidence.record_before + timedelta(seconds=1),
+                "monotonic_deadline": evidence.record_before + timedelta(seconds=1),
+            },
+        }.get(case, {})
+        if refusal:
+            with pytest.raises(DBAPIError, match=refusal), conn.begin_nested():
+                conn.execute(native._WRITE, params | changes)
+        else:
+            stamp = conn.execute(native._WRITE, params).one()
+            assert stamp.recorded <= checked <= stamp.checked_at < deadline
+    if refusal:
+        # Standalone diagnostic native evidence can still commit.
+        assert counts(owner) == (1,) + (0,) * (len(TABLES) - 1)
+    else:
+        assert counts(owner) == (1, 1, 1, 1, 1, 0, 0, 0)
