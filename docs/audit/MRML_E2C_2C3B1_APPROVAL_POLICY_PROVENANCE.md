@@ -32,14 +32,14 @@ prototype with one effective definition and durable history.
 
 For the single-account prototype, the administrator verifies the configured
 SEK account, prepares the canonical bytes with the existing
-\`encode_policy()\` or supplies previously encoded bytes, and reviews the
+`encode_policy()` or supplies previously encoded bytes, and reviews the
 decoded limits and SHA-256. With the database-owner login and a READ COMMITTED
-transaction, use \`mrml.broker.mini_policy_admin.publish_policy(conn, account,
-canonical, reviewed_digest)\` to validate and publish those bytes. Publication
+transaction, use `mrml.broker.mini_policy_admin.publish_policy(conn, account,
+canonical, reviewed_digest)` to validate and publish those bytes. Publication
 returns the definition UUID. A separate, explicit decision calls
-\`approve_policy(conn, account, policy_id, reviewed_digest)\`. The helper takes
+`approve_policy(conn, account, policy_id, reviewed_digest)`. The helper takes
 the account lock, reads the stored definition, checks the reviewed digest and
-re-runs \`decode_policy()\` before writing the approval for that exact UUID and
+re-runs `decode_policy()` before writing the approval for that exact UUID and
 digest. The caller owns commit and rollback. For retirement or replacement,
 the owner takes the account lock before changing the current approval. A
 replacement can retire the old definition and explicitly approve the new one
@@ -49,7 +49,7 @@ PostgreSQL requires the database-owner login for administrative writes and
 enforces the exact policy field inventory, versioned JSON shape, stored digest,
 scoped relationships, chronology and account serialization. Canonical
 reconstruction and semantic parameter validation use the versioned Python
-decoder and \`MiniRiskPolicy\` checks in the owner procedure. The issuer
+decoder and `MiniRiskPolicy` checks in the owner procedure. The issuer
 independently decodes the policy before presentation. The SQL issuer relies
 on the owner having used the validated procedure, the immutable exact binding
 and the existing protected issuer login. An owner who bypasses the procedure
@@ -87,7 +87,7 @@ confirmation start. The database checks that relationship against the exact
 applicable policy under the account lock, then checks the issuance clock.
 
 The enforced chronology is
-\`published_at <= approved_at <= confirmation_started_at <= issued_at < expires_at\`.
+`published_at <= approved_at <= confirmation_started_at <= issued_at < expires_at`.
 All these timestamps must be finite. Policy approval and retirement use
 database timestamps, and a clock regression before publication prevents
 approval. Retirement is a separate permanent event at or after approval.
