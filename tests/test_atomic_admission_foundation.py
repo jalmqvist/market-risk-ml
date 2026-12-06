@@ -258,8 +258,9 @@ def test_evidence_bindings_and_database_insert_barrier(issuer_db, isolated_db): 
     assert_denied(
         owner,
         "TRUNCATE mrml_authority.operational_decisions, "
+        "mrml_authority.native_open_decisions, "
         "mrml_authority.trusted_acquisitions, mrml_authority.acquisition_attestations, "
-        "execution_claims, broker_gate_transitions",
+        "execution_claims, broker_gate_transitions CASCADE",
         code="55000",
     )
     with pytest.raises(DBAPIError, match="immutable admission history"):

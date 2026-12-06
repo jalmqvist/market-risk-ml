@@ -68,7 +68,7 @@ def timing(start, end):
     )
 
 
-def native_v2(
+def native_v2_payload(
     factor="3.3300000000000000710542735760100185871124267578125",
     *,
     instrument=None,
@@ -103,8 +103,17 @@ def native_v2(
     }
     payload["instrument"].update(instrument or {})
     payload["dealingRules"].update(rules or {})
+    return payload
+
+
+def native_v2(factor="3.3300000000000000710542735760100185871124267578125", **kwargs):
     return parse_native_market(
-        MINI.epic, 2, timing(0, 0.5), NATIVE_SCOPE, payload, _broker_decimal
+        MINI.epic,
+        2,
+        timing(0, 0.5),
+        NATIVE_SCOPE,
+        native_v2_payload(factor, **kwargs),
+        _broker_decimal,
     )
 
 

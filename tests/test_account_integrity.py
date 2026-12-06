@@ -560,6 +560,7 @@ def test_populated_upgrade_and_downgrade_preserve_0012_history(isolated_db):  # 
                     table: conn.execute(
                         text(f"""
                             SELECT to_jsonb(row) - 'operational_decision_id'
+                                - 'native_decision_id'
                             FROM {table} AS row ORDER BY to_jsonb(row)::text
                         """)
                     )

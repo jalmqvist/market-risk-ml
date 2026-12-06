@@ -28,7 +28,8 @@ class AdmissionRecoveryPending(RuntimeError):
 # ASCII JSON framing, so Python never rounds numbers in the evidence document.
 SNAPSHOT = text("""
     SELECT jsonb_build_array(
-        to_jsonb(d), to_jsonb(c), to_jsonb(t), to_jsonb(r), to_jsonb(j), to_jsonb(e),
+        to_jsonb(d), to_jsonb(c), to_jsonb(t), to_jsonb(r) - 'native_decision_id',
+        to_jsonb(j) - 'native_decision_id', to_jsonb(e),
         to_jsonb(a), to_jsonb(b), to_jsonb(i), to_jsonb(p), to_jsonb(o),
         to_jsonb(s), to_jsonb(u) - 'active'
     )::text
@@ -58,6 +59,46 @@ SNAPSHOT = text("""
         AND d.principal_id = :principal AND j.id = :claim AND c.id = :acquisition
         AND t.id = :attestation AND t.request_id = :request AND t.session_id = :session
 """)
+
+
+NATIVE_SNAPSHOT = text("""
+    SELECT jsonb_build_array(
+        to_jsonb(d), to_jsonb(n), to_jsonb(r), to_jsonb(j), to_jsonb(e),
+        to_jsonb(a), to_jsonb(b), to_jsonb(i), to_jsonb(p), to_jsonb(o),
+        to_jsonb(s), to_jsonb(u) - 'active', to_jsonb(ap), to_jsonb(pd),
+        to_jsonb(pa) - 'retired_at' - 'retired_by'
+    )::text
+    FROM mrml_authority.native_open_decisions d
+    JOIN mrml_authority.native_evidence n ON n.id = d.native_id
+    JOIN public.execution_reservations r ON r.id = d.reservation_id
+    JOIN public.execution_claims j ON j.id = d.claim_id
+    JOIN public.execution_evidence e ON e.id = j.id
+    JOIN public.execution_approvals a ON a.authorization_id = d.authorization_id
+    JOIN mrml_authority.approval_principals b
+        ON b.authorization_id = d.authorization_id
+    JOIN mrml_authority.operator_principals u
+        ON u.scope_id = d.scope_id AND u.principal_id = b.principal_id
+    JOIN public.execution_intents i ON i.id = d.intent_id
+    JOIN public.broker_observations p ON p.id = d.positions_id
+    JOIN public.broker_observations o ON o.id = d.orders_id
+    JOIN public.execution_accounts s ON s.id = d.scope_id
+    JOIN mrml_authority.approval_mini_policies ap
+        ON ap.authorization_id = d.authorization_id
+    JOIN mrml_authority.mini_policy_definitions pd ON pd.id = d.policy_id
+    JOIN mrml_authority.mini_policy_approvals pa ON pa.policy_id = pd.id
+    WHERE d.id = :decision AND d.scope_id = :scope AND d.intent_id = :intent
+        AND d.principal_id = :principal AND j.id = :claim AND n.id = :attestation
+        AND n.acquisition_id = :acquisition AND n.request_id = :request
+        AND n.session_id = :session AND n.evidence_sha256 = :sha256
+""")
+
+
+def establish_pending(marker: Path, record: Mapping[str, object]) -> None:
+    _require_private_directory(marker.parent)
+    descriptor = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(descriptor, "w", encoding="ascii") as file:
+        sync_record(file, record)
+    sync_directory(marker.parent)
 
 
 def _require_private_directory(directory: Path) -> None:
@@ -100,7 +141,9 @@ def retain_expected(marker: Path, record: Mapping[str, object]) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def readback(primary: Engine, marker: Path, principal: UUID) -> UUID:
+def readback(
+    primary: Engine, marker: Path, principal: UUID, *, version: int = 1
+) -> UUID:
     """Return verified durable identity while preserving the pending hold marker.
 
     Marker clearance requires a separately reviewed service lifecycle.
@@ -118,7 +161,9 @@ def readback(primary: Engine, marker: Path, principal: UUID) -> UUID:
                 raise AdmissionRecoveryPending
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             expected = json.load(file)
-            if expected["version"] != 1 or expected["principal"] != str(principal):
+            if expected["version"] != version or expected["principal"] != str(
+                principal
+            ):
                 raise AdmissionRecoveryPending
             actual = _read_primary(primary, expected)
             if actual is None or actual != expected["snapshot"]:
@@ -144,7 +189,9 @@ def _read_primary(primary: Engine, expected: Mapping[str, object]) -> str | None
             conn.exec_driver_sql("SET LOCAL timezone = 'UTC'")
             if conn.scalar(text("SELECT pg_is_in_recovery()")):
                 raise AdmissionRecoveryPending
-            snapshot: str | None = conn.scalar(SNAPSHOT, expected)
+            snapshot: str | None = conn.scalar(
+                NATIVE_SNAPSHOT if expected["version"] == 2 else SNAPSHOT, expected
+            )
             return snapshot
     finally:
         recovery.dispose()

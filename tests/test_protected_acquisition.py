@@ -290,13 +290,13 @@ def test_protected_api_exact_binding_and_immutable_history(
         "DELETE FROM mrml_authority.acquisition_attestations",
         "TRUNCATE mrml_authority.acquisition_attestations, "
         "mrml_authority.operational_decisions, execution_claims, "
-        "broker_gate_transitions",
+        "broker_gate_transitions CASCADE",
         "UPDATE mrml_authority.trusted_acquisitions SET id = id",
         "DELETE FROM mrml_authority.trusted_acquisitions",
         "TRUNCATE mrml_authority.trusted_acquisitions, "
         "mrml_authority.operational_decisions,"
         " mrml_authority.acquisition_attestations, execution_claims, "
-        "broker_gate_transitions",
+        "broker_gate_transitions CASCADE",
     ):
         assert_denied(owner, action, code="55000")
     with pytest.raises(DBAPIError, match="Protected history"):

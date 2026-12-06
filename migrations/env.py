@@ -34,6 +34,16 @@ _AUTHORITY_BINDINGS = {
     ("execution_claims", "column", "operational_decision_id"),
     ("execution_claims", "unique_constraint", "uq_claim_decision_binding"),
     ("execution_claims", "foreign_key_constraint", "fk_claim_operational_decision"),
+    ("execution_claims", "column", "native_decision_id"),
+    ("execution_claims", "unique_constraint", "uq_claim_native_binding"),
+    ("execution_claims", "foreign_key_constraint", "fk_claim_native_decision"),
+    ("execution_reservations", "column", "native_decision_id"),
+    ("execution_reservations", "unique_constraint", "uq_reservation_native_binding"),
+    (
+        "execution_reservations",
+        "foreign_key_constraint",
+        "fk_reservation_native_decision",
+    ),
     ("execution_approvals", "unique_constraint", "uq_approval_time_binding"),
     ("execution_reservations", "unique_constraint", "uq_reservation_decision_binding"),
 }
