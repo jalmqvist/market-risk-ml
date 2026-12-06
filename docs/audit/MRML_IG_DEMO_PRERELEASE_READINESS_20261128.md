@@ -230,16 +230,24 @@ is outside scope.
   execution margin remain formally blocked. [Restricted execution risk](MRML_E2C_2C2B_RESTRICTED_EXECUTION_RISK.md)
 - E2C-2C.3A adds the protected, immutable native evidence contract and
   diagnostic replay. It binds a committed conventional-pip intent to a scoped
-  operator, service, session and exact diagnostic policy. E2C-2C.3B integrates
-  independent protected admission under the account lock. E2C-2C.3C addresses
-  protected recovery and deployment acceptance. Reconciliation, hold clearance
-  and full CLOSE eligibility follow in 2C.4, then session continuity and dispatch
-  safeguards in 2C.5. [Protected native evidence audit](MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md)
-- The accepted local baseline remains `komplett` at revision 0014 with the
-  original diagnostic approval and no operational authority records,
-  `ryzzie` at accepted revision 0012 with later upgrades deferred, and
-  `mrml_a3_s3` unchanged at revision 0004. Revision 0015 was exercised in
-  disposable PostgreSQL. Local deployment acceptance is pending.
+  operator, service, session and exact diagnostic policy.
+  [Protected native evidence audit](MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md)
+- On December 6, 2026 the maintainer accepted deployment of 0015 to
+  \`komplett/mrml\` after read-only preflight, a private backup, a network-isolated
+  restore and rehearsal, and operator-confirmed workstation migration. The
+  original diagnostic approval was retained and all operational authority
+  records remained empty. \`komplett/mrml_a3_s3\` remains at 0004 and
+  \`ryzzie/mrml\` at accepted revision 0012. Authenticated operation of the
+  protected native acquisition service still requires acceptance.
+  [Deployment checkpoint](MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md#maintainer-deployment-acceptance--2026-12-06)
+- E2C-2C.3B.1 establishes exact version-2 action approval and separately
+  approved policy provenance. Revision 0016 starts with empty policy tables.
+  E2C-2C.3B.2 integrates the approval, principal, currently applicable policy
+  and protected native evidence in the account-serialized admission transaction.
+  E2C-2C.3C covers protected recovery and deployment acceptance.
+  Reconciliation, hold clearance and full CLOSE eligibility follow in 2C.4,
+  then session continuity and dispatch safeguards in 2C.5.
+  [Approval and policy provenance](MRML_E2C_2C3B1_APPROVAL_POLICY_PROVENANCE.md)
 
 Zero IG orders have been opened or closed through MRML. The pre-release
 target is one separately authorized controlled demo OPEN, one separately

@@ -836,10 +836,22 @@ currency and independent account inventories under protected provenance.
 Persist the exact committed intent, diagnostic policy, reproducible assessment
 and original timing under revision 0015. [Implementation audit](audit/MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md).
 
-**E2C-2C.3B — Protected admission integration (planned).** Bind independent
-approved policy and exact approval to the committed intent. Re-evaluate
-freshness and risk inside the serialized account transaction, including all
-unresolved blockers and existing holds.
+The maintainer accepted deployment of 0015 on \`komplett/mrml\` on
+December 6, 2026 after a private backup, isolated restore and rehearsal,
+and workstation verification. Protected native acquisition still requires
+authenticated service acceptance. [0015 deployment checkpoint](audit/MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md#maintainer-deployment-acceptance--2026-12-06).
+
+**E2C-2C.3B.1 — Exact-action approval and approved-policy provenance.**
+Bind a restricted version-2 approval to the existing scoped operator
+principal and exact immutable policy independently approved by the database
+administrator. Revision 0016 establishes the mechanism with empty policy
+tables. [Implementation audit](audit/MRML_E2C_2C3B1_APPROVAL_POLICY_PROVENANCE.md).
+
+**E2C-2C.3B.2 — Protected atomic admission integration (planned).** Under
+the account lock, verify agreement across the committed intent, original
+approval, principal, applicable policy and authenticated native evidence.
+Independently re-evaluate timing, freshness, funds and risk and honor the
+existing blockers and holds.
 
 **E2C-2C.3C — Protected recovery and deployment acceptance (planned).** Review
 scoped exact readback, uncertain commit handling, persistent recovery holds,

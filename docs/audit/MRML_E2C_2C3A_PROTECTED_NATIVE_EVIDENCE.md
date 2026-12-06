@@ -161,8 +161,9 @@ codec replay and tampering, malformed and incomplete evidence, policy
 content identity, staged privileges, immutability, account-lock contention,
 mapping and principal changes, expiry and uncertain commit/rollback. The
 legacy acquisition and parked transaction suites remain regression checks.
-Revision 0015 deployment acceptance is pending. No credentialed IG traffic,
-broker mutation or maintainer database changes were used.
+At implementation review, revision 0015 deployment acceptance was pending.
+No credentialed IG traffic, broker mutation or maintainer database changes
+were used.
 
 3B must review approval compatibility for the explicitly unit-bearing
 intent, establish approved policy provenance, re-evaluate current timing,
@@ -171,3 +172,33 @@ authority blockers and holds independently. 3C must establish scoped
 readback, uncertain commit recovery and deployment acceptance. Reconciliation
 and hold clearance, session continuity, broker-side risk and dispatch
 behavior remain later milestones.
+
+## Maintainer deployment acceptance — 2026-12-06
+
+The maintainer reported `deployed_and_verified` under report schema
+`mrml-0015-deployment-v1` for PR #51 at merge
+`2870dab1e93d3c94035ad1c04565af289da85d8c` and independently reviewed head
+`06d686e2b95ba2e34ee744033534085021bec7ed`. The consolidated read-only
+preflight, private 174,584-byte backup with verified TOC, network-isolated
+restore, migration rehearsal, provisioning and verification passed. The
+operator then confirmed the workstation migration of `komplett/mrml` from
+0014 to 0015. Existing history was preserved.
+
+Account integrity, authority, principals, the protected API and native
+evidence passed verification. The deployed database had eleven account
+serialization triggers, two new protected native API functions, two
+reciprocal decision/claim constraints and four principal/context decision
+foreign keys. Both admission roles remained staged with `NOLOGIN`.
+
+The original diagnostic approval was retained. Counts were zero for
+reservations, claims, operational claims, acquisitions, attestations,
+native evidence, operational decisions, operator principals, approval
+principal bindings, service scope mappings and version-2 intents. No new
+approvals, reservations, claims or broker mutations occurred.
+`komplett/mrml_a3_s3` remains at 0004 and `ryzzie/mrml` at the accepted
+0012 baseline. The report and backup remain private and outside version
+control. Authenticated operation of the protected native acquisition
+service still requires separate acceptance.
+
+[3B.1](MRML_E2C_2C3B1_APPROVAL_POLICY_PROVENANCE.md) establishes the approval
+and policy relationships. 3B.2 integrates them in protected atomic admission.

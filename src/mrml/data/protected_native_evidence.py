@@ -54,6 +54,7 @@ from mrml.data.ig_native_market import (
 from mrml.data.protected_acquisition import _timestamp
 
 CONTRACT: Final = "ig-demo-mini-native-evidence-v1"
+POLICY_ENCODING: Final = "mini-diagnostic-policy-v1"
 COLLECTOR: Final = "e2c-2c3a-v1"
 MAX_BYTES = 4_000_000
 BLOCKERS = (
@@ -524,8 +525,12 @@ def digest(value: str) -> str:
     return hashlib.sha256(value.encode("ascii")).hexdigest()
 
 
+def encode_policy(policy: MiniRiskPolicy) -> str:
+    return f'["{POLICY_ENCODING}",{_encode(policy)}]'
+
+
 def policy_digest(policy: MiniRiskPolicy) -> str:
-    return digest('["mini-diagnostic-policy-v1",' + _encode(policy) + "]")
+    return digest(encode_policy(policy))
 
 
 def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -533,6 +538,22 @@ def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     if len(result) != len(pairs):
         raise ValueError("Duplicate native evidence field")
     return result
+
+
+def decode_policy(canonical: str, expected_digest: str) -> MiniRiskPolicy:
+    """Decode the exact immutable bytes used by native evidence v1."""
+    try:
+        if len(canonical) > MAX_BYTES or digest(canonical) != expected_digest:
+            raise ValueError
+        version, data = json.loads(canonical, object_pairs_hook=_unique_pairs)
+        if version != POLICY_ENCODING:
+            raise ValueError
+        policy: MiniRiskPolicy = _restore(data, MiniRiskPolicy)
+        if encode_policy(policy) == canonical:
+            return policy
+    except (ArithmeticError, RecursionError, TypeError, ValueError):
+        pass
+    raise ValueError("Invalid canonical Mini risk policy")
 
 
 def decode_native_evidence(canonical: str, expected_digest: str) -> NativeEvidence:
