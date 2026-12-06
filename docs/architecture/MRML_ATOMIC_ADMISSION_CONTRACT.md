@@ -36,10 +36,12 @@ independently approved full CLOSE. Trading remains disabled.
   operator principal and the exact independently approved immutable policy
   under the account lock. The binding is historical issuance evidence.
   [Approval and policy audit](../audit/MRML_E2C_2C3B1_APPROVAL_POLICY_PROVENANCE.md).
-- **E2C-2C.3B.2** must verify agreement of the original committed intent,
-  action approval, current scoped principal, currently applicable reviewed
-  policy and authenticated native evidence. It must re-evaluate risk,
-  freshness and existing holds in the atomic admission transaction.
+- **E2C-2C.3B.2** integrates the committed intent, original approval,
+  scoped principal, applicable policy, authenticated capture and gate
+  state under the account lock. Revision 0017 parks a native OPEN decision
+  with native-v1 references and reciprocal claim/reservation relationships.
+  The legacy and native decision barriers remain active in production.
+  [Native integration audit](../audit/MRML_E2C_2C3B2_PROTECTED_ATOMIC_ADMISSION.md).
 - **E2C-2C** requires verified Mini execution semantics, risk and funds, and
   protected reconciliation before operational readiness.
 - **B3/B4** are separately authorized stages for the controlled OPEN and full

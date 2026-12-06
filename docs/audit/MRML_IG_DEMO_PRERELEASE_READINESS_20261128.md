@@ -249,6 +249,16 @@ is outside scope.
   then session continuity and dispatch safeguards in 2C.5.
   [Approval and policy provenance](MRML_E2C_2C3B1_APPROVAL_POLICY_PROVENANCE.md)
 
+- The maintainer accepted the 0016 deployment to komplett/mrml on December 6,
+  2026. The original diagnostic approval remained the sole approval. The
+  policy and operational authority tables stayed empty.
+  [0016 deployment acceptance](MRML_E2C_2C3B1_APPROVAL_POLICY_PROVENANCE.md#maintainer-deployment-acceptance--2026-12-06)
+- Revision 0017 integrates the parked native OPEN write set in disposable
+  PostgreSQL. Production authority remains disabled. The native clock-quality
+  refusal, empirical blockers, protected recovery and service deployment
+  acceptance remain open.
+  [Native integration audit](MRML_E2C_2C3B2_PROTECTED_ATOMIC_ADMISSION.md)
+
 Zero IG orders have been opened or closed through MRML. The pre-release
 target is one separately authorized controlled demo OPEN, one separately
 approved full CLOSE, durable reconciliation and safe restart through a

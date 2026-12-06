@@ -847,11 +847,16 @@ principal and exact immutable policy independently approved by the database
 administrator. Revision 0016 establishes the mechanism with empty policy
 tables. [Implementation audit](audit/MRML_E2C_2C3B1_APPROVAL_POLICY_PROVENANCE.md).
 
-**E2C-2C.3B.2 — Protected atomic admission integration (planned).** Under
-the account lock, verify agreement across the committed intent, original
-approval, principal, applicable policy and authenticated native evidence.
-Independently re-evaluate timing, freshness, funds and risk and honor the
-existing blockers and holds.
+The maintainer accepted revision 0016 on December 6, 2026. Policy and
+operational authority tables were empty after deployment.
+[0016 acceptance](audit/MRML_E2C_2C3B1_APPROVAL_POLICY_PROVENANCE.md#maintainer-deployment-acceptance--2026-12-06)
+
+**E2C-2C.3B.2 — Protected atomic admission integration.** Revision 0017
+integrates the original intent, approval, applicable policy, scoped
+principal and live protected capture inside one parked transaction.
+The synthetic write set exercises atomicity and exact readback in disposable
+PostgreSQL. Production admission remains disabled.
+[Implementation audit](audit/MRML_E2C_2C3B2_PROTECTED_ATOMIC_ADMISSION.md)
 
 **E2C-2C.3C — Protected recovery and deployment acceptance (planned).** Review
 scoped exact readback, uncertain commit handling, persistent recovery holds,

@@ -209,74 +209,86 @@ class ProtectedNativeAcquisitionService(ProtectedAcquisitionService):
                     os.close(directory)
         raise AcquisitionRefused("Protected native request context unavailable")
 
+    def _collect_native(
+        self, intent: UUID, operator: UUID
+    ) -> tuple[NativeEvidence, float]:
+        config = self._config
+        with psycopg.connect(
+            config.database_dsn,
+            autocommit=True,
+            row_factory=dict_row,
+            connect_timeout=5,
+            options=_DB_OPTIONS,
+        ) as db:
+            row = db.execute(
+                "SELECT * FROM mrml_acquisition_api.resolve_native_intent(%s,%s)",
+                (intent, operator),
+            ).fetchone()
+        if (
+            not isinstance(row, dict)
+            or row.pop("account_id", None) != config.account_id
+        ):
+            raise AcquisitionRefused("Protected native account refused")
+        stored = IntentRow(**row)
+        canonical_intent = _verified_request(stored, version=2)
+        terms = restricted_intent(canonical_intent)
+
+        with IGClient(
+            config.api_key, config.username, config.password, strict_native=True
+        ) as client:
+            client.authenticate(bounded=True)
+            raw = client._collect_native_capture(
+                MINI.epic, account_id=config.account_id
+            )
+        capture = _native_observations(raw)
+        clock = MiniDiagnosticClock(
+            datetime.now(UTC), monotonic() - raw.session.authenticated_tick, None
+        )
+        identity = AcquisitionIdentity(
+            uuid4(), uuid4(), raw.session.generation, uuid4()
+        )
+        evidence = NativeEvidence(
+            CONTRACT,
+            COLLECTOR,
+            NativeIdentity(
+                stored.scope_id,
+                Scope("IG", "demo", config.account_id),
+                intent,
+                stored.fingerprint,
+                operator,
+                "mrml_admission_service",
+                identity.acquisition,
+                identity.request,
+                identity.session,
+                identity.attestation,
+            ),
+            canonical_intent,
+            terms,
+            "mini-diagnostic-policy-v1",
+            self._policy,
+            self._policy_digest,
+            capture,
+            clock,
+            clock.evaluated_at,
+            capture.authenticated_at + _RECORD_WINDOW,
+            diagnostic_result(capture, terms, self._policy, clock),
+            BLOCKERS,
+        )
+        return evidence, raw.session.authenticated_tick
+
     def _collect_and_record(self, intent: UUID, operator: UUID) -> AcquisitionIdentity:
         config = self._config
         try:
-            with psycopg.connect(
-                config.database_dsn,
-                autocommit=True,
-                row_factory=dict_row,
-                connect_timeout=5,
-                options=_DB_OPTIONS,
-            ) as db:
-                row = db.execute(
-                    "SELECT * FROM mrml_acquisition_api.resolve_native_intent(%s,%s)",
-                    (intent, operator),
-                ).fetchone()
-            if (
-                not isinstance(row, dict)
-                or row.pop("account_id", None) != config.account_id
-            ):
-                raise AcquisitionRefused("Protected native account refused")
-            stored = IntentRow(**row)
-            canonical_intent = _verified_request(stored, version=2)
-            terms = restricted_intent(canonical_intent)
-
-            with IGClient(
-                config.api_key, config.username, config.password, strict_native=True
-            ) as client:
-                client.authenticate(bounded=True)
-                raw = client._collect_native_capture(
-                    MINI.epic, account_id=config.account_id
-                )
-            capture = _native_observations(raw)
-            clock = MiniDiagnosticClock(
-                datetime.now(UTC), monotonic() - raw.session.authenticated_tick, None
-            )
+            evidence, authenticated_tick = self._collect_native(intent, operator)
+            native_id = evidence.identity
             identity = AcquisitionIdentity(
-                uuid4(), uuid4(), raw.session.generation, uuid4()
-            )
-            evidence = NativeEvidence(
-                CONTRACT,
-                COLLECTOR,
-                NativeIdentity(
-                    stored.scope_id,
-                    Scope("IG", "demo", config.account_id),
-                    intent,
-                    stored.fingerprint,
-                    operator,
-                    "mrml_admission_service",
-                    identity.acquisition,
-                    identity.request,
-                    identity.session,
-                    identity.attestation,
-                ),
-                canonical_intent,
-                terms,
-                "mini-diagnostic-policy-v1",
-                self._policy,
-                self._policy_digest,
-                capture,
-                clock,
-                clock.evaluated_at,
-                capture.authenticated_at + _RECORD_WINDOW,
-                diagnostic_result(capture, terms, self._policy, clock),
-                BLOCKERS,
+                native_id.acquisition_id,
+                native_id.request_id,
+                native_id.session_id,
+                native_id.attestation_id,
             )
             canonical = encode_native_evidence(evidence)
-            before_marker = _check_record_window(
-                evidence, raw.session.authenticated_tick
-            )
+            before_marker = _check_record_window(evidence, authenticated_tick)
         except (
             psycopg.Error,
             IGError,
@@ -295,11 +307,9 @@ class ProtectedNativeAcquisitionService(ProtectedAcquisitionService):
                 ) as db:
                     db.execute("SET LOCAL synchronous_commit = on")
                     after_write = _record_native_capture(
-                        db, evidence, raw.session.authenticated_tick, before_marker
+                        db, evidence, authenticated_tick, before_marker
                     )
-                    _check_record_window(
-                        evidence, raw.session.authenticated_tick, after_write
-                    )
+                    _check_record_window(evidence, authenticated_tick, after_write)
                     db.commit()
 
             self._write_with_marker(

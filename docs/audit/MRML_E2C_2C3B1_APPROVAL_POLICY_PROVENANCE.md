@@ -174,3 +174,33 @@ principal and policy digest, re-evaluate timing, risk and funds, and fail
 closed on blockers or recovery holds before any future atomic write set.
 Authenticated protected acquisition, clock quality, protected recovery,
 full CLOSE eligibility and dispatch safeguards remain later acceptance work.
+
+## Maintainer deployment acceptance — 2026-12-06
+
+The maintainer reported `deployed_and_verified` under report schema
+`mrml-0016-deployment-v1` for PR #52 at merge
+`1e01961b76164222d0d15e3eb9084a99d3baabf3` and independently reviewed head
+`2304b977b0ae735c8d6f3bf39e0462bd9915d5d4`. Read-only preflight, a private
+195,249-byte backup with a verified TOC, network-isolated restore and
+migration rehearsal, provisioning and verification passed. The operator
+then confirmed the migration of `komplett/mrml` from 0015 to 0016 and
+verified that existing history was preserved.
+
+Verification covered account integrity, authority, principals, the protected
+APIs, native evidence and policy provenance. The database had eleven account
+serialization triggers, seven policy lifecycle and integrity triggers, three
+protected issuer policy functions, two deferred policy foreign keys, two
+protected native acquisition functions, two reciprocal decision/claim
+constraints and four principal/context decision foreign keys. Both admission
+roles remained staged with `NOLOGIN`.
+
+The database retained one diagnostic approval. Reservations, claims,
+operational claims, acquisitions, attestations, native evidence, operational
+decisions, operator principals, approval principal bindings, service scope
+mappings, version-2 intents, policy definitions, policy approvals and
+action-policy bindings all remained at zero. No policy publication, policy
+approval, action issuance, reservation, claim or broker mutation occurred.
+`komplett/mrml_a3_s3` remains at 0004 and `ryzzie/mrml` remains at accepted
+revision 0012. The private report and backup remain outside version control.
+Approved operational limits, authenticated native service acceptance and
+execution readiness require separate acceptance.

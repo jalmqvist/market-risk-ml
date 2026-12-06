@@ -90,11 +90,17 @@ def transport(
     quote=None,
     session_after=None,
     dealing_fields=None,
+    funds=600,
 ):
     account = {
         **ACCOUNTS["accounts"][1],
         "currency": "SEK",
-        "balance": {"balance": 600, "available": 600, "deposit": 0, "profitLoss": 0},
+        "balance": {
+            "balance": funds,
+            "available": funds,
+            "deposit": 0,
+            "profitLoss": 0,
+        },
     }
     entitlement = {"dealingEnabled": True} if dealing_fields is None else dealing_fields
     start = Stream({**LOGIN, **entitlement}, cst=CST, **{"x-security-token": TOKEN})
@@ -310,7 +316,11 @@ def test_native_exact_capture_roundtrip_and_authority(native_db, peer, monkeypat
     finally:
         service_db.dispose()
         runtime.dispose()
-    for mutation in ("UPDATE {t} SET id = id", "DELETE FROM {t}", "TRUNCATE {t}"):
+    for mutation in (
+        "UPDATE {t} SET id = id",
+        "DELETE FROM {t}",
+        "TRUNCATE {t} CASCADE",
+    ):
         assert_denied(
             owner, mutation.format(t="mrml_authority.native_evidence"), code="55000"
         )

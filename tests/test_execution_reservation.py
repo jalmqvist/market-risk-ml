@@ -231,7 +231,8 @@ def test_role_isolation_immutable_history_and_no_evidence_shortcut(issuer_db):  
         "UPDATE execution_reservations SET gate_revision = 99",
         "DELETE FROM execution_reservations",
         "TRUNCATE execution_reservations, execution_claims, "
-        "mrml_authority.operational_decisions, broker_gate_transitions",
+        "mrml_authority.operational_decisions, mrml_authority.native_open_decisions, "
+        "broker_gate_transitions CASCADE",
     ):
         assert_denied(owner, sql, code="55000")
 
