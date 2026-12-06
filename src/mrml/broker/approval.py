@@ -129,7 +129,7 @@ class ApprovalJournal(GateJournal):
                     raise ApprovalRefused(
                         "restricted version-2 terms refused"
                     ) from None
-                policy = self._present_policy(session, row.scope_id)
+                policy = self._present_policy(session, row.scope_id, started)
             try:
                 reservation = UUID(row.authorization_id)
             except ValueError:
@@ -156,7 +156,9 @@ class ApprovalJournal(GateJournal):
                 policy,
             ), started
 
-    def _present_policy(self, session: Session, scope_id: UUID) -> PolicyPresentation:
+    def _present_policy(
+        self, session: Session, scope_id: UUID, started: datetime
+    ) -> PolicyPresentation:
         rows = (
             session.execute(
                 text("""
@@ -174,6 +176,8 @@ class ApprovalJournal(GateJournal):
                 "exact active principal and applicable policy required"
             )
         row = rows[0]
+        if row["approved_at"] > started:
+            raise ApprovalRefused("policy must be approved before confirmation starts")
         try:
             limits = decode_policy(row["canonical"], row["policy_digest"])
         except ValueError:

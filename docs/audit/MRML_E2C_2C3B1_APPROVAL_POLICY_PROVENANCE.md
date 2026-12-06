@@ -30,17 +30,31 @@ approval. The owner can retire and approve a distinct definition in one
 account-serialized transaction. This lifecycle covers the one-cycle
 prototype with one effective definition and durable history.
 
-A separately reviewed administrative procedure should verify the intended
-SEK account, run the shared versioned policy decoder and parameter checks,
-review all limits and the digest, then publish and explicitly approve the
-exact definition under the database-owner boundary. The owner should take
-the account lock before changing the effective policy. The database guards
-also serialize publication, approval and retirement using that lock.
-The protected issuer independently runs the same decoder before presenting
-a policy. SQL validates structural bindings and digest integrity. Canonical
-policy reconstruction and semantic parameter validation use the shared
-Python contract. The database owner remains trusted for policy review,
-and the protected issuer login remains private to its existing launcher.
+For the single-account prototype, the administrator verifies the configured
+SEK account, prepares the canonical bytes with the existing
+\`encode_policy()\` or supplies previously encoded bytes, and reviews the
+decoded limits and SHA-256. With the database-owner login and a READ COMMITTED
+transaction, use \`mrml.broker.mini_policy_admin.publish_policy(conn, account,
+canonical, reviewed_digest)\` to validate and publish those bytes. Publication
+returns the definition UUID. A separate, explicit decision calls
+\`approve_policy(conn, account, policy_id, reviewed_digest)\`. The helper takes
+the account lock, reads the stored definition, checks the reviewed digest and
+re-runs \`decode_policy()\` before writing the approval for that exact UUID and
+digest. The caller owns commit and rollback. For retirement or replacement,
+the owner takes the account lock before changing the current approval. A
+replacement can retire the old definition and explicitly approve the new one
+in the same transaction.
+
+PostgreSQL requires the database-owner login for administrative writes and
+enforces the exact policy field inventory, versioned JSON shape, stored digest,
+scoped relationships, chronology and account serialization. Canonical
+reconstruction and semantic parameter validation use the versioned Python
+decoder and \`MiniRiskPolicy\` checks in the owner procedure. The issuer
+independently decodes the policy before presentation. The SQL issuer relies
+on the owner having used the validated procedure, the immutable exact binding
+and the existing protected issuer login. An owner who bypasses the procedure
+can enter structurally valid but semantically invalid data. The owner remains
+trusted for both policy review and use of the procedure.
 
 The operator confirms the committed action through the existing protected
 interactive issuer. The same maintainer may separately act as the database
@@ -68,9 +82,18 @@ bytes, exact restricted terms, fingerprint, authorization UUID and scope.
 It resolves the active principal and applicable approved policy again
 under the account lock and compares both to the original presentation.
 Missing or ambiguous results, a retirement, or a switch to another
-definition causes refusal. Database time is checked after the locks.
-The original 60-second confirmation window and expiry five minutes after
-the original start apply.
+definition causes refusal. The policy must already be approved at the original
+confirmation start. The database checks that relationship against the exact
+applicable policy under the account lock, then checks the issuance clock.
+
+The enforced chronology is
+\`published_at <= approved_at <= confirmation_started_at <= issued_at < expires_at\`.
+All these timestamps must be finite. Policy approval and retirement use
+database timestamps, and a clock regression before publication prevents
+approval. Retirement is a separate permanent event at or after approval.
+The bound approval time is part of the scoped foreign key from action policy
+provenance to the administrative policy approval. The original 60-second
+issuance window and expiry five minutes after the original start still apply.
 
 The function writes the policy binding and original approval atomically.
 The existing principal-at-issuance trigger binds the active principal.
@@ -115,7 +138,9 @@ refuses with policy or version-2 approval history.
 
 Disposable PostgreSQL tests exercise the 0015 upgrade with existing diagnostic
 approval history, exact BUY and SELL presentation, canonical policy encoding,
-scope and privilege refusals, lifecycle serialization, concurrent issuance,
+scope and privilege refusals, invalid administrative inventories, clock
+regression and pre-approval confirmation refusals, lifecycle serialization,
+concurrent issuance,
 deferred rollback and uncertain commit recovery. Regression tests exercise
 legacy native and acquisition fixtures, account integrity, the staged roles
 and the existing admission and claim barriers. Policies in these tests are

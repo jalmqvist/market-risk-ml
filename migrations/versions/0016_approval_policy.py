@@ -32,11 +32,18 @@ def upgrade() -> None:
                 AND canonical IS JSON ARRAY WITH UNIQUE KEYS
                 AND (canonical::jsonb->>0) IS NOT DISTINCT FROM encoding
                 AND jsonb_array_length(canonical::jsonb) = 2
-                AND jsonb_typeof(canonical::jsonb->1) = 'object'
+                AND mrml_authority.acquisition_keys(canonical::jsonb->1, ARRAY[
+                    'policy_id', 'max_gross_eur', 'max_margin_sek',
+                    'max_stressed_stop_sek', 'max_spread_points', 'price_stress_points',
+                    'fx_stress_fraction', 'reserve_sek', 'balance_tolerance_sek',
+                    'max_quote_age', 'max_receipt_age', 'max_fx_receipt_age',
+                    'max_acquisition_span', 'max_clock_error'
+                ])
             ),
             digest text GENERATED ALWAYS AS
                 (mrml_authority.acquisition_digest(canonical)) STORED,
-            published_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+            published_at timestamptz NOT NULL DEFAULT clock_timestamp()
+                CHECK (isfinite(published_at)),
             UNIQUE (scope_id, profile, digest),
             UNIQUE (scope_id, profile, id, digest)
         );
@@ -47,16 +54,16 @@ def upgrade() -> None:
             profile text NOT NULL,
             digest text NOT NULL,
             approved_by name NOT NULL,
-            approved_at timestamptz NOT NULL,
+            approved_at timestamptz NOT NULL CHECK (isfinite(approved_at)),
             retired_by name,
             retired_at timestamptz,
             CHECK ((retired_at IS NULL AND retired_by IS NULL)
                 OR (retired_by IS NOT NULL AND retired_at >= approved_at
-                    AND retired_at IS NOT NULL)),
+                    AND retired_at IS NOT NULL AND isfinite(retired_at))),
             FOREIGN KEY (scope_id, profile, policy_id, digest)
                 REFERENCES mrml_authority.mini_policy_definitions
                     (scope_id, profile, id, digest),
-            UNIQUE (scope_id, policy_id, digest)
+            UNIQUE (scope_id, policy_id, digest, approved_at)
         );
         CREATE UNIQUE INDEX uq_applicable_mini_policy
             ON mrml_authority.mini_policy_approvals (scope_id, profile)
@@ -89,6 +96,15 @@ def upgrade() -> None:
                 END IF;
                 NEW.approved_by := session_user;
                 NEW.approved_at := clock_timestamp();
+                IF NOT EXISTS (
+                    SELECT FROM mrml_authority.mini_policy_definitions d
+                    WHERE (d.scope_id, d.profile, d.id, d.digest) =
+                        (NEW.scope_id, NEW.profile, NEW.policy_id, NEW.digest)
+                        AND d.published_at <= NEW.approved_at
+                ) THEN
+                    RAISE EXCEPTION 'Exact policy must already be published'
+                        USING ERRCODE = '23514';
+                END IF;
             ELSE
                 IF OLD.retired_at IS NOT NULL OR NEW.retired_at IS NULL OR
                     (OLD.scope_id, OLD.profile, OLD.policy_id, OLD.digest,
@@ -125,10 +141,14 @@ def upgrade() -> None:
             principal_id uuid NOT NULL,
             policy_id uuid NOT NULL,
             digest text NOT NULL,
-            confirmation_started_at timestamptz NOT NULL,
-            issued_at timestamptz NOT NULL,
-            expires_at timestamptz NOT NULL,
-            CHECK (issued_at >= confirmation_started_at
+            policy_approved_at timestamptz NOT NULL,
+            confirmation_started_at timestamptz NOT NULL CHECK (
+                isfinite(confirmation_started_at)
+            ),
+            issued_at timestamptz NOT NULL CHECK (isfinite(issued_at)),
+            expires_at timestamptz NOT NULL CHECK (isfinite(expires_at)),
+            CHECK (policy_approved_at <= confirmation_started_at
+                AND issued_at >= confirmation_started_at
                 AND issued_at < confirmation_started_at + interval '60 seconds'
                 AND expires_at = confirmation_started_at + interval '5 minutes'),
             FOREIGN KEY (scope_id, authorization_id, issued_at, expires_at)
@@ -139,9 +159,9 @@ def upgrade() -> None:
                 REFERENCES mrml_authority.approval_principals
                     (scope_id, authorization_id, principal_id)
                 DEFERRABLE INITIALLY DEFERRED,
-            FOREIGN KEY (scope_id, policy_id, digest)
+            FOREIGN KEY (scope_id, policy_id, digest, policy_approved_at)
                 REFERENCES mrml_authority.mini_policy_approvals
-                    (scope_id, policy_id, digest)
+                    (scope_id, policy_id, digest, approved_at)
         );
         CREATE TRIGGER execution_immutable BEFORE UPDATE OR DELETE OR TRUNCATE
         ON mrml_authority.approval_mini_policies
@@ -199,10 +219,11 @@ def upgrade() -> None:
         )
         RETURNS TABLE (
             scope_id uuid, principal_id uuid, policy_id uuid,
-            policy_digest text, canonical text
+            policy_digest text, canonical text, approved_at timestamptz
         )
         LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-            SELECT a.id, o.principal_id, p.policy_id, p.digest, d.canonical
+            SELECT a.id, o.principal_id, p.policy_id, p.digest,
+                d.canonical, p.approved_at
             FROM public.execution_accounts a
             JOIN mrml_authority.operator_principals o ON o.scope_id = a.id
             JOIN mrml_authority.mini_policy_approvals p ON p.scope_id = a.id
@@ -235,8 +256,9 @@ def upgrade() -> None:
             JOIN mrml_authority.operator_principals o
                 ON (o.scope_id, o.principal_id) = (b.scope_id, b.principal_id)
             JOIN mrml_authority.mini_policy_approvals policy
-                ON (policy.scope_id, policy.policy_id, policy.digest)
-                    = (b.scope_id, b.policy_id, b.digest)
+                ON (policy.scope_id, policy.policy_id, policy.digest,
+                    policy.approved_at)
+                    = (b.scope_id, b.policy_id, b.digest, b.policy_approved_at)
             WHERE session_user = 'mrml_issuer' AND s.provider = 'IG'
                 AND s.environment = 'demo' AND s.account_id = p_account
                 AND a.account_id = p_account AND a.operator = p_operator
@@ -264,7 +286,7 @@ def upgrade() -> None:
             bound_scope uuid;
             applicable record;
             issued timestamptz;
-            expires timestamptz := p_started + interval '5 minutes';
+            expires timestamptz;
         BEGIN
             IF session_user <> 'mrml_issuer' THEN
                 RAISE EXCEPTION 'Issuer login required' USING ERRCODE = '42501';
@@ -317,11 +339,17 @@ def upgrade() -> None:
                     USING ERRCODE = '22023';
             END IF;
 
+            IF p_started IS NULL OR NOT isfinite(p_started)
+                OR applicable.approved_at > p_started THEN
+                RAISE EXCEPTION 'Policy must be approved before confirmation starts'
+                    USING ERRCODE = '22023';
+            END IF;
             issued := clock_timestamp();
-            IF p_started IS NULL OR issued < p_started
+            IF issued < p_started
                 OR issued >= p_started + interval '60 seconds' THEN
                 RAISE EXCEPTION 'Confirmation expired' USING ERRCODE = '22023';
             END IF;
+            expires := p_started + interval '5 minutes';
             IF EXISTS (
                 SELECT FROM public.execution_approvals
                 WHERE authorization_id = p_authorization OR intent_id = p_intent
@@ -343,10 +371,10 @@ def upgrade() -> None:
 
             INSERT INTO mrml_authority.approval_mini_policies (
                 authorization_id, scope_id, principal_id, policy_id, digest,
-                confirmation_started_at, issued_at, expires_at
+                policy_approved_at, confirmation_started_at, issued_at, expires_at
             ) VALUES (
                 p_authorization, bound_scope, p_principal, p_policy, p_digest,
-                p_started, issued, expires
+                applicable.approved_at, p_started, issued, expires
             );
             INSERT INTO public.execution_approvals (
                 authorization_id, intent_id, scope_id, account_id, operation,

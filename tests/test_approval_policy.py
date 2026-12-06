@@ -21,6 +21,7 @@ from test_protected_native_evidence import REQUEST_V2
 from mrml.broker.approval import ApprovalJournal, ApprovalRefused, confirm_one
 from mrml.broker.gate import GateJournal
 from mrml.broker.journal import DispatchHeld, _json
+from mrml.broker.mini_policy_admin import approve_policy, publish_policy
 from mrml.data.protected_native_evidence import (
     decode_policy,
     digest,
@@ -50,32 +51,25 @@ def action(runner, *, account=ACCOUNT, authorization=None, **terms):
 
 def publish(owner, account=ACCOUNT, policy=POLICY):
     canonical = encode_policy(policy)
-    assert decode_policy(canonical, digest(canonical)) == policy
     with owner.begin() as conn:
-        return (
-            conn.execute(
-                text(f"""
-                INSERT INTO {DEFINITIONS} (scope_id, canonical)
-                SELECT id, :canonical FROM execution_accounts
-                WHERE account_id = :account
-                RETURNING id, scope_id, profile, digest
-            """),
-                {"canonical": canonical, "account": account.account_id},
-            )
-            .mappings()
-            .one()
+        identity = publish_policy(
+            conn, account.account_id, canonical, digest(canonical)
         )
+        scope = conn.scalar(
+            text(f"SELECT scope_id FROM {DEFINITIONS} WHERE id = :id"), {"id": identity}
+        )
+        return {
+            "id": identity,
+            "scope_id": scope,
+            "account": account.account_id,
+            "digest": digest(canonical),
+        }
 
 
 def approve(conn, definition):
-    return conn.execute(
-        text(f"""
-            INSERT INTO {APPROVALS} (policy_id, scope_id, profile, digest)
-            VALUES (:id, :scope_id, :profile, :digest)
-            RETURNING approved_by, approved_at
-        """),
-        definition,
-    ).one()
+    return approve_policy(
+        conn, definition["account"], definition["id"], definition["digest"]
+    )
 
 
 def principal(owner, definition):
@@ -578,3 +572,101 @@ def test_wrong_stop_unit_cannot_bypass_v2_sql(ready):
             },
         )
     assert error.value.orig.sqlstate == "22023"
+
+
+@pytest.mark.parametrize("extra_key", [False, True])
+def test_sql_rejects_missing_or_unknown_policy_fields(issuer_db, extra_key):  # noqa: F811
+    owner, runner, _ = issuer_db
+    action(runner)
+    version, policy = json.loads(encode_policy(POLICY))
+    if extra_key:
+        policy["unknown"] = "limit"
+    else:
+        policy = {}
+    canonical = json.dumps([version, policy])
+    with owner.begin() as conn, pytest.raises(DBAPIError) as error:
+        conn.execute(
+            text(f"""
+                INSERT INTO {DEFINITIONS} (scope_id, canonical)
+                SELECT id, :canonical FROM execution_accounts
+            """),
+            {"canonical": canonical},
+        )
+    assert error.value.orig.sqlstate == "23514"
+
+
+@pytest.mark.parametrize("fault", ["malformed", "noncanonical", "digest"])
+def test_administrative_validation_refuses_invalid_applicability(issuer_db, fault):  # noqa: F811
+    owner, runner, issuer = issuer_db
+    intent = action(runner)
+    canonical = encode_policy(POLICY)
+    if fault == "malformed":
+        canonical = canonical.replace('"1000"', '"NaN"')
+    elif fault == "noncanonical":
+        canonical += " "
+    expected_digest = "0" * 64 if fault == "digest" else digest(canonical)
+    with owner.begin() as conn, pytest.raises(ValueError, match="canonical Mini"):
+        publish_policy(conn, ACCOUNT.account_id, canonical, expected_digest)
+    with owner.begin() as conn:
+        assert conn.scalar(text(f"SELECT count(*) FROM {DEFINITIONS}")) == 0
+        # Simulate structural inventory entered outside the reviewed Python procedure.
+        identity, scope = conn.execute(
+            text(f"""
+                INSERT INTO {DEFINITIONS} (scope_id, canonical)
+                SELECT id, :canonical FROM execution_accounts RETURNING id, scope_id
+            """),
+            {"canonical": canonical},
+        ).one()
+    principal(owner, {"scope_id": scope})
+    with owner.begin() as conn, pytest.raises(ValueError, match="policy"):
+        approve_policy(conn, ACCOUNT.account_id, identity, expected_digest)
+    repo = ApprovalJournal(issuer, account=ACCOUNT.account_id, operator=OPERATOR)
+    with pytest.raises(ApprovalRefused, match="applicable policy"):
+        repo.present(intent.id)
+    with owner.connect() as conn:
+        assert conn.scalar(text(f"SELECT count(*) FROM {APPROVALS}")) == 0
+
+
+def test_policy_approval_refuses_clock_before_publication(issuer_db):  # noqa: F811
+    owner, runner, _ = issuer_db
+    action(runner)
+    definition = publish(owner)
+    with owner.begin() as conn:
+        # Model wall-clock regression by moving the immutable publication into the
+        # future under disposable fixture privileges only.
+        conn.exec_driver_sql("SET LOCAL session_replication_role = replica")
+        conn.execute(
+            text(f"""
+            UPDATE {DEFINITIONS}
+                SET published_at = clock_timestamp() + interval '1 hour'
+        """)
+        )
+    with owner.begin() as conn, pytest.raises(DBAPIError) as error:
+        approve(conn, definition)
+    assert error.value.orig.sqlstate == "23514"
+    assert "must already be published" in str(error.value.orig)
+
+
+@pytest.mark.parametrize("fault", ["before_policy", "future", "nonfinite"])
+def test_v2_issuance_refuses_inconsistent_confirmation_time(ready, fault):
+    owner, _, issuer, intent, repo, _ = ready
+    shown, started = repo.present(intent.id)
+    with owner.connect() as conn:
+        approved = conn.scalar(text(f"SELECT approved_at FROM {APPROVALS}"))
+        published = conn.scalar(text(f"SELECT published_at FROM {DEFINITIONS}"))
+    assert published <= approved <= started
+    if fault == "before_policy":
+        invalid = approved - timedelta(microseconds=1)
+    elif fault == "future":
+        invalid = started + timedelta(hours=1)
+    else:
+        invalid = "-infinity"
+    with issuer.begin() as conn, pytest.raises(DBAPIError) as error:
+        conn.execute(ISSUE, sql_args(shown, invalid))
+    assert error.value.orig.sqlstate == "22023"
+    assert (
+        "Confirmation expired" if fault == "future" else "before confirmation"
+    ) in str(error.value.orig)
+    with owner.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM execution_approvals")) == 0
+        assert conn.scalar(text(f"SELECT count(*) FROM {BINDINGS}")) == 0
