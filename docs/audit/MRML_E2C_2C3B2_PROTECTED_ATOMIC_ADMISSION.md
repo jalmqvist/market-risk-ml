@@ -20,9 +20,11 @@ There is no historical-record input to the worker. A historical readback
 resolves the exact recorded identities and bytes without recovering the
 original monotonic origin or starting a new freshness window. The same
 transaction must record the native evidence and its decision. PostgreSQL
-uses a top-level recording transaction identity supplied by its default
-during the protected native insert. Existing native rows keep their original
-contents with no recording transaction tag.
+stamps the actual top-level recording transaction unconditionally in an
+administrator-owned insert trigger. A supplied tag cannot override it.
+Existing native rows keep their original canonical contents and digests,
+with a null transaction tag. The decision trigger refuses both untagged
+history and evidence committed by a different transaction.
 
 ## Transaction
 
@@ -45,7 +47,10 @@ stop and force-open. The worker independently recalculates exact Decimal
 risk, funds, reserve, margin, FX and freshness checks and enforces session
 dealing entitlement. It requires two available empty authenticated native
 inventories and separately checks the latest complete account-wide flat
-observations through gate recovery. The existing normalized gate observations
+observations through gate recovery. The legacy and native paths share the
+combined chronology check from the earliest collection start to the latest
+observed timestamp. Each read must be fresh and their combined span must fit
+the existing `MAX_COLLECTION_SPAN` bound. The normalized gate observations
 are immutable corroborating inputs and their exact identifiers, types and
 digests are bound to the decision. There is no projection or creation of
 synthetic broker records. Any prior account claim, reservation, unverified
@@ -72,10 +77,15 @@ recording wall limit, original monotonic origin and recording lifetime,
 normalized collection freshness and the risk assessor's minimum remaining
 quote, receipt and FX budgets. The assessment also checks acquisition span
 and clock consistency. Later samples can only tighten the bounds. The
-process checks wall and full-precision monotonic progression after the lock,
-after native recording and the reservation, and after persisting the expected
-write set immediately before COMMIT. PostgreSQL also checks wall chronology
-and the recording and decision deadlines at transaction commit. Absolute
+process passes its latest sample into the nested recorder and carries the
+recorder's final sample back into admission using the original monotonic
+origin. It checks wall and full-precision monotonic progression after the
+lock, after authoritative writes, and after persisting the expected write
+set immediately before COMMIT. The database clock sequence covers lock,
+attestation, recording, reservation and the samples on both sides of marker
+persistence. A final clock below the pre-marker sample refuses COMMIT even
+if it is within the original deadline. PostgreSQL still checks the recording
+and decision deadlines at transaction commit. Absolute
 monotonic origins are never serialized.
 
 ## Recovery and privileges
@@ -114,3 +124,17 @@ privilege design, durable recovery and operator clearance, a quantitative
 clock-quality source and authenticated service deployment. No operational
 policy or authority was activated and no real IG traffic or broker mutation
 occurred.
+
+## Review regression coverage
+
+The fixture rejects individually fresh normalized reads with an excessive
+combined span, an existing account reservation or claim, insufficient
+funds, quote expiry while waiting for the account lock and an unexpected
+empirical blocker. Two workers with independent state directories and
+captures contend on the same account row. At most one complete write set
+commits, and both original hold identities remain available for review.
+Sub-deadline wall and monotonic regression across the nested recorder and
+database regression after expected-marker persistence prevent COMMIT.
+Direct PostgreSQL tests verify that insert-time transaction stamping replaces
+a supplied value and that historical native evidence cannot satisfy the
+same-transaction decision guard.

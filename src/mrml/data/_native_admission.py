@@ -11,8 +11,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from mrml.broker.approval import _clock, _verified_request
-from mrml.broker.gate import MAX_AGE, Blocker, GateJournal
-from mrml.broker.operational_admission import _approval
+from mrml.broker.gate import Blocker, GateJournal
+from mrml.broker.operational_admission import _approval, _normalized_exposure_window
 from mrml.data._admission_recovery import (
     NATIVE_SNAPSHOT,
     establish_pending,
@@ -93,13 +93,16 @@ def _empirical_refusals(evidence: NativeEvidence) -> tuple[str, ...]:
 
 
 def _record_protected(
-    conn: Connection, evidence: NativeEvidence, origin: float
-) -> None:
+    conn: Connection,
+    evidence: NativeEvidence,
+    origin: float,
+    previous: tuple[float, datetime],
+) -> tuple[float, datetime]:
     # A connection must already be in the protected recorder's identity.
     db = conn.connection.driver_connection
     if not isinstance(db, psycopg.Connection):
         raise AcquisitionRefused("Protected PostgreSQL connection required")
-    _record_native_capture(db, evidence, origin)
+    return _record_native_capture(db, evidence, origin, previous)
 
 
 class _Lifetime:
@@ -112,9 +115,13 @@ class _Lifetime:
         self.clock_error = _clock_error()
         self.risk_context: str | None = None
 
-    def check(self, policy: MiniRiskPolicy | None = None) -> datetime:
-        elapsed, wall = _check_record_window(self.evidence, self.origin, self.previous)
+    def advance(self, sample: tuple[float, datetime]) -> None:
+        elapsed, wall = sample
         previous_elapsed, previous_wall = self.previous
+        if elapsed < previous_elapsed or wall < previous_wall:
+            raise AcquisitionRefused(
+                "Protected native capture recording clock regressed"
+            )
         if (
             self.clock_error is not None
             and abs(
@@ -126,6 +133,11 @@ class _Lifetime:
         self.previous = elapsed, wall
         if not (elapsed < self.tick_deadline and wall < self.wall_deadline):
             raise AcquisitionRefused("Original admission deadline reached")
+
+    def check(self, policy: MiniRiskPolicy | None = None) -> datetime:
+        sample = _check_record_window(self.evidence, self.origin, self.previous)
+        self.advance(sample)
+        elapsed, wall = sample
         if policy is not None:
             clock = MiniDiagnosticClock(wall, elapsed, self.clock_error)
             result = diagnostic_result(
@@ -147,6 +159,15 @@ class _Lifetime:
                 nextafter(elapsed + remaining.total_seconds(), float("-inf")),
             )
         return wall
+
+
+def _database_time(
+    conn: Connection, previous: datetime, deadline: datetime
+) -> datetime:
+    now: datetime | None = conn.scalar(text("SELECT clock_timestamp()"))
+    if now is None or not previous <= now < deadline:
+        raise AcquisitionRefused("Native database deadline or clock regression")
+    return now
 
 
 class ParkedNativeAdmission(ProtectedNativeAcquisitionService):
@@ -212,15 +233,14 @@ class ParkedNativeAdmission(ProtectedNativeAcquisitionService):
             snapshot = conn.scalar(NATIVE_SNAPSHOT, params)
             if snapshot is None:
                 raise AcquisitionRefused("Incomplete native write set")
+            db_before_marker = _database_time(
+                conn, params["decided"], params["deadline"]
+            )
+            lifetime.check()
             retain_expected(self._pending, marker | {"snapshot": snapshot})
-            db_now = conn.scalar(text("SELECT clock_timestamp()"))
-            local_now = lifetime.check()
-            if not params["decided"] <= db_now < params["deadline"] or (
-                local_now >= params["deadline"]
-            ):
-                raise AcquisitionRefused(
-                    "Native precommit deadline or clock regression"
-                )
+            _database_time(conn, db_before_marker, params["deadline"])
+            if lifetime.check() >= params["deadline"]:
+                raise AcquisitionRefused("Native precommit deadline reached")
             try:
                 transaction.commit()
             except (OSError, SQLAlchemyError, psycopg.Error):
@@ -300,30 +320,28 @@ class ParkedNativeAdmission(ProtectedNativeAcquisitionService):
         params.update(
             revision=state.revision, policy=binding["policy"], digest=binding["digest"]
         )
-        gate_deadlines = []
+        exposure_deadline, issue = _normalized_exposure_window(state)
+        if exposure_deadline is None or issue is not None:
+            raise AcquisitionRefused(issue or "Normalized flat exposure required")
         for label, read in (("positions", state.positions), ("orders", state.orders)):
-            if (
-                read is None
-                or read.collection is None
-                or read.collection.started_at is None
-            ):
-                raise AcquisitionRefused("Normalized flat exposure required")
+            assert read is not None
             params[label] = read.id
             params[f"{label}_digest"] = conn.scalar(
                 text("SELECT digest FROM public.broker_observations WHERE id = :id"),
                 {"id": read.id},
             )
-            gate_deadlines.append(read.collection.started_at + MAX_AGE)
-        params["exposure_deadline"] = min(gate_deadlines)
+        params["exposure_deadline"] = exposure_deadline
         lifetime.wall_deadline = min(
-            lifetime.wall_deadline, approval.expires_at, params["exposure_deadline"]
+            lifetime.wall_deadline, approval.expires_at, exposure_deadline
         )
         lifetime.check()
-        _record_protected(conn, evidence, lifetime.origin)
+        lifetime.advance(
+            _record_protected(conn, evidence, lifetime.origin, lifetime.previous)
+        )
         params.update(
             conn.execute(
                 text("""
-            SELECT recorded_at AS recorded, record_before
+            SELECT attested_at AS attested, recorded_at AS recorded, record_before
             FROM mrml_authority.native_evidence WHERE id = :attestation
         """),
                 params,
@@ -350,7 +368,13 @@ class ParkedNativeAdmission(ProtectedNativeAcquisitionService):
         )
         params["deadline"] = min(lifetime.wall_deadline, params["monotonic_deadline"])
         params.update(evaluated=local_now, risk_context=lifetime.risk_context)
-        if not at <= params["recorded"] <= params["decided"] < params["deadline"]:
+        if not (
+            at
+            <= params["attested"]
+            <= params["recorded"]
+            <= params["decided"]
+            < params["deadline"]
+        ):
             raise AcquisitionRefused("Native locked chronology or deadline refused")
         conn.execute(
             text("""

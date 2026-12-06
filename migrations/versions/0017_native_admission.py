@@ -30,8 +30,18 @@ def upgrade() -> None:
             ADD CONSTRAINT uq_native_admission_evidence UNIQUE
                 (scope_id, intent_id, id, operator_id, intent_sha256, policy_sha256,
                     evidence_sha256, recorded_at, record_before);
-        ALTER TABLE mrml_authority.native_evidence
-            ALTER COLUMN recording_transaction SET DEFAULT pg_current_xact_id();
+        CREATE FUNCTION mrml_authority.tag_native_recording_transaction()
+        RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+        BEGIN
+            NEW.recording_transaction := pg_current_xact_id();
+            RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER tag_native_recording_transaction BEFORE INSERT
+        ON mrml_authority.native_evidence FOR EACH ROW
+        EXECUTE FUNCTION mrml_authority.tag_native_recording_transaction();
+        REVOKE ALL ON FUNCTION mrml_authority.tag_native_recording_transaction()
+            FROM PUBLIC;
         ALTER TABLE mrml_authority.approval_mini_policies
             ADD CONSTRAINT uq_native_admission_approval UNIQUE
                 (scope_id, authorization_id, principal_id, policy_id, digest);
@@ -220,6 +230,8 @@ def downgrade() -> None:
         EXECUTE FUNCTION public.mrml_bind_execution_reservation();
         ALTER TABLE public.execution_claims DROP COLUMN native_decision_id;
         ALTER TABLE public.execution_reservations DROP COLUMN native_decision_id;
+        DROP TRIGGER tag_native_recording_transaction ON mrml_authority.native_evidence;
+        DROP FUNCTION mrml_authority.tag_native_recording_transaction();
         ALTER TABLE mrml_authority.native_evidence
             DROP CONSTRAINT uq_native_admission_evidence,
             DROP COLUMN recording_transaction;

@@ -265,9 +265,7 @@ def _open_refusals(
     return refusals
 
 
-def _compare_exposure(
-    state: GateState, capture: IGExecutionCapture
-) -> tuple[datetime | None, str | None]:
+def _normalized_exposure_window(state: GateState) -> tuple[datetime | None, str | None]:
     positions, orders = state.positions, state.orders
     if (
         not _full(positions)
@@ -288,13 +286,25 @@ def _compare_exposure(
     )
     if not start <= end <= start + MAX_COLLECTION_SPAN:
         return None, "stored_exposure_collection_outside_window"
+    return start + MAX_AGE, None
+
+
+def _compare_exposure(
+    state: GateState, capture: IGExecutionCapture
+) -> tuple[datetime | None, str | None]:
+    deadline, issue = _normalized_exposure_window(state)
+    if issue is not None:
+        return None, issue
+    positions, orders = state.positions, state.orders
+    assert positions is not None and isinstance(positions.value, PositionRead)
+    assert orders is not None and isinstance(orders.value, WorkingOrderRead)
     if set(positions.value.positions) != {
         position_evidence(item) for item in capture.position_rows
     } or set(orders.value.orders) != {
         working_order_evidence(item) for item in capture.working_order_rows
     }:
         return None, "stored_and_broker_exposure_disagree"
-    return start + MAX_AGE, None
+    return deadline, None
 
 
 def _approval(
