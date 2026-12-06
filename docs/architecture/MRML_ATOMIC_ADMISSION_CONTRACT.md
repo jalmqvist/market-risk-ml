@@ -28,6 +28,18 @@ independently approved full CLOSE. Trading remains disabled.
   Production has no admission or recovery endpoint. The unconditional
   `operational_decisions_disabled CHECK (false)` and the 0008 first-OPEN
   guard remain active. [Atomic transaction audit](../audit/MRML_E2C2B2_ATOMIC_TRANSACTION.md).
+- **E2C-2C.3A** establishes immutable and reproducible protected native
+  evidence in revision 0015. The evidence carries the exact diagnostic
+  policy digest.
+  [Native evidence audit](../audit/MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md).
+- **E2C-2C.3B.1** binds version-2 action approvals to an active scoped
+  operator principal and the exact independently approved immutable policy
+  under the account lock. The binding is historical issuance evidence.
+  [Approval and policy audit](../audit/MRML_E2C_2C3B1_APPROVAL_POLICY_PROVENANCE.md).
+- **E2C-2C.3B.2** must verify agreement of the original committed intent,
+  action approval, current scoped principal, currently applicable reviewed
+  policy and authenticated native evidence. It must re-evaluate risk,
+  freshness and existing holds in the atomic admission transaction.
 - **E2C-2C** requires verified Mini execution semantics, risk and funds, and
   protected reconciliation before operational readiness.
 - **B3/B4** are separately authorized stages for the controlled OPEN and full
