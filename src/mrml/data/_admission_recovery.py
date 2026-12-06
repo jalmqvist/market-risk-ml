@@ -1,7 +1,7 @@
 """Internal exact readback for parked admission.
 
-The module is unwired. A future protected service needs a reviewed, scoped
-database read boundary before it can call this code with a dedicated login.
+The parked worker uses scoped database readback for version 3 markers.
+Historical administrative rehearsals retain their original snapshot queries.
 """
 
 import fcntl
@@ -90,6 +90,14 @@ NATIVE_SNAPSHOT = text("""
         AND d.principal_id = :principal AND j.id = :claim AND n.id = :attestation
         AND n.acquisition_id = :acquisition AND n.request_id = :request
         AND n.session_id = :session AND n.evidence_sha256 = :sha256
+""")
+
+
+PROTECTED_NATIVE_SNAPSHOT = text("""
+    SELECT mrml_acquisition_api.read_native_open(
+        :decision, :scope, :intent, :principal, :claim, :attestation,
+        :acquisition, :request, :session, :sha256
+    )
 """)
 
 
@@ -189,9 +197,13 @@ def _read_primary(primary: Engine, expected: Mapping[str, object]) -> str | None
             conn.exec_driver_sql("SET LOCAL timezone = 'UTC'")
             if conn.scalar(text("SELECT pg_is_in_recovery()")):
                 raise AdmissionRecoveryPending
-            snapshot: str | None = conn.scalar(
-                NATIVE_SNAPSHOT if expected["version"] == 2 else SNAPSHOT, expected
-            )
+            version = expected["version"]
+            if type(version) is not int:
+                raise AdmissionRecoveryPending
+            query = {1: SNAPSHOT, 2: NATIVE_SNAPSHOT, 3: PROTECTED_NATIVE_SNAPSHOT}[
+                version
+            ]
+            snapshot: str | None = conn.scalar(query, expected)
             return snapshot
     finally:
         recovery.dispose()

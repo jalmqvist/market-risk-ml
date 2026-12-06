@@ -1,20 +1,24 @@
-"""Parked native OPEN composition. No launcher or production writer grants."""
+"""Parked native OPEN composition through the staged protected service API."""
 
+import json
 from datetime import datetime, timedelta
+from decimal import Decimal
 from math import nextafter
 from typing import Any
 from uuid import UUID, uuid4
 
 import psycopg
 from sqlalchemy import Connection, Engine, text
-from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
-from mrml.broker.approval import _clock, _verified_request
-from mrml.broker.gate import Blocker, GateJournal
-from mrml.broker.operational_admission import _approval, _normalized_exposure_window
+from mrml.broker.approval import _verified_request
+from mrml.broker.gate import GateState, _fresh
+from mrml.broker.journal_models import IntentRow
+from mrml.broker.observation_models import ObservationRow
+from mrml.broker.observations import StoredObservation, _decode
+from mrml.broker.operational_admission import _normalized_exposure_window
 from mrml.data._admission_recovery import (
-    NATIVE_SNAPSHOT,
+    PROTECTED_NATIVE_SNAPSHOT,
     establish_pending,
     readback,
     retain_expected,
@@ -38,49 +42,27 @@ from mrml.data.protected_native_evidence import (
     restricted_intent,
 )
 
-_BINDINGS = text("""
-    SELECT d.id AS policy, p.digest, d.canonical, b.confirmation_started_at,
-        p.approved_at, d.published_at
-    FROM mrml_authority.approval_mini_policies b
-    JOIN mrml_authority.approval_principals a
-        ON (a.scope_id, a.authorization_id, a.principal_id)
-            = (b.scope_id, b.authorization_id, b.principal_id)
-    JOIN mrml_authority.operator_principals o
-        ON (o.scope_id, o.principal_id) = (b.scope_id, b.principal_id)
-    JOIN mrml_authority.acquisition_service_scope m ON m.scope_id = b.scope_id
-    JOIN mrml_authority.mini_policy_approvals p
-        ON (p.scope_id, p.policy_id, p.digest, p.approved_at)
-            = (b.scope_id, b.policy_id, b.digest, b.policy_approved_at)
-    JOIN mrml_authority.mini_policy_definitions d ON d.id = p.policy_id
-    WHERE b.scope_id = :scope AND b.authorization_id = :authorization
-        AND b.principal_id = :principal AND o.active AND o.issuer_operator = :operator
-        AND m.service_name = :service AND p.retired_at IS NULL
-        AND d.profile = 'ig-demo-sek-eurusd-mini-open-v2'
-        AND d.encoding = 'mini-diagnostic-policy-v1'
-        AND d.assessment_contract = 'mini-diagnostic-risk-v1'
-        AND b.issued_at = :issued AND b.expires_at = :expires
-        AND (SELECT count(*) FROM mrml_authority.mini_policy_approvals active
-            WHERE active.scope_id = b.scope_id AND active.profile = d.profile
-                AND active.retired_at IS NULL) = 1
+_INPUTS = text("""
+    SELECT mrml_acquisition_api.native_open_inputs(:intent, :principal)
 """)
 
-_DECISION = text("""
-    INSERT INTO mrml_authority.native_open_decisions (
-        id, scope_id, intent_id, authorization_id, principal_id, policy_id,
-        policy_digest, fingerprint, native_id, native_digest, native_recorded_at,
-        native_record_before, claim_id, reservation_id, gate_revision,
-        approval_issued_at, approval_expires_at, positions_id, positions_digest,
-        orders_id, orders_digest, decided_at, expires_at, exposure_valid_until,
-        monotonic_valid_until, risk_evaluated_at, risk_context
-    ) VALUES (
-        :decision, :scope, :intent, :authorization, :principal, :policy,
-        :digest, :fingerprint, :attestation, :sha256, :recorded,
-        :record_before, :claim, :decision, :revision,
-        :issued, :expires, :positions, :positions_digest,
-        :orders, :orders_digest, :decided, :deadline, :exposure_deadline,
-        :monotonic_deadline, :evaluated, :risk_context
+_WRITE = text("""
+    SELECT * FROM mrml_acquisition_api.write_native_open(
+        :intent, :principal, :scope, :attestation, :decision, :claim, :sha256,
+        :positions, :orders, :evaluated, :deadline, :monotonic_deadline, :risk_context
     )
 """)
+
+
+def _observation(data: dict[str, Any], evidence: NativeEvidence) -> StoredObservation:
+    fields = dict(data)
+    payload = fields.pop("payload")
+    for key in ("id", "scope_id"):
+        fields[key] = UUID(fields[key])
+    for key in ("observed_at", "recorded_at", "started_at", "ended_at"):
+        if fields[key] is not None:
+            fields[key] = datetime.fromisoformat(fields[key])
+    return _decode(ObservationRow(**fields), payload, evidence.identity.scope)
 
 
 def _clock_error() -> timedelta | None:
@@ -171,7 +153,7 @@ def _database_time(
 
 
 class ParkedNativeAdmission(ProtectedNativeAcquisitionService):
-    """Isolated internal worker. Only the disposable rehearsal bridges DB roles."""
+    """Isolated internal worker using one protected PostgreSQL service identity."""
 
     def __init__(
         self, config: ProtectedNativeAcquisitionConfig, primary: Engine
@@ -197,7 +179,7 @@ class ParkedNativeAdmission(ProtectedNativeAcquisitionService):
         lifetime = _Lifetime(evidence, origin)
         lifetime.check()
         params: dict[str, Any] = {
-            "version": 2,
+            "version": 3,
             "intent": intent,
             "principal": operator,
             "scope": identity.scope_id,
@@ -222,19 +204,12 @@ class ParkedNativeAdmission(ProtectedNativeAcquisitionService):
             conn.exec_driver_sql("SET LOCAL statement_timeout = '4s'")
             conn.exec_driver_sql("SET LOCAL synchronous_commit = on")
             conn.exec_driver_sql("SET LOCAL timezone = 'UTC'")
-            with Session(conn) as session:
-                self._stage(conn, session, evidence, lifetime, params)
-            conn.exec_driver_sql("""
-                SET CONSTRAINTS public.fk_claim_native_decision,
-                    public.fk_reservation_native_decision,
-                    mrml_authority.fk_native_decision_claim
-                    IMMEDIATE
-            """)
-            snapshot = conn.scalar(NATIVE_SNAPSHOT, params)
+            self._stage(conn, evidence, lifetime, params)
+            snapshot = conn.scalar(PROTECTED_NATIVE_SNAPSHOT, params)
             if snapshot is None:
                 raise AcquisitionRefused("Incomplete native write set")
             db_before_marker = _database_time(
-                conn, params["decided"], params["deadline"]
+                conn, params["write_checked"], params["deadline"]
             )
             lifetime.check()
             retain_expected(self._pending, marker | {"snapshot": snapshot})
@@ -245,7 +220,7 @@ class ParkedNativeAdmission(ProtectedNativeAcquisitionService):
                 transaction.commit()
             except (OSError, SQLAlchemyError, psycopg.Error):
                 conn.invalidate()
-        readback(self._primary, self._pending, operator, version=2)
+        readback(self._primary, self._pending, operator, version=3)
         return AcquisitionIdentity(
             identity.acquisition_id,
             identity.request_id,
@@ -256,109 +231,95 @@ class ParkedNativeAdmission(ProtectedNativeAcquisitionService):
     def _stage(
         self,
         conn: Connection,
-        session: Session,
         evidence: NativeEvidence,
         lifetime: _Lifetime,
         params: dict[str, Any],
     ) -> None:
-        journal = GateJournal(self._primary)
         identity = evidence.identity
         scope = identity.scope
-        if scope.account_id != self._config.account_id:
-            raise AcquisitionRefused("Native account mismatch")
-        conn.execute(text("SELECT mrml_authority.lock_account(:scope)"), params)
-        at = _clock(session)
-        row = journal._scoped_intent(session, scope, identity.intent_id)
-        canonical = _verified_request(row, version=2)
+        try:
+            document = conn.scalar(_INPUTS, params)
+        except DBAPIError as error:
+            diagnostic = getattr(error.orig, "diag", None)
+            reason = getattr(diagnostic, "message_primary", None)
+            raise AcquisitionRefused(
+                reason or "Protected admission inputs refused"
+            ) from None
+        if not isinstance(document, str):
+            raise AcquisitionRefused("Protected admission inputs unavailable")
+        facts = json.loads(document, parse_float=Decimal)
         if (
-            row.scope_id != identity.scope_id
+            facts["scope"] != str(identity.scope_id)
+            or facts["account"] != self._config.account_id
+        ):
+            raise AcquisitionRefused("Native account mismatch")
+        committed = facts["intent"]
+        checked = datetime.fromisoformat(facts["checked"])
+        for identity_key in ("id", "scope_id"):
+            committed[identity_key] = UUID(committed[identity_key])
+        for key in (
+            "quantity",
+            "level",
+            "stop_level",
+            "stop_distance",
+            "limit_level",
+            "limit_distance",
+        ):
+            if committed[key] is not None:
+                committed[key] = Decimal(committed[key])
+        row = IntentRow(**committed)
+        canonical = _verified_request(row, version=2)
+        approval = facts["approval"]
+        issued = datetime.fromisoformat(approval["issued_at"])
+        expires = datetime.fromisoformat(approval["expires_at"])
+        if (
+            scope.account_id != facts["account"]
+            or row.id != identity.intent_id
+            or row.scope_id != identity.scope_id
             or row.fingerprint != identity.intent_sha256
             or canonical != evidence.canonical_intent
             or restricted_intent(canonical) != evidence.intent
+            or approval["canonical_request"] != canonical
+            or approval["fingerprint"] != identity.intent_sha256
+            or approval["authorization_id"] != row.authorization_id
+            or not datetime.fromisoformat(committed["created_at"])
+            <= issued
+            <= checked
+            < expires
         ):
             raise AcquisitionRefused("Exact native intent mismatch")
-        approval, issue = _approval(session, row, scope, canonical)
-        if (
-            issue
-            or approval is None
-            or not row.created_at <= approval.issued_at <= at < approval.expires_at
-        ):
-            raise AcquisitionRefused("Exact unexpired unused approval required")
-        params.update(
-            authorization=approval.authorization_id,
-            operator=approval.operator,
-            issued=approval.issued_at,
-            expires=approval.expires_at,
-            fingerprint=row.fingerprint,
-        )
-        binding = conn.execute(_BINDINGS, params).mappings().one_or_none()
-        if binding is None or not (
-            binding["published_at"]
-            <= binding["approved_at"]
-            <= binding["confirmation_started_at"]
-            <= approval.issued_at
-        ):
-            raise AcquisitionRefused("Exact applicable policy and principal required")
-        policy = decode_policy(binding["canonical"], binding["digest"])
-        if policy != evidence.policy or binding["digest"] != evidence.policy_sha256:
+        policy = decode_policy(facts["canonical"], facts["digest"])
+        if policy != evidence.policy or facts["digest"] != evidence.policy_sha256:
             raise AcquisitionRefused("Native capture used a different policy")
         lifetime.check(policy)
         if _empirical_refusals(evidence):
             raise AcquisitionRefused("Unresolved broker evidence blockers")
-        state = journal._recover(session, scope, row.scope_id, at)
-        if state.claims or set(state.blockers) != {Blocker.IDENTITY_UNVERIFIED}:
-            raise AcquisitionRefused("Existing account claim or gate blocker")
-        if conn.scalar(
-            text("""
-            SELECT EXISTS (
-                SELECT FROM public.execution_reservations WHERE scope_id = :scope
-            )
-        """),
-            params,
-        ):
-            raise AcquisitionRefused("Existing account reservation")
-        params.update(
-            revision=state.revision, policy=binding["policy"], digest=binding["digest"]
-        )
+
+        # Existing claims or transitions already refuse at the scoped boundary.
+        # With no history to replay, reconstruct and verify the exact two latest
+        # normalized observations with the same decoder and window as the gate.
+        reads = []
+        for label in ("positions", "orders"):
+            data = facts[label]
+            if data is None:
+                raise AcquisitionRefused("Normalized flat exposure required")
+            read = _observation(data, evidence)
+            if data["member_count"] != 0 or not _fresh(read, checked):
+                raise AcquisitionRefused("Normalized flat exposure required")
+            params[label] = read.id
+            reads.append(read)
+        state = GateState(scope, (), None, (), reads[0], reads[1], None)
         exposure_deadline, issue = _normalized_exposure_window(state)
         if exposure_deadline is None or issue is not None:
             raise AcquisitionRefused(issue or "Normalized flat exposure required")
-        for label, read in (("positions", state.positions), ("orders", state.orders)):
-            assert read is not None
-            params[label] = read.id
-            params[f"{label}_digest"] = conn.scalar(
-                text("SELECT digest FROM public.broker_observations WHERE id = :id"),
-                {"id": read.id},
-            )
-        params["exposure_deadline"] = exposure_deadline
         lifetime.wall_deadline = min(
-            lifetime.wall_deadline, approval.expires_at, exposure_deadline
+            lifetime.wall_deadline,
+            expires,
+            exposure_deadline,
         )
         lifetime.check()
         lifetime.advance(
             _record_protected(conn, evidence, lifetime.origin, lifetime.previous)
-        )
-        params.update(
-            conn.execute(
-                text("""
-            SELECT attested_at AS attested, recorded_at AS recorded, record_before
-            FROM mrml_authority.native_evidence WHERE id = :attestation
-        """),
-                params,
-            )
-            .mappings()
-            .one()
-        )
-        params["decided"] = conn.scalar(
-            text("""
-            INSERT INTO public.execution_reservations
-                (id, scope_id, authorization_id, gate_revision, decided_at,
-                    native_decision_id)
-            VALUES (:decision, :scope, :authorization, :revision,
-                clock_timestamp(), :decision)
-            RETURNING decided_at
-        """),
-            params,
         )
         local_now = lifetime.check(policy)
         params["monotonic_deadline"] = (
@@ -368,32 +329,13 @@ class ParkedNativeAdmission(ProtectedNativeAcquisitionService):
         )
         params["deadline"] = min(lifetime.wall_deadline, params["monotonic_deadline"])
         params.update(evaluated=local_now, risk_context=lifetime.risk_context)
-        if not (
-            at
-            <= params["attested"]
-            <= params["recorded"]
-            <= params["decided"]
+        timing = conn.execute(_WRITE, params).one()
+        if (
+            not checked
+            <= timing.attested
+            <= timing.recorded
+            <= timing.checked_at
             < params["deadline"]
         ):
             raise AcquisitionRefused("Native locked chronology or deadline refused")
-        conn.execute(
-            text("""
-            INSERT INTO public.execution_evidence (
-                id, scope_id, intent_id, deduplication_key, kind, reason,
-                observed_at, recorded_at
-            ) VALUES (
-                :claim, :scope, :intent, 'operational:' || CAST(:claim AS text),
-                'DISPATCH_CLAIM', 'NATIVE_ATOMIC_OPEN', :decided, :decided
-            )
-        """),
-            params,
-        )
-        conn.execute(
-            text("""
-            INSERT INTO public.execution_claims
-                (id, scope_id, intent_id, claimed_at, native_decision_id)
-            VALUES (:claim, :scope, :intent, :decided, :decision)
-        """),
-            params,
-        )
-        conn.execute(_DECISION, params)
+        params["write_checked"] = timing.checked_at

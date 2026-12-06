@@ -138,3 +138,38 @@ database regression after expected-marker persistence prevent COMMIT.
 Direct PostgreSQL tests verify that insert-time transaction stamping replaces
 a supplied value and that historical native evidence cannot satisfy the
 same-transaction decision guard.
+
+## Maintainer deployment acceptance — 2026-12-06
+
+The maintainer reported `deployed_and_verified` under schema
+`mrml-0017-deployment-v1` for PR #53 at merge
+`ce6d3688d0be4294c1869744dc4a2c1331d46f80` and independently reviewed head
+`078a1686dea662acf810589ab42405e56c8194ca`. The 225,207-byte private backup
+had a verified TOC. A network-isolated restore, migration, provisioning
+and verification passed. `komplett/mrml` upgraded from 0016 to 0017 and
+retained its original historical fields.
+
+The initial local rehearsal encountered a script SQL interpolation defect.
+A subsequent attempt stopped with an unidentified Docker exit code. The
+corrected diagnostic script completed both the isolated rehearsal and the
+workstation deployment. The earlier problems occurred in the local
+deployment tooling. Private reports, scripts and backups remain outside
+version control.
+
+Verification covered account integrity, the authority ledgers, protected
+acquisition APIs, principals, policy, native evidence and native admission.
+It counted eleven account serialization triggers, eight native decision
+foreign keys, three reciprocal native foreign keys, six native admission
+triggers, four helper functions and three nullable provenance columns.
+Both decision barriers were active, reservation privileges were denied
+to the service and both admission roles remained staged with `NOLOGIN`.
+
+One original diagnostic approval remained. Acquisitions, attestations,
+native evidence, operational decisions, native OPEN decisions, reservations,
+claims, operational claims, native claim and reservation bindings, native
+recording tags, operator principals, approval principal bindings, service
+scope mappings, version-2 intents, policy definitions and approvals, and
+action-policy bindings all remained at zero. No approval or policy was added
+and no broker mutation occurred. `komplett/mrml_a3_s3` remains at 0004 and
+`ryzzie/mrml` at accepted revision 0012. Operational authority requires
+separate acceptance.

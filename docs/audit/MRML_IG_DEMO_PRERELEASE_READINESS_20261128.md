@@ -259,6 +259,16 @@ is outside scope.
   acceptance remain open.
   [Native integration audit](MRML_E2C_2C3B2_PROTECTED_ATOMIC_ADMISSION.md)
 
+- The maintainer accepted workstation deployment of 0017 on December 6,
+  2026 after isolated rehearsal. Both decision barriers were active and
+  all operational authority records remained empty.
+  [0017 deployment checkpoint](MRML_E2C_2C3B2_PROTECTED_ATOMIC_ADMISSION.md#maintainer-deployment-acceptance--2026-12-06)
+- E2C-2C.3C.1 establishes the protected transaction identity and scoped
+  readback in disposable PostgreSQL. 3C.2 covers account-wide hold and
+  recovery orchestration. 3C.3 covers service deployment and quantitative
+  clock-quality acceptance.
+  [Protected authority](MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md)
+
 Zero IG orders have been opened or closed through MRML. The pre-release
 target is one separately authorized controlled demo OPEN, one separately
 approved full CLOSE, durable reconciliation and safe restart through a

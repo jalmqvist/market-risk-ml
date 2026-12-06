@@ -42,6 +42,14 @@ independently approved full CLOSE. Trading remains disabled.
   with native-v1 references and reciprocal claim/reservation relationships.
   The legacy and native decision barriers remain active in production.
   [Native integration audit](../audit/MRML_E2C_2C3B2_PROTECTED_ATOMIC_ADMISSION.md).
+- **E2C-2C.3C.1** delegates locked inputs, atomic native OPEN writes and
+  exact primary readback to scoped functions owned by the staged admission
+  function owner. PostgreSQL authenticates the service throughout the DB
+  transaction. The operational barriers remain active.
+  [Protected authority audit](../audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md).
+- **E2C-2C.3C.2** establishes account-wide durable holds, restart behavior and
+  controlled administrative clearance. **3C.3** reviews deployment isolation,
+  authenticated read-only service acceptance and quantitative clock quality.
 - **E2C-2C** requires verified Mini execution semantics, risk and funds, and
   protected reconciliation before operational readiness.
 - **B3/B4** are separately authorized stages for the controlled OPEN and full

@@ -858,9 +858,22 @@ The synthetic write set exercises atomicity and exact readback in disposable
 PostgreSQL. Production admission remains disabled.
 [Implementation audit](audit/MRML_E2C_2C3B2_PROTECTED_ATOMIC_ADMISSION.md)
 
-**E2C-2C.3C — Protected recovery and deployment acceptance (planned).** Review
-scoped exact readback, uncertain commit handling, persistent recovery holds,
-privilege provisioning and the isolated service deployment.
+The maintainer accepted revision 0017 on December 6, 2026. Staged service
+roles and the empty authority ledgers were verified.
+[0017 deployment checkpoint](audit/MRML_E2C_2C3B2_PROTECTED_ATOMIC_ADMISSION.md#maintainer-deployment-acceptance--2026-12-06)
+
+**E2C-2C.3C.1 — Protected transaction authority.** Revision 0018 adds
+dedicated-service locked eligibility, the guarded atomic write and scoped
+exact readback. Production authority remains disabled.
+[Implementation audit](audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md)
+
+**E2C-2C.3C.2 — Protected recovery (planned).** Establish account-wide
+durable holds, restart behavior, recovery orchestration and controlled
+administrative clearance.
+
+**E2C-2C.3C.3 — Protected service deployment (planned).** Verify Linux
+identity and credential isolation, authenticated read-only acceptance and
+quantitative clock quality.
 
 **E2C-2C.4 — Protected reconciliation (planned).** Establish accepted and
 attributed predecessor evidence, reviewed hold clearance and full CLOSE
