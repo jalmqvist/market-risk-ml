@@ -350,14 +350,16 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
             "record_capture",
             "resolve_native_intent",
             "record_native_capture",
+            "native_open_inputs",
+            "write_native_open",
+            "read_native_open",
         }
         assert not conn.scalar(
             text("""
             SELECT EXISTS (
                 SELECT FROM pg_roles
                 WHERE rolname IN (
-                    'mrml_runtime', 'mrml_issuer', 'mrml_admission_service',
-                    'mrml_admission_owner'
+                    'mrml_runtime', 'mrml_issuer', 'mrml_admission_service'
                 )
                 AND (has_table_privilege(
                     oid, 'mrml_authority.operator_principals', 'SELECT,INSERT,UPDATE'
@@ -367,6 +369,19 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
             )
         """)
         )
+
+        for relation in ("operator_principals", "approval_principals"):
+            grants = conn.execute(
+                text("""
+                    SELECT has_table_privilege(
+                        'mrml_admission_owner', :relation, 'SELECT'
+                    ),
+                        has_table_privilege('mrml_admission_owner', :relation,
+                            'INSERT,UPDATE,DELETE,TRUNCATE')
+                """),
+                {"relation": f"mrml_authority.{relation}"},
+            ).one()
+            assert grants == (True, False)
 
 
 def wait_for_lock(observer, waiting_pid, blocker_pid):
