@@ -42,6 +42,14 @@ independently approved full CLOSE. Trading remains disabled.
   with native-v1 references and reciprocal claim/reservation relationships.
   The legacy and native decision barriers remain active in production.
   [Native integration audit](../audit/MRML_E2C_2C3B2_PROTECTED_ATOMIC_ADMISSION.md).
+- **E2C-2C.3C.1** delegates locked inputs, atomic native OPEN writes and
+  exact primary readback to scoped functions owned by the staged admission
+  function owner. PostgreSQL authenticates the service throughout the DB
+  transaction. The operational barriers remain active.
+  [Protected authority audit](../audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md).
+- **E2C-2C.3C.2** establishes account-wide durable holds, restart behavior and
+  controlled administrative clearance. **3C.3** reviews deployment isolation,
+  authenticated read-only service acceptance and quantitative clock quality.
 - **E2C-2C** requires verified Mini execution semantics, risk and funds, and
   protected reconciliation before operational readiness.
 - **B3/B4** are separately authorized stages for the controlled OPEN and full
@@ -244,8 +252,14 @@ process-monotonic samples after recovery-context synchronization and immediately
 before COMMIT. It rolls back if the fixed expiry is exhausted or time regresses.
 The rehearsal does not define a dispatch TTL or prove broker session continuity.
 
-Decision time is the database instant at which the write passed the temporal
-checks. An unbounded commit delay could outlast a deadline, so even a fully
+The legacy decision instant is the database time at which the reservation
+write passed the temporal checks. Native protected writes separate this
+from the conservative `decided_at` anchor, which is the database time of
+the original same-transaction native recording. `risk_evaluated_at` records
+the protected process's post-record evaluation. The database supplies
+`guarded_write_at` after validation just before the native decision insert.
+The deferred commit-window check uses that actual write time and the fixed
+expiry. An unbounded commit delay could outlast a deadline, so even a fully
 committed decision may arrive expired with its approval spent. Successful
 readback of a committed decision never extends that deadline. B3 must use a
 fresh database clock at the dispatch barrier and the worker's conservative

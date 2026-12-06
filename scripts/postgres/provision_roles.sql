@@ -19,7 +19,7 @@ BEGIN
         RAISE EXCEPTION 'Connect as the MRML database-owning administrator';
     END IF;
     acquisition_api := EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num IN ('0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission')
+        SELECT FROM public.alembic_version WHERE version_num IN ('0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission', '0018_native_authority')
     );
     IF acquisition_api AND NOT EXISTS (
         SELECT FROM pg_namespace
@@ -30,7 +30,7 @@ BEGIN
     END IF;
     authority_schema := EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num IN ('0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission')
+        WHERE version_num IN ('0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission', '0018_native_authority')
     );
     IF authority_schema AND NOT EXISTS (
         SELECT FROM pg_namespace
@@ -49,14 +49,14 @@ BEGIN
         RAISE EXCEPTION 'Unexpected schema in dedicated MRML database';
     END IF;
     approval_schema := EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission')
+        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission', '0018_native_authority')
     );
     IF (SELECT count(*) FROM public.alembic_version) <> 1
         OR (NOT approval_schema AND NOT EXISTS (
             SELECT FROM public.alembic_version
             WHERE version_num = '0008_successive_claims'
         )) THEN
-        RAISE EXCEPTION 'Privilege inventory requires reviewed Alembic revision 0008 through 0017';
+        RAISE EXCEPTION 'Privilege inventory requires reviewed Alembic revision 0008 through 0018';
     END IF;
 
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'mrml_runtime') THEN
@@ -101,7 +101,10 @@ BEGIN
                             to_regprocedure('mrml_acquisition_api.resolve_intent(uuid)'),
                             to_regprocedure('mrml_acquisition_api.record_capture(uuid,uuid,uuid,uuid,uuid,uuid,text)'),
                             to_regprocedure('mrml_acquisition_api.resolve_native_intent(uuid,uuid)'),
-                            to_regprocedure('mrml_acquisition_api.record_native_capture(uuid,uuid,uuid,text,text)')
+                            to_regprocedure('mrml_acquisition_api.record_native_capture(uuid,uuid,uuid,text,text)'),
+                            to_regprocedure('mrml_acquisition_api.native_open_inputs(uuid,uuid)'),
+                            to_regprocedure('mrml_acquisition_api.write_native_open(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid,timestamptz,timestamptz,timestamptz,text)'),
+                            to_regprocedure('mrml_acquisition_api.read_native_open(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text)')
                         )
                     )
             ) THEN
@@ -128,18 +131,21 @@ BEGIN
 
     -- Table-level REVOKE does not clear direct grants on individual columns.
     FOR column_grant IN
-        SELECT DISTINCT n.nspname, c.relname, a.attname, r.rolname
+        SELECT DISTINCT n.nspname, c.relname, a.attname,
+            CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(r.rolname) END AS grantee
         FROM pg_attribute AS a
         JOIN pg_class AS c ON c.oid = a.attrelid
         JOIN pg_namespace AS n ON n.oid = c.relnamespace
         CROSS JOIN LATERAL aclexplode(a.attacl) AS acl
-        JOIN pg_roles AS r ON r.oid = acl.grantee
-        WHERE n.nspname IN ('public', 'mrml_authority')
-            AND r.rolname IN ('mrml_admission_service', 'mrml_admission_owner')
+        LEFT JOIN pg_roles AS r ON r.oid = acl.grantee
+        WHERE n.nspname IN ('public', 'mrml_authority', 'mrml_acquisition_api')
+            AND (acl.grantee = 0
+                OR r.rolname IN ('mrml_admission_service', 'mrml_admission_owner',
+                    'mrml_runtime', 'mrml_issuer'))
     LOOP
-        EXECUTE format('REVOKE ALL (%I) ON TABLE %I.%I FROM %I',
+        EXECUTE format('REVOKE ALL (%I) ON TABLE %I.%I FROM %s CASCADE',
             column_grant.attname, column_grant.nspname,
-            column_grant.relname, column_grant.rolname);
+            column_grant.relname, column_grant.grantee);
     END LOOP;
 
     EXECUTE format(
@@ -190,7 +196,7 @@ GRANT SELECT ON public.execution_accounts, public.execution_intents TO mrml_issu
 
 DO $$ BEGIN
     IF EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission')
+        SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission', '0018_native_authority')
     ) THEN
         -- Read-only access supports existing full-close evidence verification.
         GRANT SELECT ON public.execution_approvals, public.execution_claims,
@@ -205,12 +211,16 @@ END $$;
 
 DO $$ BEGIN
     IF EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num IN ('0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission')
+        SELECT FROM public.alembic_version WHERE version_num IN ('0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission', '0018_native_authority')
     ) THEN
         REVOKE ALL ON SCHEMA mrml_acquisition_api
             FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
         REVOKE ALL ON ALL ROUTINES IN SCHEMA mrml_acquisition_api
-            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service;
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
+        REVOKE ALL ON ALL TABLES IN SCHEMA mrml_acquisition_api
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
+        REVOKE ALL ON ALL SEQUENCES IN SCHEMA mrml_acquisition_api
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
         GRANT USAGE ON SCHEMA mrml_acquisition_api
             TO mrml_admission_service, mrml_admission_owner;
         GRANT USAGE ON SCHEMA public, mrml_authority TO mrml_admission_owner;
@@ -236,13 +246,13 @@ DO $$ BEGIN
         ) OWNER TO mrml_admission_owner;
         GRANT EXECUTE ON FUNCTION mrml_acquisition_api.resolve_intent(uuid),
             mrml_acquisition_api.record_capture(uuid, uuid, uuid, uuid, uuid, uuid, text)
-            TO mrml_admission_service;
+            TO mrml_admission_service, mrml_admission_owner;
     END IF;
 END $$;
 
 DO $$ BEGIN
     IF EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num IN ('0015_native_evidence', '0016_approval_policy', '0017_native_admission')
+        SELECT FROM public.alembic_version WHERE version_num IN ('0015_native_evidence', '0016_approval_policy', '0017_native_admission', '0018_native_authority')
     ) THEN
         REVOKE ALL ON mrml_authority.native_evidence
             FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
@@ -258,13 +268,13 @@ DO $$ BEGIN
             OWNER TO mrml_admission_owner;
         GRANT EXECUTE ON FUNCTION mrml_acquisition_api.resolve_native_intent(uuid, uuid),
             mrml_acquisition_api.record_native_capture(uuid, uuid, uuid, text, text)
-            TO mrml_admission_service;
+            TO mrml_admission_service, mrml_admission_owner;
     END IF;
 END $$;
 
 DO $$ BEGIN
     IF EXISTS (
-        SELECT FROM public.alembic_version WHERE version_num IN ('0016_approval_policy', '0017_native_admission')
+        SELECT FROM public.alembic_version WHERE version_num IN ('0016_approval_policy', '0017_native_admission', '0018_native_authority')
     ) THEN
         GRANT EXECUTE ON FUNCTION public.mrml_present_approval_policy(text, text),
             public.mrml_issue_approval_v2(
@@ -274,7 +284,55 @@ DO $$ BEGIN
     END IF;
 END $$;
 
--- The reset above leaves execution_reservations and its trigger function
--- owner-only. No application role participates in consumption.
+DO $$ BEGIN
+    IF EXISTS (
+        SELECT FROM public.alembic_version WHERE version_num = '0018_native_authority'
+    ) THEN
+        GRANT UPDATE (id) ON public.execution_accounts TO mrml_admission_owner;
+        GRANT EXECUTE ON FUNCTION mrml_authority.lock_account(uuid)
+            TO mrml_admission_owner;
+        -- The exact snapshot returns whole immutable rows from these relations.
+        GRANT SELECT ON public.execution_accounts, public.execution_intents, public.execution_approvals,
+            public.execution_claims, public.execution_evidence, public.broker_observations,
+            public.execution_reservations, mrml_authority.approval_principals,
+            mrml_authority.operator_principals, mrml_authority.approval_mini_policies,
+            mrml_authority.mini_policy_definitions, mrml_authority.mini_policy_approvals,
+            mrml_authority.native_evidence, mrml_authority.native_open_decisions
+            TO mrml_admission_owner;
+        GRANT SELECT (scope_id, revision, reason) ON public.broker_gate_transitions
+            TO mrml_admission_owner;
+        GRANT INSERT (id, scope_id, authorization_id, gate_revision, decided_at,
+            native_decision_id) ON public.execution_reservations TO mrml_admission_owner;
+        GRANT INSERT (id, scope_id, intent_id, deduplication_key, kind, reason,
+            observed_at, recorded_at) ON public.execution_evidence TO mrml_admission_owner;
+        GRANT INSERT (id, scope_id, intent_id, claimed_at, native_decision_id)
+            ON public.execution_claims TO mrml_admission_owner;
+        GRANT INSERT (id, scope_id, intent_id, authorization_id, principal_id,
+            policy_id, policy_digest, fingerprint, native_id, native_digest,
+            native_recorded_at, native_record_before, claim_id, reservation_id,
+            gate_revision, approval_issued_at, approval_expires_at, positions_id,
+            positions_digest, orders_id, orders_digest, decided_at, expires_at,
+            exposure_valid_until, monotonic_valid_until, risk_evaluated_at, risk_context,
+            guarded_write_at) ON mrml_authority.native_open_decisions
+            TO mrml_admission_owner;
+
+        ALTER FUNCTION mrml_acquisition_api.native_open_inputs(uuid, uuid)
+            OWNER TO mrml_admission_owner;
+        ALTER FUNCTION mrml_acquisition_api.write_native_open(
+            uuid, uuid, uuid, uuid, uuid, uuid, text, uuid, uuid,
+            timestamptz, timestamptz, timestamptz, text
+        ) OWNER TO mrml_admission_owner;
+        ALTER FUNCTION mrml_acquisition_api.read_native_open(
+            uuid, uuid, uuid, uuid, uuid, uuid, uuid, uuid, uuid, text
+        ) OWNER TO mrml_admission_owner;
+        GRANT EXECUTE ON FUNCTION mrml_acquisition_api.native_open_inputs(uuid, uuid),
+            mrml_acquisition_api.write_native_open(
+                uuid, uuid, uuid, uuid, uuid, uuid, text, uuid, uuid,
+                timestamptz, timestamptz, timestamptz, text
+            ), mrml_acquisition_api.read_native_open(
+                uuid, uuid, uuid, uuid, uuid, uuid, uuid, uuid, uuid, text
+            ) TO mrml_admission_service, mrml_admission_owner;
+    END IF;
+END $$;
 
 COMMIT;

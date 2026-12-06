@@ -9,6 +9,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from math import inf, nextafter, ulp
 from pathlib import Path
 from time import monotonic, sleep
 from types import SimpleNamespace
@@ -589,6 +590,27 @@ def test_dealing_entitlement_replays_from_transport(
     assert encode_native_evidence(evidence) == stored.canonical_evidence
 
 
+def test_recording_monotonic_deadline_is_exclusive(monkeypatch):
+    at = datetime.now(UTC)
+    evidence = SimpleNamespace(
+        capture=SimpleNamespace(authenticated_at=at),
+        record_before=at + timedelta(seconds=30),
+    )
+    monkeypatch.setattr(native, "datetime", SimpleNamespace(now=lambda tz: at))
+    # Reproduce the old fixture's arithmetic against the real production check.
+    origin = 2.001
+    monkeypatch.setattr(native, "monotonic", lambda: origin + 30)
+    elapsed, _ = native._check_record_window(evidence, origin, (0.0, at))
+    assert elapsed == nextafter(30.0, -inf)
+
+    # These origin/tick pairs deliberately make the exact boundary representable.
+    monkeypatch.setattr(native, "monotonic", lambda: nextafter(32.0, -inf))
+    assert native._check_record_window(evidence, 2.0, (0.0, at))[0] < 30.0
+    monkeypatch.setattr(native, "monotonic", lambda: 32.0)
+    with pytest.raises(AcquisitionRefused, match="window expired"):
+        native._check_record_window(evidence, 2.0, (0.0, at))
+
+
 @pytest.mark.parametrize(
     "event", ["expiry", "regression", "wall_expiry", "wall_regression"]
 )
@@ -621,10 +643,18 @@ def test_final_recording_window_refuses_before_commit(
     def record_then_change_clocks(db, evidence, origin, previous):
         elapsed, observed_wall = record(db, evidence, origin, previous)
         staged.append(evidence)
-        tick = {
-            "expiry": origin + 30,
-            "regression": origin + elapsed - 0.00000001,
-        }.get(event, origin + elapsed)
+        sample_tick = origin + elapsed
+        step = max(1e-6, 4 * ulp(sample_tick))
+        tick = sample_tick + step
+        if event == "expiry":
+            budget = evidence.record_before - evidence.capture.authenticated_at
+            tick = origin + budget.total_seconds() + 1
+            assert tick - origin > budget.total_seconds()
+        elif event == "regression":
+            tick = sample_tick - step
+            assert tick - origin < elapsed
+        else:
+            assert tick - origin >= elapsed
         wall = {
             "wall_expiry": evidence.record_before,
             "wall_regression": observed_wall - timedelta(microseconds=1),

@@ -281,3 +281,17 @@ principal and its Linux peer UID mapping, and private durable recovery state.
 Service login, owner-only migration, readback and unresolved marker handling
 remain separate deployment tasks. Local deployment acceptance of 0015 is
 pending. [Native evidence trust and recovery contract](MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md)
+
+## Revision 0018 staged protected transaction privileges
+
+On a disposable rehearsal or separately authorized deployment, rerun
+the existing `scripts/postgres/provision_roles.sql` as the dedicated
+database-owning administrator after migration. Verify both admission
+roles remain `NOLOGIN`, without database CONNECT, CREATE or TEMP.
+Verify the service has only the reviewed acquisition-schema USAGE and
+seven named API EXECUTE grants. The function owner owns those functions
+and receives the backing grants listed in the implementation audit.
+The administrator retains ownership of the schemas and authority tables.
+Staged provisioning establishes the PostgreSQL boundary. Deployment and
+authenticated read-only acceptance follow in 3C.3.
+[0018 privilege inventory](MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#added-backing-acls)

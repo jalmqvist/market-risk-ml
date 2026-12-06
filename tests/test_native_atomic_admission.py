@@ -4,6 +4,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from math import ulp
 from queue import Queue
 from threading import Event
 from uuid import UUID, uuid4
@@ -15,9 +16,10 @@ from sqlalchemy import Connection, create_engine, event, text
 from sqlalchemy.exc import DBAPIError, OperationalError
 from test_approval_policy import approve, publish, retire
 from test_execution_reservation import binding
+from test_ig_broker_state import POSITION
 from test_ig_mini_risk import POLICY, native_v2_payload
 from test_operational_admission import SCOPE, commit, stored_reads
-from test_postgres_roles import isolated_db  # noqa: F401
+from test_postgres_roles import assert_denied, isolated_db, provision  # noqa: F401
 from test_protected_native_evidence import REQUEST_V2, transport
 from test_protected_native_evidence import native_db as native_db  # noqa: F401
 from test_protected_native_evidence import peer as peer  # noqa: F401
@@ -51,9 +53,9 @@ TABLES = (
 @pytest.fixture
 def rehearsal(native_db, request):  # noqa: F811
     owner, url, _, _, _, _, config = native_db
-    intent = commit(
-        GateJournal(owner), replace(REQUEST_V2, side=getattr(request, "param", "BUY"))
-    )
+    profile = getattr(request, "param", "BUY")
+    side, observation_age = profile if isinstance(profile, tuple) else (profile, 2)
+    intent = commit(GateJournal(owner), replace(REQUEST_V2, side=side))
     definition = publish(owner, SCOPE)
     with owner.begin() as conn:
         approve(conn, definition)
@@ -66,25 +68,22 @@ def rehearsal(native_db, request):  # noqa: F811
         journal.issue(*journal.present(intent.id))
     finally:
         issuer.dispose()
-    stored_reads(GateJournal(owner))
-    return owner, config, intent
+    stored_reads(GateJournal(owner), ago=observation_age)
+    service = create_engine(
+        url.set(username="mrml_admission_service"), hide_parameters=True
+    )
+    try:
+        yield owner, config, intent, service
+    finally:
+        service.dispose()
 
 
 def substitute(monkeypatch):
     def known_blockers(evidence):
         return () if evidence.blockers == BLOCKERS else evidence.blockers
 
-    def protected_recorder(conn, evidence, origin, previous):
-        conn.exec_driver_sql("SET SESSION AUTHORIZATION mrml_admission_service")
-        sample = native._record_native_capture(
-            conn.connection.driver_connection, evidence, origin, previous
-        )
-        conn.exec_driver_sql("RESET SESSION AUTHORIZATION")
-        return sample
-
     monkeypatch.setattr(native, "_clock_error", lambda: POLICY.max_clock_error)
     monkeypatch.setattr(native, "_empirical_refusals", known_blockers)
-    monkeypatch.setattr(native, "_record_protected", protected_recorder)
 
 
 def structural_schema(owner, *, allow_decision=True):
@@ -116,7 +115,7 @@ def counts(owner):
     indirect=["rehearsal"],
 )
 def test_complete_native_write_set(rehearsal, monkeypatch, peer, outcome):
-    owner, config, intent = rehearsal
+    owner, config, intent, service = rehearsal
     substitute(monkeypatch)
     structural_schema(owner, allow_decision=outcome != "barrier")
     if outcome in ("lost", "rollback"):
@@ -126,9 +125,16 @@ def test_complete_native_write_set(rehearsal, monkeypatch, peer, outcome):
                 connection.connection.driver_connection.commit()
             raise OperationalError(None, None, OSError("synthetic disconnect"))
 
-        event.listen(owner, "commit", lost, once=True)
+        event.listen(service, "commit", lost, once=True)
     if outcome == "deferred":
-        monkeypatch.setattr(native, "_DECISION", text("SELECT 1"))
+        with owner.begin() as conn:
+            conn.exec_driver_sql("""
+                CREATE FUNCTION public.fixture_skip_claim() RETURNS trigger
+                LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+                CREATE TRIGGER fixture_skip_claim BEFORE INSERT
+                ON public.execution_claims
+                FOR EACH ROW EXECUTE FUNCTION public.fixture_skip_claim()
+            """)
     if outcome == "hold_failure":
 
         def failure(*_):
@@ -137,13 +143,13 @@ def test_complete_native_write_set(rehearsal, monkeypatch, peer, outcome):
         monkeypatch.setattr(native, "retain_expected", failure)
 
     transport(monkeypatch, market=native_v2_payload())
-    worker = native.ParkedNativeAdmission(config, owner)
+    worker = native.ParkedNativeAdmission(config, service)
     if outcome in ("ack", "lost"):
         identity = worker.acquire(intent.id, peer)
         assert counts(owner) == (1, 1, 1, 1, 1, 0, 0, 0)
         marker = json.loads(worker._pending.read_bytes())
         principal = UUID(marker["principal"])
-        assert readback(owner, worker._pending, principal, version=2) == UUID(
+        assert readback(service, worker._pending, principal, version=3) == UUID(
             marker["decision"]
         )
         with owner.connect() as conn:
@@ -159,9 +165,30 @@ def test_complete_native_write_set(rehearsal, monkeypatch, peer, outcome):
             <= min(decision.approval_expires_at, decision.native_record_before)
         )
         assert decision.expires_at - decision.decided_at < timedelta(seconds=5)
+        assert decision.decided_at == decision.native_recorded_at
+        assert (
+            decision.risk_evaluated_at
+            <= decision.guarded_write_at
+            < decision.expires_at
+        )
+        assert "guarded_write_at" in json.loads(marker["snapshot"])[0]
+        with owner.begin() as conn:
+            retire(conn, decision.policy_id)
+            conn.exec_driver_sql(
+                "UPDATE mrml_authority.operator_principals SET active = false"
+            )
+        assert readback(service, worker._pending, principal, version=3) == decision.id
+        wrong = marker | {"request": str(uuid4())}
+        with service.connect() as conn:
+            assert conn.scalar(native.PROTECTED_NATIVE_SNAPSHOT, wrong) is None
         worker._pending.write_text(json.dumps(marker | {"snapshot": "conflict"}))
         with pytest.raises(AdmissionRecoveryPending):
-            readback(owner, worker._pending, principal, version=2)
+            readback(service, worker._pending, principal, version=3)
+        worker._pending.write_text(json.dumps(marker))
+        with owner.begin() as conn:
+            conn.exec_driver_sql("DELETE FROM mrml_authority.acquisition_service_scope")
+        with pytest.raises(AdmissionRecoveryPending):
+            readback(service, worker._pending, principal, version=3)
     else:
         expected = {
             "rollback": AdmissionRecoveryPending,
@@ -183,9 +210,9 @@ def test_complete_native_write_set(rehearsal, monkeypatch, peer, outcome):
 
 
 def test_native_clock_is_parked(rehearsal, monkeypatch, peer):
-    owner, config, intent = rehearsal
+    owner, config, intent, service = rehearsal
     transport(monkeypatch, market=native_v2_payload())
-    worker = native.ParkedNativeAdmission(config, owner)
+    worker = native.ParkedNativeAdmission(config, service)
     with pytest.raises(AcquisitionRefused, match="clock_quality"):
         worker.acquire(intent.id, peer)
     assert counts(owner) == (0,) * len(TABLES)
@@ -193,17 +220,19 @@ def test_native_clock_is_parked(rehearsal, monkeypatch, peer):
 
 @pytest.mark.parametrize("change", ["policy", "principal", "mapping"])
 def test_locked_reload_after_eligibility_change(rehearsal, monkeypatch, peer, change):
-    owner, config, intent = rehearsal
+    owner, config, intent, service = rehearsal
     transport(monkeypatch, market=native_v2_payload())
     substitute(monkeypatch)
     lock_requested = Event()
 
     def before_lock(_conn, _cursor, statement, *_):
-        if statement.startswith("SELECT mrml_authority.lock_account("):
+        if statement.lstrip().startswith(
+            "SELECT mrml_acquisition_api.native_open_inputs("
+        ):
             lock_requested.set()
 
-    event.listen(owner, "before_cursor_execute", before_lock)
-    worker = native.ParkedNativeAdmission(config, owner)
+    event.listen(service, "before_cursor_execute", before_lock)
+    worker = native.ParkedNativeAdmission(config, service)
     try:
         with ThreadPoolExecutor(max_workers=1) as pool, owner.connect() as blocker:
             with blocker.begin():
@@ -225,16 +254,22 @@ def test_locked_reload_after_eligibility_change(rehearsal, monkeypatch, peer, ch
                     blocker.exec_driver_sql(
                         "DELETE FROM mrml_authority.acquisition_service_scope"
                     )
-            with pytest.raises(AcquisitionRefused, match="policy and principal"):
+            with pytest.raises(
+                AcquisitionRefused,
+                match=(
+                    "policy and principal|native intent or principal"
+                    "|scope refused|no rows"
+                ),
+            ):
                 pending.result(timeout=3)
     finally:
-        event.remove(owner, "before_cursor_execute", before_lock)
+        event.remove(service, "before_cursor_execute", before_lock)
     assert counts(owner) == (0,) * len(TABLES)
 
 
 @pytest.mark.parametrize("fault", ["wrong_policy", "orders", "gate", "entitlement"])
 def test_native_admission_refuses_adverse_inputs(rehearsal, monkeypatch, peer, fault):
-    owner, config, intent = rehearsal
+    owner, config, intent, service = rehearsal
     substitute(monkeypatch)
     args = {}
     if fault == "wrong_policy":
@@ -253,12 +288,12 @@ def test_native_admission_refuses_adverse_inputs(rehearsal, monkeypatch, peer, f
         args["dealing_fields"] = {"dealingEnabled": False}
     transport(monkeypatch, market=native_v2_payload(), **args)
     with pytest.raises(AcquisitionRefused):
-        native.ParkedNativeAdmission(config, owner).acquire(intent.id, peer)
+        native.ParkedNativeAdmission(config, service).acquire(intent.id, peer)
     assert counts(owner) == (0,) * len(TABLES)
 
 
 def test_native_expiry_after_expected_marker(rehearsal, monkeypatch, peer):
-    owner, config, intent = rehearsal
+    owner, config, intent, service = rehearsal
     substitute(monkeypatch)
     structural_schema(owner)
     transport(monkeypatch, market=native_v2_payload())
@@ -270,7 +305,7 @@ def test_native_expiry_after_expected_marker(rehearsal, monkeypatch, peer):
         monkeypatch.setattr(collector, "monotonic", lambda: monotonic() + 31.0)
 
     monkeypatch.setattr(native, "retain_expected", expire)
-    worker = native.ParkedNativeAdmission(config, owner)
+    worker = native.ParkedNativeAdmission(config, service)
     with pytest.raises(AcquisitionRefused, match="window expired"):
         worker.acquire(intent.id, peer)
     assert "snapshot" in json.loads(worker._pending.read_bytes())
@@ -278,18 +313,18 @@ def test_native_expiry_after_expected_marker(rehearsal, monkeypatch, peer):
 
 
 def test_previous_native_record_cannot_be_promoted(rehearsal, monkeypatch, peer):
-    owner, config, intent = rehearsal
+    owner, config, intent, service = rehearsal
     structural_schema(owner)
     substitute(monkeypatch)
     transport(monkeypatch, market=native_v2_payload())
-    worker = native.ParkedNativeAdmission(config, owner)
+    worker = native.ParkedNativeAdmission(config, service)
     principal = next(iter(config.operators.values()))
     evidence, origin = worker._collect_native(intent.id, principal)
     with psycopg.connect(config.database_dsn) as recorder:
         native._record_native_capture(recorder, evidence, origin)
     monkeypatch.setattr(worker, "_collect_native", lambda *_: (evidence, origin))
     monkeypatch.setattr(native, "_record_protected", lambda *args: args[-1])
-    with pytest.raises(AcquisitionRefused, match="locked chronology"):
+    with pytest.raises(DBAPIError, match="query returned no rows"):
         worker.acquire(intent.id, peer)
     assert counts(owner) == (1,) + (0,) * (len(TABLES) - 1)
 
@@ -297,7 +332,7 @@ def test_previous_native_record_cannot_be_promoted(rehearsal, monkeypatch, peer)
 def test_fresh_normalized_reads_with_incompatible_combined_span(
     rehearsal, monkeypatch, peer
 ):
-    owner, config, intent = rehearsal
+    owner, config, intent, service = rehearsal
     gate = GateJournal(owner)
     end = datetime.now(UTC)
     for read_type, label, age in (
@@ -315,16 +350,16 @@ def test_fresh_normalized_reads_with_incompatible_combined_span(
     with pytest.raises(
         AcquisitionRefused, match="stored_exposure_collection_outside_window"
     ):
-        native.ParkedNativeAdmission(config, owner).acquire(intent.id, peer)
+        native.ParkedNativeAdmission(config, service).acquire(intent.id, peer)
     assert counts(owner) == (0,) * len(TABLES)
 
 
 def test_native_transaction_tag_is_enforced_and_committed_capture_refused(
     rehearsal, monkeypatch
 ):
-    owner, config, intent = rehearsal
+    owner, config, intent, service = rehearsal
     transport(monkeypatch, market=native_v2_payload())
-    worker = native.ParkedNativeAdmission(config, owner)
+    worker = native.ParkedNativeAdmission(config, service)
     evidence, origin = worker._collect_native(
         intent.id, next(iter(config.operators.values()))
     )
@@ -378,7 +413,7 @@ def assert_previously_recorded_refused(owner, identity):
 def test_upgrade_preserves_untagged_native_history(native_db, monkeypatch):  # noqa: F811
     owner, _, migration, _, intent, _, config = native_db
     command.downgrade(migration, "0016_approval_policy")
-    worker = native.ParkedNativeAdmission(config, owner)
+    worker = collector.ProtectedNativeAcquisitionService(config)
     transport(monkeypatch, market=native_v2_payload())
     evidence, origin = worker._collect_native(
         intent.id, next(iter(config.operators.values()))
@@ -402,11 +437,11 @@ def test_upgrade_preserves_untagged_native_history(native_db, monkeypatch):  # n
 
 @pytest.mark.parametrize("clock", ["wall", "monotonic", "database"])
 def test_subdeadline_regression_prevents_commit(rehearsal, monkeypatch, peer, clock):
-    owner, config, intent = rehearsal
+    owner, config, intent, service = rehearsal
     structural_schema(owner)
     substitute(monkeypatch)
     transport(monkeypatch, market=native_v2_payload())
-    worker = native.ParkedNativeAdmission(config, owner)
+    worker = native.ParkedNativeAdmission(config, service)
     record = native._record_protected
     initial = {}
 
@@ -414,7 +449,10 @@ def test_subdeadline_regression_prevents_commit(rehearsal, monkeypatch, peer, cl
         elapsed, wall = sample = record(conn, evidence, origin, previous)
         initial.update(json.loads(worker._pending.read_bytes()))
         if clock == "monotonic":
-            monkeypatch.setattr(collector, "monotonic", lambda: origin + elapsed - 1e-6)
+            tick = origin + elapsed
+            regressed_tick = tick - max(1e-6, 4 * ulp(tick))
+            assert regressed_tick - origin < elapsed
+            monkeypatch.setattr(collector, "monotonic", lambda: regressed_tick)
         elif clock == "wall":
 
             class RegressedWall(datetime):
@@ -446,7 +484,7 @@ def test_subdeadline_regression_prevents_commit(rehearsal, monkeypatch, peer, cl
         monkeypatch.setattr(native, "retain_expected", regress_after_marker)
     monkeypatch.setattr(native, "_record_protected", regress_after_recorder)
     commit_seen = Event()
-    event.listen(owner, "commit", lambda _: commit_seen.set())
+    event.listen(service, "commit", lambda _: commit_seen.set())
     with pytest.raises(AcquisitionRefused, match="clock regress"):
         worker.acquire(intent.id, peer)
     assert initial
@@ -462,7 +500,7 @@ def test_subdeadline_regression_prevents_commit(rehearsal, monkeypatch, peer, cl
 def test_native_worker_refuses_additional_adverse_state(
     rehearsal, monkeypatch, peer, fault
 ):
-    owner, config, intent = rehearsal
+    owner, config, intent, service = rehearsal
     substitute(monkeypatch)
     if fault in ("reservation", "claim"):
         gate = GateJournal(owner)
@@ -494,21 +532,23 @@ def test_native_worker_refuses_additional_adverse_state(
         "unexpected_blocker": "Unresolved broker evidence blockers",
     }[fault]
     with pytest.raises(AcquisitionRefused, match=refusal):
-        native.ParkedNativeAdmission(config, owner).acquire(intent.id, peer)
+        native.ParkedNativeAdmission(config, service).acquire(intent.id, peer)
     assert counts(owner) == before
 
 
 def test_native_quote_expires_waiting_for_account_lock(rehearsal, monkeypatch, peer):
-    owner, config, intent = rehearsal
+    owner, config, intent, service = rehearsal
     substitute(monkeypatch)
     transport(monkeypatch, market=native_v2_payload())
     requested = Event()
     event.listen(
-        owner,
+        service,
         "before_cursor_execute",
         lambda *args: (
             requested.set()
-            if args[2].startswith("SELECT mrml_authority.lock_account(")
+            if args[2]
+            .lstrip()
+            .startswith("SELECT mrml_acquisition_api.native_open_inputs(")
             else None
         ),
     )
@@ -516,7 +556,7 @@ def test_native_quote_expires_waiting_for_account_lock(rehearsal, monkeypatch, p
         with blocker.begin():
             blocker.exec_driver_sql("SELECT id FROM execution_accounts FOR UPDATE")
             job = pool.submit(
-                native.ParkedNativeAdmission(config, owner).acquire, intent.id, peer
+                native.ParkedNativeAdmission(config, service).acquire, intent.id, peer
             )
             assert requested.wait(timeout=3)
             original_monotonic = collector.monotonic
@@ -538,13 +578,13 @@ def test_native_quote_expires_waiting_for_account_lock(rehearsal, monkeypatch, p
 def test_concurrent_native_workers_serialize_across_independent_holds(
     rehearsal, monkeypatch, peer, tmp_path
 ):
-    owner, config, intent = rehearsal
+    owner, config, intent, service = rehearsal
     substitute(monkeypatch)
     structural_schema(owner)
     other_dir = tmp_path / "second"
     other_dir.mkdir(mode=0o700)
     workers = [
-        native.ParkedNativeAdmission(c, owner)
+        native.ParkedNativeAdmission(c, service)
         for c in (config, replace(config, state_directory=other_dir))
     ]
     for worker in workers:
@@ -559,10 +599,12 @@ def test_concurrent_native_workers_serialize_across_independent_holds(
     lock_requests = Queue()
 
     def before_lock(_conn, _cursor, statement, *_):
-        if statement.startswith("SELECT mrml_authority.lock_account("):
+        if statement.lstrip().startswith(
+            "SELECT mrml_acquisition_api.native_open_inputs("
+        ):
             lock_requests.put(None)
 
-    event.listen(owner, "before_cursor_execute", before_lock)
+    event.listen(service, "before_cursor_execute", before_lock)
     with ThreadPoolExecutor(max_workers=2) as pool, owner.connect() as blocker:
         with blocker.begin():
             blocker.exec_driver_sql("SELECT id FROM execution_accounts FOR UPDATE")
@@ -575,9 +617,398 @@ def test_concurrent_native_workers_serialize_across_independent_holds(
                 job.result(timeout=5)
                 winners += 1
             except AcquisitionRefused as error:
-                assert "unused approval" in str(error)
+                assert "Existing account claim or gate blocker" in str(error)
         assert winners == 1
     assert counts(owner) == (1, 1, 1, 1, 1, 0, 0, 0)
     holds = [json.loads(worker._pending.read_bytes()) for worker in workers]
     assert len({hold["acquisition"] for hold in holds}) == 2
     assert sum("snapshot" in hold for hold in holds) == 1
+
+
+def test_scoped_api_denials_and_backing_privileges(rehearsal):
+    owner, config, intent, service = rehearsal
+    principal = next(iter(config.operators.values()))
+    runtime = create_engine(owner.url.set(username="mrml_runtime"))
+    issuer = create_engine(owner.url.set(username="mrml_issuer"))
+    try:
+        for actor in (runtime, issuer):
+            for statement in (
+                "SELECT mrml_acquisition_api.native_open_inputs(NULL, NULL)",
+                "SELECT mrml_acquisition_api.write_native_open("
+                "NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)",
+                "SELECT mrml_acquisition_api.read_native_open("
+                "NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)",
+                "SELECT * FROM mrml_authority.native_evidence",
+                "INSERT INTO public.execution_reservations DEFAULT VALUES",
+                "INSERT INTO public.execution_claims DEFAULT VALUES",
+                "INSERT INTO mrml_authority.native_open_decisions DEFAULT VALUES",
+                "SET ROLE mrml_admission_owner",
+            ):
+                assert_denied(actor, statement)
+        for statement in (
+            "SELECT * FROM mrml_authority.native_evidence",
+            "SELECT * FROM public.execution_reservations",
+            "SELECT * FROM public.execution_approvals",
+            "SELECT mrml_authority.lock_account(NULL)",
+            "INSERT INTO public.execution_reservations DEFAULT VALUES",
+            "INSERT INTO public.execution_claims DEFAULT VALUES",
+            "INSERT INTO public.execution_evidence DEFAULT VALUES",
+            "INSERT INTO mrml_authority.native_open_decisions DEFAULT VALUES",
+            "INSERT INTO mrml_authority.mini_policy_definitions DEFAULT VALUES",
+            "INSERT INTO mrml_authority.mini_policy_approvals DEFAULT VALUES",
+            "UPDATE mrml_authority.mini_policy_approvals SET retired_at = now()",
+            "UPDATE mrml_authority.operator_principals SET active = false",
+            "INSERT INTO mrml_authority.approval_principals DEFAULT VALUES",
+            "UPDATE mrml_authority.acquisition_service_scope SET scope_id = NULL",
+            "DELETE FROM mrml_authority.native_evidence",
+            "TRUNCATE mrml_authority.native_evidence",
+            "SELECT public.mrml_issue_approval(NULL,NULL,NULL,NULL,NULL,NULL,NULL)",
+            "CREATE SCHEMA forbidden",
+            "CREATE TEMP TABLE forbidden(i int)",
+            "CREATE FUNCTION mrml_acquisition_api.forbidden() RETURNS void "
+            "LANGUAGE sql AS 'SELECT'",
+            "SET ROLE mrml_admission_owner",
+            "SET ROLE mrml_issuer",
+        ):
+            assert_denied(service, statement)
+        with pytest.raises(DBAPIError) as error, runtime.begin() as conn:
+            conn.execute(
+                text("""
+                INSERT INTO public.execution_evidence (
+                    id, scope_id, intent_id, deduplication_key, kind,
+                    reason, observed_at, recorded_at
+                ) SELECT gen_random_uuid(), scope_id, id, 'operational:fake',
+                    'DISPATCH_CLAIM', 'NATIVE_ATOMIC_OPEN',
+                    clock_timestamp(), clock_timestamp()
+                FROM public.execution_intents WHERE id = :intent
+            """),
+                {"intent": intent.id},
+            )
+        assert error.value.orig.sqlstate == "42501"
+        with service.begin() as conn:
+            assert conn.exec_driver_sql("SELECT session_user, current_user").one() == (
+                "mrml_admission_service",
+                "mrml_admission_service",
+            )
+            assert conn.scalar(
+                native._INPUTS, {"intent": intent.id, "principal": principal}
+            )
+        foreign = GateJournal(owner).create_intent(
+            replace(SCOPE, account_id="other-fixture"),
+            idempotency_key="foreign",
+            request=REQUEST_V2,
+            authorization_id=str(uuid4()),
+        )
+        for params in (
+            {"intent": intent.id, "principal": uuid4()},
+            {"intent": foreign.id, "principal": principal},
+        ):
+            with service.begin() as conn, pytest.raises(DBAPIError):
+                conn.scalar(native._INPUTS, params)
+        with owner.connect() as conn:
+            assert not conn.scalar(
+                text("""
+                SELECT rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole
+                    OR rolreplication OR rolbypassrls FROM pg_roles
+                WHERE rolname = 'mrml_admission_owner'
+            """)
+            )
+            assert (
+                conn.scalar(
+                    text("""
+                SELECT count(*) FROM pg_proc p JOIN pg_roles r ON p.proowner = r.oid
+                WHERE r.rolname = 'mrml_admission_owner'
+            """)
+                )
+                == 7
+            )
+            assert not conn.scalar(
+                text("""
+                SELECT has_table_privilege('mrml_admission_owner',
+                    'mrml_authority.native_open_decisions', 'UPDATE,DELETE,TRUNCATE')
+            """)
+            )
+            assert not conn.scalar(
+                text("""
+                SELECT has_table_privilege('mrml_admission_owner',
+                    'mrml_authority.mini_policy_approvals', 'INSERT,UPDATE,DELETE')
+            """)
+            )
+    finally:
+        runtime.dispose()
+        issuer.dispose()
+
+
+def test_writer_direct_invocation_and_reprovisioning(rehearsal, monkeypatch):
+    owner, config, intent, service = rehearsal
+    principal = next(iter(config.operators.values()))
+    worker = native.ParkedNativeAdmission(config, service)
+    transport(monkeypatch, market=native_v2_payload())
+    evidence, origin = worker._collect_native(intent.id, principal)
+    identity = evidence.identity
+    with owner.begin() as conn:
+        conn.exec_driver_sql("ALTER ROLE mrml_admission_service NOLOGIN")
+        conn.exec_driver_sql("""
+            GRANT SELECT (canonical_evidence) ON mrml_authority.native_evidence
+            TO PUBLIC, mrml_admission_service
+        """)
+        conn.exec_driver_sql("GRANT CREATE ON SCHEMA public TO mrml_admission_service")
+        conn.exec_driver_sql("""
+            GRANT INSERT ON mrml_authority.mini_policy_approvals TO mrml_admission_owner
+        """)
+        conn.exec_driver_sql("""
+            GRANT INSERT (id) ON public.execution_reservations
+                TO mrml_runtime WITH GRANT OPTION;
+            GRANT SELECT (native_decision_id) ON public.execution_reservations
+                TO mrml_issuer;
+            GRANT UPDATE (native_decision_id) ON public.execution_claims
+                TO mrml_runtime;
+            GRANT INSERT (native_decision_id) ON public.execution_claims TO mrml_issuer;
+            GRANT UPDATE (authorization_id) ON public.execution_intents TO mrml_runtime;
+        """)
+    provision(owner)
+    provision(owner)
+    with owner.begin() as conn:
+        assert not conn.scalar(
+            text("""
+            SELECT has_column_privilege('mrml_admission_service',
+                'mrml_authority.native_evidence', 'canonical_evidence', 'SELECT')
+        """)
+        )
+        assert not conn.scalar(
+            text("""
+            SELECT has_schema_privilege('mrml_admission_service', 'public', 'CREATE')
+                OR has_table_privilege('mrml_admission_owner',
+                    'mrml_authority.mini_policy_approvals', 'INSERT')
+        """)
+        )
+        assert not conn.scalar(
+            text("""
+            SELECT has_database_privilege('mrml_admission_service',
+                current_database(), 'CONNECT,TEMP,CREATE')
+        """)
+        )
+        for role, table, column, privilege in (
+            ("mrml_runtime", "execution_reservations", "id", "INSERT"),
+            (
+                "mrml_runtime",
+                "execution_reservations",
+                "id",
+                "INSERT WITH GRANT OPTION",
+            ),
+            ("mrml_issuer", "execution_reservations", "native_decision_id", "SELECT"),
+            ("mrml_runtime", "execution_claims", "native_decision_id", "UPDATE"),
+            ("mrml_issuer", "execution_claims", "native_decision_id", "INSERT"),
+            ("mrml_runtime", "execution_intents", "authorization_id", "UPDATE"),
+        ):
+            assert not conn.scalar(
+                text("SELECT has_column_privilege(:role, :table, :column, :privilege)"),
+                {
+                    "role": role,
+                    "table": f"public.{table}",
+                    "column": column,
+                    "privilege": privilege,
+                },
+            )
+        assert conn.scalar(
+            text("""
+            SELECT has_column_privilege('mrml_runtime', 'public.runs',
+                    'status', 'UPDATE')
+                AND has_column_privilege('mrml_runtime', 'public.execution_accounts',
+                    'id', 'UPDATE')
+                AND has_table_privilege('mrml_issuer', 'public.execution_claims',
+                    'SELECT')
+        """)
+        )
+        conn.exec_driver_sql("ALTER ROLE mrml_admission_service LOGIN")
+        # Only the disposable cluster enables its otherwise staged login.
+        database = conn.dialect.identifier_preparer.quote(owner.url.database)
+        conn.exec_driver_sql(
+            f"GRANT CONNECT ON DATABASE {database} TO mrml_admission_service"
+        )
+    with psycopg.connect(config.database_dsn) as recorder:
+        native._record_native_capture(recorder, evidence, origin)
+    now = datetime.now(UTC)
+    params = {
+        "intent": intent.id,
+        "principal": principal,
+        "scope": identity.scope_id,
+        "attestation": identity.attestation_id,
+        "decision": uuid4(),
+        "claim": uuid4(),
+        "sha256": native.digest(native.encode_native_evidence(evidence)),
+        "positions": uuid4(),
+        "orders": uuid4(),
+        "evaluated": now,
+        "deadline": now + timedelta(seconds=1),
+        "monotonic_deadline": now + timedelta(seconds=1),
+        "risk_context": "[]",
+    }
+    # No previous eligibility call. The write independently locks and checks its scope
+    # and refuses a native record already committed by the protected recorder.
+    for changes, expected in (
+        ({"scope": uuid4()}, "scope mismatch"),
+        ({}, "query returned no rows"),
+    ):
+        with service.begin() as conn, pytest.raises(DBAPIError, match=expected):
+            conn.execute(native._WRITE, params | changes)
+    assert counts(owner) == (1,) + (0,) * (len(TABLES) - 1)
+
+
+@pytest.mark.parametrize(
+    ("rehearsal", "case", "refusal"),
+    [
+        (("BUY", 60 if case == "normalized_stale" else 2), case, refusal)
+        for case, refusal in (
+            ("ok", None),
+            ("scope", "scope mismatch"),
+            ("principal", "native intent or principal refused"),
+            ("policy_digest", "query returned no rows"),
+            ("native_digest", "query returned no rows"),
+            ("approval_missing", "policy and principal refused"),
+            ("policy_retired", "policy and principal refused"),
+            ("positions_id", "query returned no rows"),
+            ("orders_id", "query returned no rows"),
+            ("native_nonflat", "exposure or deadline refused"),
+            ("entitlement", "exposure or deadline refused"),
+            ("deadline_past", "exposure or deadline refused"),
+            ("deadline_excess", "exposure or deadline refused"),
+            ("normalized_span", "exposure or deadline refused"),
+            ("normalized_future", "exposure or deadline refused"),
+            ("normalized_stale", "exposure or deadline refused"),
+        )
+    ],
+    indirect=["rehearsal"],
+)
+def test_direct_guarded_write_with_current_capture(
+    rehearsal, monkeypatch, case, refusal
+):
+    owner, config, intent, service = rehearsal
+    structural_schema(owner)
+    substitute(monkeypatch)
+    principal = next(iter(config.operators.values()))
+    args = {}
+    if case == "policy_digest":
+        config = replace(config, diagnostic_policy=replace(POLICY, policy_id="other"))
+    if case == "approval_missing":
+        intent = commit(GateJournal(owner), REQUEST_V2)
+    if case == "native_nonflat":
+        args["positions"] = {
+            "positions": [
+                {
+                    **POSITION,
+                    "position": {
+                        **POSITION["position"],
+                        "size": POSITION["position"]["dealSize"],
+                        "level": "10813.1",
+                    },
+                }
+            ]
+        }
+    if case == "entitlement":
+        args["dealing_fields"] = {"dealingEnabled": False}
+    if case == "policy_retired":
+        with owner.begin() as conn:
+            retire(
+                conn,
+                conn.scalar(
+                    text("SELECT policy_id FROM mrml_authority.mini_policy_approvals")
+                ),
+            )
+    if case in ("normalized_span", "normalized_future"):
+        gate = GateJournal(owner)
+        end = datetime.now(UTC)
+        span = timedelta(seconds=11)
+        if case == "normalized_future":
+            end += timedelta(seconds=3)
+            span = timedelta(seconds=1)
+        gate.record_collection(
+            uuid4(),
+            PositionRead(Provenance("late-positions", SCOPE, end, "fixture"), True, ()),
+            Collection("COMPLETE", end - span, end),
+        )
+    old_read = None
+    if case in ("positions_id", "orders_id"):
+        end = datetime.now(UTC) - timedelta(seconds=10)
+        read_type = PositionRead if case == "positions_id" else WorkingOrderRead
+        old_read = (
+            GateJournal(owner)
+            .record_collection(
+                uuid4(),
+                read_type(Provenance("older", SCOPE, end, "fixture"), True, ()),
+                Collection("COMPLETE", end - timedelta(seconds=1), end),
+            )
+            .id
+        )
+    transport(monkeypatch, market=native_v2_payload(), **args)
+    worker = native.ParkedNativeAdmission(config, service)
+    evidence, origin = worker._collect_native(intent.id, principal)
+    if case == "native_nonflat":
+        assert evidence.capture.positions.status == "available"
+        assert len(evidence.capture.positions.value) == 1
+    identity = evidence.identity
+    with owner.connect() as conn:
+        observations = dict(
+            conn.execute(
+                text("""
+            SELECT DISTINCT ON (kind) kind, id FROM public.broker_observations
+            WHERE scope_id = :scope
+            ORDER BY kind, observed_at DESC, recorded_at DESC, id DESC
+        """),
+                {"scope": identity.scope_id},
+            ).all()
+        )
+    with service.begin() as conn:
+        sample = native._record_native_capture(
+            conn.connection.driver_connection, evidence, origin
+        )
+        # Positive invocation uses the trusted evaluator. The adverse
+        # cases exercise SQL's own validation independently.
+        if case == "ok":
+            lifetime = native._Lifetime(evidence, origin)
+            lifetime.advance(sample)
+            checked = lifetime.check(POLICY)
+            deadline = lifetime.wall_deadline
+            risk_context = lifetime.risk_context
+        else:
+            checked = datetime.now(UTC)
+            deadline = checked + timedelta(seconds=1)
+            risk_context = "[]"
+        params = {
+            "intent": intent.id,
+            "principal": principal,
+            "scope": identity.scope_id,
+            "attestation": identity.attestation_id,
+            "decision": uuid4(),
+            "claim": uuid4(),
+            "sha256": native.digest(native.encode_native_evidence(evidence)),
+            "positions": observations["POSITIONS"],
+            "orders": observations["WORKING_ORDERS"],
+            "evaluated": checked,
+            "deadline": deadline,
+            "monotonic_deadline": deadline,
+            "risk_context": risk_context,
+        }
+        changes = {
+            "scope": {"scope": uuid4()},
+            "principal": {"principal": uuid4()},
+            "native_digest": {"sha256": "0" * 64},
+            "positions_id": {"positions": old_read},
+            "orders_id": {"orders": old_read},
+            "deadline_past": {"deadline": checked - timedelta(seconds=1)},
+            "deadline_excess": {
+                "deadline": evidence.record_before + timedelta(seconds=1),
+                "monotonic_deadline": evidence.record_before + timedelta(seconds=1),
+            },
+        }.get(case, {})
+        if refusal:
+            with pytest.raises(DBAPIError, match=refusal), conn.begin_nested():
+                conn.execute(native._WRITE, params | changes)
+        else:
+            stamp = conn.execute(native._WRITE, params).one()
+            assert stamp.recorded <= checked <= stamp.checked_at < deadline
+    if refusal:
+        # Standalone diagnostic native evidence can still commit.
+        assert counts(owner) == (1,) + (0,) * (len(TABLES) - 1)
+    else:
+        assert counts(owner) == (1, 1, 1, 1, 1, 0, 0, 0)
