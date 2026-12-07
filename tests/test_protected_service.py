@@ -38,6 +38,25 @@ pytestmark = pytest.mark.skipif(
 
 
 def metadata(path, *, account="DEMO123", operators=None, scope=None, url=None):
+    administrator = protected_config.AdministratorEndpoint(
+        "127.0.0.1", 5432, "disable", "postgres", "1", 1
+    )
+    if url is not None:
+        with psycopg.connect(
+            url.set(drivername="postgresql").render_as_string(False)
+        ) as db:
+            system_id, oid = db.execute("""
+                SELECT system_identifier::text, oid
+                FROM pg_control_system(), pg_database WHERE datname = current_database()
+            """).fetchone()
+        administrator = replace(
+            administrator,
+            host=url.host,
+            port=url.port,
+            owner=url.username,
+            system_identifier=system_id,
+            database_oid=oid,
+        )
     return protected_config.ServiceConfig(
         "a" * 40,
         Path("/opt/mrml-admission"),
@@ -51,6 +70,7 @@ def metadata(path, *, account="DEMO123", operators=None, scope=None, url=None):
         "127.0.0.1" if url is None else url.host,
         5432 if url is None else url.port,
         "disable",
+        administrator,
     )
 
 
@@ -180,6 +200,14 @@ def protected_files(tmp_path, monkeypatch):
             "port": 5432,
             "sslmode": "disable",
         },
+        "administrator": {
+            "host": "/var/run/postgresql",
+            "port": 5432,
+            "sslmode": "disable",
+            "owner": "postgres",
+            "system_identifier": "123",
+            "database_oid": 456,
+        },
     }
     folder = tmp_path / "admission"
     folder.mkdir(mode=0o700)
@@ -286,7 +314,7 @@ def test_timing_separates_measured_and_unavailable_evidence(tmp_path, monkeypatc
     )
 
 
-def test_deployed_login_and_diagnostic_recording(native_db, monkeypatch):
+def test_deployed_login_and_diagnostic_recording(native_db, monkeypatch, tmp_path):
     owner, url, _, _, intent, scope, acquisition = native_db
     config = metadata(
         acquisition.state_directory,
@@ -305,6 +333,8 @@ def test_deployed_login_and_diagnostic_recording(native_db, monkeypatch):
     ) as db:
         db.execute("SET LOCAL password_encryption = 'scram-sha-256'")
         db.execute("ALTER ROLE mrml_admission_service PASSWORD 'synthetic-only'")
+        staged_checks = admin.database_checks(db, config, deployed=False)
+        assert all(staged_checks.values()), staged_checks
         admin.activate(db, config)
         assert all(admin.database_checks(db, config, deployed=True).values())
         db.execute("CREATE SEQUENCE public.protected_service_test_seq")
@@ -337,14 +367,13 @@ def test_deployed_login_and_diagnostic_recording(native_db, monkeypatch):
             expected_scope=settings.scope,
         ),
     )
-    for name, value in {
-        "PGHOST": url.host,
-        "PGPORT": str(url.port),
-        "PGUSER": url.username,
-        "PGPASSWORD": url.password,
-    }.items():
-        if value is not None:
-            monkeypatch.setenv(name, value)
+    if url.password:
+        passfile = tmp_path / "admin-passfile"
+        passfile.write_text(
+            f"{url.host}:{url.port}:{url.database}:{url.username}:{url.password}\n"
+        )
+        passfile.chmod(0o600)
+        monkeypatch.setenv("PGPASSFILE", str(passfile))
     timings = admin.timing(config, synchronization=False)
     assert timings["postgres"] == "observed"
     assert timings["broker"] == "unverified"
@@ -363,9 +392,27 @@ def test_deployed_login_and_diagnostic_recording(native_db, monkeypatch):
             "refused"
         )
     assert not wire_ig.calls
+    with listening(wrong_scope) as path:
+        assert service.client(path, "health")["database"] == "no_visible_hold"
     daemon = service.DiagnosticServer(config, Path("/unused"), enabled=True)
+    with owner.begin() as conn:
+        conn.exec_driver_sql("DELETE FROM mrml_authority.acquisition_service_scope")
     with listening(daemon) as path:
-        assert service.client(path, "health")["database"] == "clear"
+        assert service.client(path, "health")["database"] == "no_visible_hold"
+        assert service.client(path, "acquire", str(intent.id)) == service.error(
+            "refused"
+        )
+    assert not wire_ig.calls
+    with owner.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO mrml_authority.acquisition_service_scope VALUES "
+                "('mrml_admission_service', :scope)"
+            ),
+            {"scope": scope},
+        )
+    with listening(daemon) as path:
+        assert service.client(path, "health")["database"] == "no_visible_hold"
         assert not wire_ig.calls
         result = service.client(path, "acquire", str(intent.id))
     assert result["status"] == "ok"
@@ -412,6 +459,19 @@ def test_deployed_login_and_diagnostic_recording(native_db, monkeypatch):
             )
             == 0
         )
+    with owner.begin() as conn:
+        conn.execute(
+            text("""
+            INSERT INTO mrml_authority.native_recovery_holds
+            (id, scope_id, service_name, original_xid, request_context)
+            VALUES (:hold, :scope, 'mrml_admission_service', pg_current_xact_id(), '{}')
+        """),
+            {"hold": uuid4(), "scope": scope},
+        )
+    with listening(daemon) as path:
+        assert service.client(path, "health")["database"] == "pending"
+    assert marker.read_bytes() == original_bytes
+
     with psycopg.connect(
         url.set(drivername="postgresql").render_as_string(False)
     ) as db:
@@ -441,3 +501,126 @@ def test_marker_inventory_reports_unavailable_and_preserves_marker(
     ]
     assert "private historical marker" not in repr(result)
     assert marker.read_text(encoding="ascii") == "private historical marker"
+
+
+def test_diagnostic_health_reports_database_unavailable(offline, monkeypatch):
+    def unavailable(*_):
+        raise psycopg.OperationalError("private database detail")
+
+    offline.enabled = True
+    monkeypatch.setattr(offline, "local_state", lambda: "clear")
+    monkeypatch.setattr(offline, "_inspect_database", unavailable)
+    with listening(offline) as path:
+        assert service.client(path, "health")["database"] == "unavailable"
+        assert service.client(path, "acquire", str(uuid4())) == service.error(
+            "database_or_hold_unavailable"
+        )
+
+
+def test_staged_activation_rejects_endpoint_identity_and_catalog_drift(
+    native_db, monkeypatch
+):
+    owner, url, _, _, _, scope, acquisition = native_db
+    config = metadata(
+        acquisition.state_directory,
+        account=acquisition.account_id,
+        operators=dict(acquisition.operators),
+        scope=scope,
+        url=url,
+    )
+    with psycopg.connect(
+        url.set(drivername="postgresql").render_as_string(False)
+    ) as db:
+        with pytest.raises(ValueError, match="endpoint"):
+            admin.deactivate(
+                db,
+                replace(
+                    config,
+                    administrator=replace(
+                        config.administrator, port=config.administrator.port + 1
+                    ),
+                ),
+            )
+        assert admin.role_checks(db, deployed=True)["service_login"] is False
+        assert db.execute(
+            "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'mrml_admission_service'"
+        ).fetchone() == (True,)
+        admin.deactivate(db, config)
+        db.execute("ALTER ROLE mrml_admission_service PASSWORD 'synthetic-only'")
+    for change in (
+        {"database_oid": config.administrator.database_oid + 1},
+        {"system_identifier": "1"},
+    ):
+        with psycopg.connect(
+            url.set(drivername="postgresql").render_as_string(False)
+        ) as db:
+            with pytest.raises(ValueError, match="identity"):
+                admin.activate(
+                    db,
+                    replace(
+                        config, administrator=replace(config.administrator, **change)
+                    ),
+                )
+            assert db.execute(
+                "SELECT rolcanlogin FROM pg_roles WHERE rolname = "
+                "'mrml_admission_service'"
+            ).fetchone() == (False,)
+    with monkeypatch.context() as environment:
+        environment.setenv("PGHOSTADDR", "192.0.2.1")
+        with pytest.raises(ValueError, match="Ambient"):
+            with admin._admin(config):
+                pytest.fail("ambient endpoint override reached the database")
+    for ddl, category in (
+        (
+            "GRANT SELECT ON mrml_authority.native_recovery_holds TO mrml_runtime",
+            "privileges",
+        ),
+        (
+            "GRANT INSERT ON mrml_authority.native_recovery_events "
+            "TO mrml_admission_owner WITH GRANT OPTION",
+            "privileges",
+        ),
+        (
+            "GRANT EXECUTE ON FUNCTION "
+            "mrml_authority.clear_native_hold(uuid,text,text) TO PUBLIC",
+            "privileges",
+        ),
+        (
+            "ALTER FUNCTION mrml_acquisition_api.inspect_native_hold(uuid,uuid) "
+            "SET search_path = public",
+            "protected_routines",
+        ),
+        (
+            "ALTER TABLE mrml_authority.native_open_decisions DISABLE TRIGGER "
+            "fence_native_decision",
+            "claim_and_recovery_guards",
+        ),
+        (
+            "CREATE FUNCTION public.extra_owner() RETURNS integer LANGUAGE sql "
+            "AS 'SELECT 1'; ALTER FUNCTION public.extra_owner() "
+            "OWNER TO mrml_admission_owner",
+            "ownership",
+        ),
+    ):
+        with psycopg.connect(
+            url.set(drivername="postgresql").render_as_string(False)
+        ) as db:
+            db.execute(ddl)
+            assert admin.database_checks(db, config, deployed=False)[category] is False
+            with pytest.raises(ValueError):
+                admin.activate(db, config)
+            assert db.execute(
+                "SELECT rolcanlogin FROM pg_roles WHERE rolname = "
+                "'mrml_admission_service'"
+            ).fetchone() == (False,)
+            db.rollback()
+    with owner.connect() as conn:
+        assert (
+            conn.scalar(
+                text(
+                    "SELECT rolcanlogin FROM pg_roles WHERE rolname = "
+                    "'mrml_admission_service'"
+                )
+            )
+            is False
+        )

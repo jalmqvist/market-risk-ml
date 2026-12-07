@@ -163,6 +163,16 @@ def private_state(path: Path, uid: int, gid: int) -> None:
 
 
 @dataclass(frozen=True, repr=False)
+class AdministratorEndpoint:
+    host: str
+    port: int
+    tls: str
+    owner: str
+    system_identifier: str
+    database_oid: int
+
+
+@dataclass(frozen=True, repr=False)
 class ServiceConfig:
     revision: str
     installation: Path
@@ -176,6 +186,7 @@ class ServiceConfig:
     host: str
     port: int
     tls: str
+    administrator: AdministratorEndpoint
 
     def acquisition(self, path: Path, gid: int) -> ProtectedNativeAcquisitionConfig:
         try:
@@ -221,6 +232,23 @@ class ServiceConfig:
             raise ValueError("Protected credentials refused") from None
 
 
+def database_host(value: Any) -> tuple[str, bool]:
+    host = token(value, r"[a-zA-Z0-9][a-zA-Z0-9.:-]{0,252}|::[0-9a-fA-F:]+")
+    try:
+        return host, ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return token(host, r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}"), False
+
+
+def validate_transport(port: Any, tls: Any, loopback: bool) -> None:
+    if (
+        type(port) is not int
+        or not 1 <= port <= 65535
+        or not (tls == "verify-full" or tls == "disable" and loopback)
+    ):
+        raise ValueError
+
+
 def load_config(path: Path, gid: int) -> ServiceConfig:
     try:
         data = exact(
@@ -237,6 +265,7 @@ def load_config(path: Path, gid: int) -> ServiceConfig:
             "policy",
             "policy_digest",
             "database",
+            "administrator",
         )
         if type(data["version"]) is not int or data["version"] != 1:
             raise ValueError
@@ -253,22 +282,45 @@ def load_config(path: Path, gid: int) -> ServiceConfig:
         ):
             raise ValueError
         db = exact(data["database"], "name", "host", "port", "sslmode")
-        host = token(db["host"], r"[a-zA-Z0-9][a-zA-Z0-9.:-]{0,252}|::[0-9a-fA-F:]+")
-        try:
-            loopback = ipaddress.ip_address(host).is_loopback
-        except ValueError:
-            loopback = False
-            token(host, r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}")
+        host, loopback = database_host(db["host"])
+        validate_transport(db["port"], db["sslmode"], loopback)
+        admin = exact(
+            data["administrator"],
+            "host",
+            "port",
+            "sslmode",
+            "owner",
+            "system_identifier",
+            "database_oid",
+        )
+        admin_host = admin["host"]
+        if type(admin_host) is not str:
+            raise ValueError
+        if admin_host.startswith("/"):
+            if str(absolute(admin_host)) != admin_host:
+                raise ValueError
+            admin_loopback = True
+            if admin["sslmode"] != "disable":
+                raise ValueError
+        else:
+            admin_host, admin_loopback = database_host(admin_host)
+        validate_transport(admin["port"], admin["sslmode"], admin_loopback)
+        system_identifier = token(admin["system_identifier"], r"[1-9][0-9]{0,19}")
+        oid = admin["database_oid"]
         if (
-            type(db["port"]) is not int
-            or not 1 <= db["port"] <= 65535
-            or not (
-                db["sslmode"] == "verify-full"
-                or db["sslmode"] == "disable"
-                and loopback
-            )
+            int(system_identifier) >= 2**64
+            or type(oid) is not int
+            or not 0 < oid < 2**32
         ):
             raise ValueError
+        administrator = AdministratorEndpoint(
+            admin_host,
+            admin["port"],
+            admin["sslmode"],
+            token(admin["owner"], r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,62}"),
+            system_identifier,
+            oid,
+        )
         policy = decode_policy(data["policy"], data["policy_digest"])
         return ServiceConfig(
             token(data["revision"], r"[0-9a-f]{40}"),
@@ -283,6 +335,7 @@ def load_config(path: Path, gid: int) -> ServiceConfig:
             host,
             db["port"],
             db["sslmode"],
+            administrator,
         )
     except (OSError, TypeError, ValueError, AttributeError, RecursionError):
         raise ValueError("Protected service configuration refused") from None

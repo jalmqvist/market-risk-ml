@@ -129,7 +129,7 @@ class DiagnosticServer:
             return error("connection_failed")
         if self.local_state() != "clear":
             return error("pending_or_unavailable")
-        if self.database_state() != "clear":
+        if self.database_state() != "no_visible_hold":
             return error("database_or_hold_unavailable")
         identity = self.service.acquire(intent, peer)
         return {
@@ -153,6 +153,12 @@ class DiagnosticServer:
         return "pending"
 
     def database_state(self) -> str:
+        try:
+            return self._inspect_database()
+        except (OSError, psycopg.Error):
+            return "unavailable"
+
+    def _inspect_database(self) -> str:
         with psycopg.connect(
             self.service._config.database_dsn,
             connect_timeout=4,
@@ -169,7 +175,9 @@ class DiagnosticServer:
                 "SELECT mrml_acquisition_api.inspect_native_hold(%s, NULL)",
                 (self.config.scope,),
             ).fetchone()
-            return "clear" if hold == (None,) else "pending"
+            if hold is None:
+                return "unavailable"
+            return "no_visible_hold" if hold == (None,) else "pending"
 
 
 def handle(server: DiagnosticServer, peer: socket.socket, finished: Event) -> None:
@@ -290,7 +298,7 @@ def _client_result(response: dict[str, Any], operation: str) -> dict[str, Any]:
             or response["mode"] not in ("diagnostic", "offline")
             or response["local_state"] not in ("pending", "clear")
             or response["database"]
-            not in ("pending", "clear", "unavailable", "unverified")
+            not in ("pending", "no_visible_hold", "unavailable", "unverified")
             or type(response["revision"]) is not str
             or len(response["revision"]) != 40
             or any(char not in "0123456789abcdef" for char in response["revision"])

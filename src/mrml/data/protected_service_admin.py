@@ -32,45 +32,71 @@ from mrml.data._protected_service_config import (
     private_state,
     uuid,
 )
+from mrml.data._protected_service_inventory import catalog_checks
 
 _REVISION = "0019_protected_recovery"
-_API = {
-    "resolve_intent(uuid)",
-    "record_capture(uuid,uuid,uuid,uuid,uuid,uuid,text)",
-    "resolve_native_intent(uuid,uuid)",
-    "record_native_capture(uuid,uuid,uuid,text,text)",
-    "native_open_inputs(uuid,uuid)",
-    "write_native_open(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid,"
-    "timestamp with time zone,timestamp with time zone,timestamp with time zone,text)",
-    "read_native_open(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text)",
-    "establish_native_hold(jsonb,xid8,integer)",
-    "inspect_native_hold(uuid,uuid)",
-    "recover_native_hold(uuid,uuid,jsonb,text)",
-}
+
+
+def _require_database_identity(db: psycopg.Connection, config: ServiceConfig) -> None:
+    endpoint = config.administrator
+    if (
+        db.info.host != endpoint.host
+        or db.info.port != endpoint.port
+        or db.info.dbname != config.database
+        or db.info.user != endpoint.owner
+        or (
+            endpoint.tls == "verify-full"
+            and (
+                not db.pgconn.ssl_in_use
+                or db.info.get_parameters().get("sslmode") != "verify-full"
+            )
+        )
+    ):
+        raise ValueError("Administrator database endpoint refused")
+    identity = db.execute("""
+        SELECT current_database(), d.oid, system_identifier::text,
+            session_user, current_user, pg_get_userbyid(d.datdba),
+            NOT pg_is_in_recovery(), (SELECT rolsuper FROM pg_roles WHERE
+                rolname = session_user)
+        FROM pg_database d CROSS JOIN pg_control_system()
+        WHERE datname = current_database()
+    """).fetchone()
+    if identity != (
+        config.database,
+        endpoint.database_oid,
+        endpoint.system_identifier,
+        endpoint.owner,
+        endpoint.owner,
+        endpoint.owner,
+        True,
+        True,
+    ):
+        raise ValueError("Administrator database identity refused")
 
 
 @contextlib.contextmanager
 def _admin(
     config: ServiceConfig, *, writable: bool = False
 ) -> Iterator[psycopg.Connection]:
+    # Only the administrator's private passfile may come from libpq's
+    # environment. For example, PGHOSTADDR would otherwise override DNS.
+    if any(key.startswith("PG") and key != "PGPASSFILE" for key in os.environ):
+        raise ValueError("Ambient libpq configuration refused")
+    endpoint = config.administrator
     with psycopg.connect(
+        host=endpoint.host,
+        port=endpoint.port,
+        user=endpoint.owner,
         dbname=config.database,
+        sslmode=endpoint.tls,
         connect_timeout=4,
         options="-c statement_timeout=5000 -c lock_timeout=1500",
+        sslrootcert="system" if endpoint.tls == "verify-full" else None,
     ) as db:
         if not writable:
             db.execute("SET TRANSACTION READ ONLY")
         db.execute("SET LOCAL search_path = pg_catalog, pg_temp")
-        if db.execute(
-            """
-            SELECT NOT pg_is_in_recovery() AND current_database() = %s
-              AND session_user = current_user AND pg_get_userbyid(datdba) = session_user
-              AND (SELECT rolsuper FROM pg_roles WHERE rolname = session_user)
-            FROM pg_database WHERE datname = current_database()
-        """,
-            (config.database,),
-        ).fetchone() != (True,):
-            raise ValueError
+        _require_database_identity(db, config)
         yield db
 
 
@@ -79,72 +105,41 @@ def role_checks(db: psycopg.Connection, *, deployed: bool) -> dict[str, bool]:
         SELECT rolname, rolcanlogin, NOT (
             rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
             OR EXISTS (SELECT FROM pg_auth_members WHERE r.oid IN (member, roleid))
-            OR (rolname = 'mrml_admission_service' AND EXISTS (
-                SELECT FROM pg_shdepend WHERE refclassid = 'pg_authid'::regclass
-                    AND refobjid = r.oid AND deptype = 'o'
-            ))
-        ), has_database_privilege(oid, current_database(), 'CONNECT'),
-        NOT has_database_privilege(oid, current_database(), 'CREATE,TEMP'),
-        rolpassword LIKE 'SCRAM-SHA-256$%%'
+        ), coalesce(rolpassword LIKE 'SCRAM-SHA-256$%', false)
         FROM pg_authid r
-        WHERE rolname IN ('mrml_admission_service', 'mrml_admission_owner')
+        WHERE rolname IN (
+            'mrml_runtime', 'mrml_issuer',
+            'mrml_admission_service', 'mrml_admission_owner'
+        )
     """).fetchall()
     roles = {row[0]: row[1:] for row in role_rows}
     service = roles.get(SERVICE_ROLE)
     owner = roles.get("mrml_admission_owner")
-    routines = db.execute("""
-        SELECT p.oid::regprocedure::text, n.nspname, p.prosecdef,
-            pg_get_userbyid(p.proowner)
-        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND left(n.nspname, 3) <> 'pg_'
-          AND has_function_privilege('mrml_admission_service', p.oid, 'EXECUTE')
-    """).fetchall()
-    function_names = {row[0].removeprefix("mrml_acquisition_api.") for row in routines}
     return {
         "service_login": bool(
-            service
-            and service[:4] == (deployed, True, deployed, True)
-            and (not deployed or service[4])
+            service and service[:2] == (deployed, True) and (not deployed or service[2])
         ),
-        "function_owner_no_login": bool(
-            owner and owner[:4] == (False, True, False, True)
-        ),
-        "protected_api_allowlist": function_names == _API
-        and all(
-            row[1:] == ("mrml_acquisition_api", True, "mrml_admission_owner")
-            for row in routines
-        ),
-        "no_direct_authority": db.execute(
-            """
-            SELECT NOT EXISTS (
-                SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-                    AND left(n.nspname, 3) <> 'pg_'
-                    AND CASE WHEN c.relkind = 'S' THEN
-                        has_sequence_privilege(%(service)s, c.oid,
-                            'USAGE,SELECT,UPDATE')
-                    WHEN c.relkind IN ('r','p','v','m','f') THEN
-                        has_table_privilege(%(service)s, c.oid,
-                            'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-                        OR has_any_column_privilege(%(service)s, c.oid,
-                            'SELECT,INSERT,UPDATE,REFERENCES')
-                    ELSE false END
-            ) AND NOT EXISTS (
-                SELECT FROM pg_namespace n
-                WHERE n.nspname NOT IN ('pg_catalog','information_schema')
-                    AND left(n.nspname, 3) <> 'pg_'
-                    AND (
-                        has_schema_privilege(%(service)s, n.oid, 'CREATE')
-                        OR has_schema_privilege(%(service)s, n.oid, 'USAGE')
-                            <> (n.nspname = 'mrml_acquisition_api')
-                    )
-            )
-        """,
-            {"service": SERVICE_ROLE},
-        ).fetchone()
-        == (True,),
+        "function_owner_no_login": bool(owner and owner[:2] == (False, True)),
+        "runtime_and_issuer_attributes": all(
+            roles.get(name, (None, False))[1]
+            for name in ("mrml_runtime", "mrml_issuer")
+        )
+        and roles.get("mrml_runtime", (False,))[0],
+        **catalog_checks(db, deployed=deployed),
     }
+
+
+def _scope_matches(db: psycopg.Connection, config: ServiceConfig) -> bool:
+    scopes = db.execute(
+        """
+        SELECT a.id, a.provider, a.environment, a.account_id
+        FROM mrml_authority.acquisition_service_scope m
+        JOIN public.execution_accounts a ON a.id = m.scope_id
+        WHERE m.service_name = %s
+    """,
+        (SERVICE_ROLE,),
+    ).fetchall()
+    return scopes == [(config.scope, "IG", "demo", config.account)]
 
 
 def database_checks(
@@ -156,15 +151,6 @@ def database_checks(
     if correct_revision != [(_REVISION,)]:
         return {"database_revision_0019": False}
     checks = {"database_revision_0019": True, **role_checks(db, deployed=deployed)}
-    scopes = db.execute(
-        """
-        SELECT a.id, a.provider, a.environment, a.account_id
-        FROM mrml_authority.acquisition_service_scope m
-        JOIN public.execution_accounts a ON a.id = m.scope_id
-        WHERE m.service_name = %s
-    """,
-        (SERVICE_ROLE,),
-    ).fetchall()
     operators = db.execute(
         """
         SELECT principal_id FROM mrml_authority.operator_principals
@@ -172,7 +158,7 @@ def database_checks(
     """,
         (config.scope,),
     ).fetchall()
-    checks["service_scope"] = scopes == [(config.scope, "IG", "demo", config.account)]
+    checks["service_scope"] = _scope_matches(db, config)
     checks["active_operator_principals"] = {row[0] for row in operators} == set(
         config.operators.values()
     )
@@ -195,20 +181,6 @@ def database_checks(
             OR (conrelid = 'mrml_authority.native_open_decisions'::regclass
                 AND conname = 'native_operational_decisions_disabled')
     """).fetchone() == (True,)
-    guards = db.execute("""
-        SELECT n.nspname, c.relname, t.tgname
-        FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
-        JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE t.tgenabled IN ('O','A') AND NOT t.tgisinternal
-          AND t.tgname IN ('broker_claim_successive_admission', 'refuse_native_claim',
-            'protect_native_claim_event', 'fence_native_decision')
-    """).fetchall()
-    checks["claim_and_recovery_guards"] = set(guards) == {
-        ("public", "execution_claims", "broker_claim_successive_admission"),
-        ("public", "execution_claims", "refuse_native_claim"),
-        ("public", "execution_evidence", "protect_native_claim_event"),
-        ("mrml_authority", "native_open_decisions", "fence_native_decision"),
-    }
     checks["no_operational_policy_or_approval"] = db.execute("""
         SELECT NOT EXISTS (SELECT FROM mrml_authority.mini_policy_approvals)
           AND NOT EXISTS (SELECT FROM mrml_authority.approval_mini_policies)
@@ -221,11 +193,10 @@ def database_checks(
 
 
 def activate(db: psycopg.Connection, config: ServiceConfig) -> None:
+    _require_database_identity(db, config)
     db.execute("SELECT pg_advisory_xact_lock(353510033)")
     if (
         not all(database_checks(db, config, deployed=False).values())
-        or db.execute("SELECT version_num FROM public.alembic_version").fetchall()
-        != [(_REVISION,)]
         or db.execute("""
             SELECT EXISTS (
                 SELECT FROM pg_stat_activity WHERE usename = 'mrml_admission_service'
@@ -250,10 +221,11 @@ def activate(db: psycopg.Connection, config: ServiceConfig) -> None:
 
 
 def deactivate(db: psycopg.Connection, config: ServiceConfig) -> None:
+    _require_database_identity(db, config)
     db.execute("SELECT pg_advisory_xact_lock(353510033)")
     if db.execute("SELECT version_num FROM public.alembic_version").fetchall() != [
         (_REVISION,)
-    ]:
+    ] or not _scope_matches(db, config):
         raise ValueError
     db.execute("ALTER ROLE mrml_admission_service NOLOGIN PASSWORD NULL")
     db.execute(
@@ -309,6 +281,112 @@ def _probe(config: ServiceConfig, identity: pwd.struct_passwd) -> dict[str, Any]
     if len(result.stdout) > 1024:
         raise ValueError
     return json_object(result.stdout)
+
+
+_ACCESS_PROBE = """
+import os
+import sys
+
+configuration, credentials, state, expectation = sys.argv[1:]
+files = (configuration, credentials)
+if os.access not in os.supports_effective_ids:
+    sys.exit(2)
+if expectation == "required":
+    for path in files:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        os.close(fd)
+    fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    os.close(fd)
+    allowed = os.access(state, os.R_OK | os.W_OK | os.X_OK, effective_ids=True)
+else:
+    allowed = not any(
+        os.access(path, mode, effective_ids=True)
+        for path, modes in ((configuration, (os.R_OK, os.W_OK)),
+                            (credentials, (os.R_OK, os.W_OK)),
+                            (state, (os.R_OK, os.W_OK, os.X_OK)))
+        for mode in modes
+    )
+sys.exit(0 if allowed else 1)
+"""
+
+
+def _access_probe(
+    identity: pwd.struct_passwd,
+    config: Path,
+    credentials: Path,
+    state: Path,
+    *,
+    required: bool,
+) -> str:
+    # Execute only a trusted OS interpreter, with the subject's full group list.
+    # No credential bytes are read. Permission checks include any effective ACLs.
+    try:
+        result = subprocess.run(
+            [
+                "/usr/bin/python3",
+                "-I",
+                "-B",
+                "-c",
+                _ACCESS_PROBE,
+                str(config),
+                str(credentials),
+                str(state),
+                "required" if required else "denied",
+            ],
+            user=identity.pw_uid,
+            group=identity.pw_gid,
+            extra_groups=os.getgrouplist(identity.pw_name, identity.pw_gid),
+            env={},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unverified"
+    return "unverified" if result.returncode == 2 else _status(result.returncode == 0)
+
+
+def _filesystem_access(
+    config: ServiceConfig, args: argparse.Namespace, service: pwd.struct_passwd
+) -> dict[str, str]:
+    def probe(identity: pwd.struct_passwd, *, required: bool = False) -> str:
+        # Privileged identities are explicitly outside this negative check.
+        if identity.pw_uid == 0 or (not required and identity.pw_uid == service.pw_uid):
+            return "failed"
+        return _access_probe(
+            identity,
+            args.config,
+            args.credentials,
+            config.state_directory,
+            required=required,
+        )
+
+    try:
+        operators = [probe(pwd.getpwuid(uid)) for uid in config.operators]
+        operator_status = (
+            "failed"
+            if "failed" in operators
+            else "unverified"
+            if "unverified" in operators
+            else "observed"
+        )
+    except KeyError:
+        operator_status = "unverified"
+    checks = {
+        "service_effective_access": probe(service, required=True),
+        "operators_effective_denial": operator_status,
+    }
+    for option, name in (
+        (args.runtime_user, "runtime_effective_denial"),
+        (args.unauthorized_user, "unauthorized_effective_denial"),
+    ):
+        try:
+            checks[name] = probe(pwd.getpwnam(option)) if option else "unverified"
+        except KeyError:
+            checks[name] = "unverified"
+    return checks
 
 
 def _assert_health(
@@ -400,6 +478,20 @@ def acceptance(config: ServiceConfig, args: argparse.Namespace) -> dict[str, Any
         )
     except (OSError, ValueError):
         checks["socket_boundary"] = "failed"
+    if checks["credential_mode"] == checks["private_state"] == "observed":
+        checks.update(_filesystem_access(config, args, service))
+    else:
+        checks.update(
+            dict.fromkeys(
+                (
+                    "service_effective_access",
+                    "operators_effective_denial",
+                    "runtime_effective_denial",
+                    "unauthorized_effective_denial",
+                ),
+                "unverified",
+            )
+        )
     if checks["socket_boundary"] == checks["installation_ownership"] == "observed":
         try:
             instances = {
@@ -552,6 +644,7 @@ def main() -> int:
     check.add_argument("--credentials", type=Path, default=CREDENTIALS)
     check.add_argument("--socket-gid", type=int, required=True)
     check.add_argument("--unauthorized-user")
+    check.add_argument("--runtime-user")
     check.add_argument("--previous", type=Path)
     commands.add_parser("activate")
     commands.add_parser("deactivate")
@@ -584,8 +677,12 @@ def main() -> int:
                     deactivate(db, config)
             report = {
                 "schema": "mrml-protected-role-deployment-v1",
-                "result": args.command,
+                "result": "login_enabled"
+                if args.command == "activate"
+                else "login_disabled",
             }
+            if args.command == "deactivate":
+                report["service_shutdown"] = report["remaining_sessions"] = "unverified"
         print(json.dumps(report, sort_keys=True))
         return 1 if "failed" in report.get("checks", {}).values() else 0
     except Exception:

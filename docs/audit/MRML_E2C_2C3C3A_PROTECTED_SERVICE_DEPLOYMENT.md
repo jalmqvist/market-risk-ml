@@ -31,19 +31,29 @@ a time and rejects additional accepted connections as busy. The listener
 backlog is small. Frame reads have an absolute three-second budget and writes
 are bounded. A stalled worker causes the process to exit after the request
 budget rather than dispatch overlapping work. Shutdown stops new work and
-gives the in-flight worker its remaining budget. A timeout or disconnect gives
-the client no basis to retry a potentially recorded acquisition.
+gives the in-flight worker its remaining budget.
+
+Diagnostic recording and response delivery have separate outcomes. A successful
+response confirms the service recorded the returned evidence identities.
+An uncertain recording retains a private pending marker and blocks acquisition.
+A committed recording can also lose its client response after the service has
+removed the marker. In that case the immutable evidence is still present.
+A missing response never authorizes an automatic retry. Before any subsequent
+operator-authorized acquisition, have the owner independently inspect the
+appropriate committed native evidence and any private marker for the original
+intent and request. Preserve historical markers and operational account holds.
 
 Health never calls IG. The example unit starts offline and inspects credential
 metadata only. Offline acquisition is refused before database or IG work.
 In diagnostic mode the entry point calls only the existing
 `ProtectedNativeAcquisitionService`, which uses the fixed IG demo gateway
-and EUR/USD Mini. Production clock-quality remains unset. The server checks
-database identity and observes a scoped admission hold before collecting.
-The exact configured account and scope must match the committed intent
-resolver before IG authentication. A null hold lookup can also indicate no
-mapping, so the owner checks the mapping independently. The diagnostic
-acquisition holds no account-wide admission authority.
+and EUR/USD Mini. Production clock-quality remains unset. Diagnostic health
+reports `pending` when the service can see an unresolved hold and `unavailable`
+when the database check fails. `no_visible_hold` means the scoped lookup
+returned null. A missing or mismatched mapping can produce that value, so
+the owner verifies scope separately. Before any IG authentication, the
+committed intent resolver must independently match the exact account, scope
+and operator principal. Diagnostic acquisition carries no admission authority.
 
 ```sh
 /opt/mrml-admission/bin/python -I -B -m mrml.data.protected_service health
@@ -71,9 +81,9 @@ operator identities.
    `python3 -m venv --copies` and pip with a reviewed local wheelhouse
    (`--no-index --find-links`). Keep system site packages disabled.
    Remove a venv-generated `lib64 -> lib` compatibility link in the new
-   installation if present and verify the installed interpreter and imports
-   still work. The tree check expects regular files and directories with
-   root ownership and no group or world write access. Write the reviewed
+   installation if present. Verify ownership and write protection using the
+   independent pre-execution procedure below before running the installed
+   interpreter or service. Write the reviewed
    40-character commit followed by a newline to root-owned, read-only
    `/opt/mrml-admission/REVISION`. This is an administrator-attested
    installation revision, backed by review of the wheel and dependency
@@ -82,7 +92,8 @@ operator identities.
    mode 0750. Populate `service.json` using the example and install it as
    root with service group and mode 0640. Set the exact reviewed demo account,
    execution account scope UUID, operator UID-to-principal map, database
-   connection, reviewed install revision and canonical diagnostic policy.
+   connection, independently reviewed administrator endpoint and PostgreSQL
+   identity, reviewed install revision and canonical diagnostic policy.
    Use `encode_policy` and `policy_digest` from the native evidence contract
    on the reviewed diagnostic policy. The JSON string must contain the exact
    canonical policy bytes. A diagnostic policy file grants no publication,
@@ -140,17 +151,76 @@ files, limited capabilities, resource ceilings and disabled core dumps.
 Unix and IP sockets remain available for PostgreSQL, DNS and IG demo HTTPS.
 The service does not inherit operator Python or PostgreSQL settings.
 
+### Independent installation check before execution
+
+In a trusted root terminal, with installation and unit changes stopped, use
+the operating system's tools before invoking any installed MRML module as
+root or starting the protected service. For the standard installation path,
+inspect the directory chain and reject any non-root-owned, group-writable,
+world-writable, symbolic-link or irregular entry. If using another path,
+check every ancestor of that path as well.
+
+```sh
+set -eu
+for directory in / /opt /opt/mrml-admission; do
+  test -d "$directory"
+  test ! -L "$directory"
+  bad=$(/usr/bin/find -P "$directory" -maxdepth 0 \
+    \( ! -uid 0 -o -perm /022 \) -print -quit)
+  test -z "$bad"
+done
+bad=$(/usr/bin/find -P /opt/mrml-admission \
+  \( ! -uid 0 -o -perm /022 -o ! \( -type d -o -type f \) \) -print -quit)
+test -z "$bad"
+```
+
+On Linux the POSIX ACL effective mask is reflected in the file group mode
+bits, so a named ACL cannot grant effective write access past this check.
+Review the installed unit and executable path against the approved wheel
+and dependencies. After the independent check succeeds, verify the installed
+interpreter and imports. The acceptance command repeats the tree check.
+
 ## PostgreSQL owner procedure
 
-Use an administrator connection to the exact 0019 database. The commands
-below invoke the installed module from a root terminal. Select the reviewed
-PostgreSQL owner connection through normal libpq administrator configuration,
-such as a private passfile or peer access. The admin tool checks the database,
-writable primary and database-owning superuser before evaluating or changing
-the role. Service transport supports literal loopback with an explicit
-`sslmode=disable` or verified TLS with `sslmode=verify-full` and the system
-trust store. The installed libpq must support `sslrootcert=system` for the
-TLS configuration. Remote PostgreSQL transport and trust require separate review.
+Use an administrator connection to the exact 0019 database. The separately
+configured `administrator` object pins its host (TCP hostname/IP or absolute
+Unix socket directory), port, SSL mode, database-owning superuser, PostgreSQL
+cluster system identifier and database OID. Its database name comes from
+`database.name`. The client rejects ambient libpq `PG*` settings other than
+the administrator's private `PGPASSFILE`. For a TCP administrator use that
+passfile when needed. A local administrator may instead use a separately
+reviewed peer-authenticated Unix socket. The protected service retains its
+own separate SCRAM credential and configured endpoint.
+
+During the initial 3C.3B inventory, independently identify the intended
+PostgreSQL process and endpoint from the reviewed local deployment. For
+Docker verify the intended container and published port, and compare the
+identity returned from inside that container with the result from the reviewed
+administrator endpoint. Connect explicitly with the operating system's
+`psql -X` from the trusted owner terminal, specifying the reviewed host or
+socket directory, port, owner and database. Clear unrelated libpq environment
+settings and use the reviewed SSL setting. Observe these values in a read-only
+transaction and record the cluster identifier and database OID privately.
+
+```sql
+BEGIN READ ONLY;
+SELECT system_identifier::text, d.oid, current_database(), session_user,
+       current_user, pg_get_userbyid(d.datdba), pg_is_in_recovery()
+FROM pg_control_system(), pg_database d
+WHERE d.datname = current_database();
+SELECT version_num FROM public.alembic_version;
+ROLLBACK;
+```
+
+Review the exact account scope independently. Populate the protected config
+from the reviewed observations. Activation and deactivation verify the
+endpoint, cluster identifier, database OID, database name, owner, primary,
+revision and the configured scope before changing the role. The shared
+acceptance report emits only check statuses. The service transport supports
+literal loopback with an explicit `sslmode=disable` or verified TLS with
+`sslmode=verify-full` and the system trust store. The installed libpq must
+support `sslrootcert=system` for TLS. Remote PostgreSQL transport and trust
+require separate review.
 
 1. Stop the diagnostic socket and service if present. Inventory all known
    current and historical service state directories before enabling the
@@ -198,9 +268,17 @@ local all   mrml_admission_service               reject
    of this isolation. Owner inventory validates effective grants on the
    reviewed database. It cannot certify network and HBA ordering.
 5. The administrator explicitly runs `activate`. It validates the 0019
-   role and function allowlist, account mapping, principals, current holds
-   and guard inventory, and grants only LOGIN and database CONNECT in one
-   transaction. The function owner remains NOLOGIN. Check authentication
+   role and account mapping, principals, current holds and guard inventory.
+   The catalog comparison uses the staged 0019 baseline from the released
+   migrations and unchanged provisioner. It checks component ACLs including
+   PUBLIC, grant options, protected-role ownership, routine owners, security
+   and configuration settings, source digests and exact trigger bindings.
+   The routine digests include both original-XID recovery fences. Activation
+   grants only LOGIN and target database CONNECT in one transaction. The
+   only permitted deployed ACL difference is that service CONNECT grant.
+   The comparison normalizes the three recovery API owner's redundant
+   EXECUTE self-grants, which the staged provisioner removes on reapplication
+   while preserving ownership. The function owner remains NOLOGIN. Check authentication
    separately from the service OS identity using a bounded terminal
    `psql -X -W` with the reviewed host/database and service user, checking
    `session_user`, `current_user` and `pg_is_in_recovery()`. Enter the
@@ -212,9 +290,10 @@ local all   mrml_admission_service               reject
 
 For deactivation, run `systemctl stop mrml-admission.socket mrml-admission.service`
 and allow the service to stop before running `deactivate`. It sets NOLOGIN, revokes target CONNECT and clears the
-SCRAM verifier. As owner verify zero existing service sessions in
-`pg_stat_activity`. Existing sessions can outlive a login change and require
-separate reviewed termination if they have not exited. Preserve the private
+SCRAM verifier. A `login_disabled` result leaves both service shutdown and
+remaining sessions unverified. As owner verify zero existing service
+sessions in `pg_stat_activity`. Existing sessions can outlive a login change
+and require separate reviewed termination if they have not exited. Preserve the private
 state and journal and retain HBA denials.
 
 ### Committed diagnostic intent
@@ -247,14 +326,20 @@ service. Use an operator's own terminal to exercise `health`. As root use the
 administrator command below to check the installation tree, credential
 metadata, service identity, socket boundary, all mapped operator peers,
 local marker status, and owner-side database and authority inventory.
-Supply an unlisted non-root test identity with socket group access for the
-SO_PEERCRED refusal check. A kernel-denied socket connection is a separate
+Supply the ordinary runtime OS identity and an unlisted non-root test
+identity. The report probes effective credential and state access as the
+service, each mapped operator, runtime and unauthorized identity, using their
+actual Linux group sets. The probes open required files without reading them,
+and test effective permission denials, including POSIX ACL effects. Missing
+identities or unsupported probes are unverified. Supply socket group access
+to the unlisted test identity for the SO_PEERCRED refusal check. A kernel-denied socket connection is a separate
 negative check and cannot pass this peer check.
 
 ```sh
 umask 077
 /opt/mrml-admission/bin/python -I -B -m mrml.data.protected_service_admin \
-  check --socket-gid REVIEWED_CLIENT_GID --unauthorized-user REVIEWED_TEST_USER \
+  check --socket-gid REVIEWED_CLIENT_GID --runtime-user REVIEWED_RUNTIME_USER \
+  --unauthorized-user REVIEWED_TEST_USER \
   > /private/offline-before.json
 ```
 
@@ -265,7 +350,9 @@ after. It does not restart the unit, use the protected password or issue an
 acquisition. Reports distinguish `observed`, `failed` and `unverified`.
 Review unavailable peer or restart observations and separately record the
 HBA and password-authentication evidence. Keep reports outside the repository.
-The offline report alone is insufficient to accept 3C.3B.
+Actual systemd-managed startup, effective Linux identity, HBA ordering,
+service password authentication and an observed offline restart are mandatory
+for 3C.3B. The offline report alone is insufficient for acceptance.
 
 ## Clock-quality investigation
 

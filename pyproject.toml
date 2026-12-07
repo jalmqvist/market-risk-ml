@@ -49,3 +49,6 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = ["mrml.contracts", "mrml.contracts.*"]
 strict = true
+
+[tool.setuptools.package-data]
+"mrml.data" = ["_protected_service_inventory_0019.txt"]

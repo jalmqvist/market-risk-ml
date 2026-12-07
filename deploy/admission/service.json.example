@@ -10,5 +10,13 @@
   "operators": {"1001": "REVIEWED_OPERATOR_PRINCIPAL_UUID"},
   "policy": "CANONICAL_DIAGNOSTIC_POLICY_ASCII",
   "policy_digest": "CANONICAL_POLICY_SHA256",
-  "database": {"name": "mrml", "host": "127.0.0.1", "port": 5432, "sslmode": "disable"}
+  "database": {"name": "mrml", "host": "127.0.0.1", "port": 5432, "sslmode": "disable"},
+  "administrator": {
+    "host": "127.0.0.1",
+    "port": 5432,
+    "sslmode": "disable",
+    "owner": "REVIEWED_DATABASE_OWNER",
+    "system_identifier": "REVIEWED_CLUSTER_SYSTEM_IDENTIFIER",
+    "database_oid": 0
+  }
 }
