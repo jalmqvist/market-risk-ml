@@ -12,6 +12,42 @@ _API = (
 )
 
 
+_WRITER = (
+    "mrml_acquisition_api.write_native_open(uuid, uuid, uuid, uuid, uuid, uuid, text, "
+    "uuid, uuid, timestamptz, timestamptz, timestamptz, text)"
+)
+_WRITER_ANCHOR = (
+    "            -- The canonical record's DB timestamp is the decision anchor."
+)
+_WRITER_FENCE = """            PERFORM mrml_authority.require_original_native_hold(
+                wanted_scope, target, principal, decision, claim, capture
+            );
+
+"""
+
+
+def _replace_writer_fence(*, install: bool) -> None:
+    # Preserve the reviewed 0018 routine and its ACL. Fail the migration if
+    # the expected insertion point is missing or ambiguous.
+    original = _WRITER_ANCHOR if install else _WRITER_FENCE + _WRITER_ANCHOR
+    replacement = _WRITER_FENCE + _WRITER_ANCHOR if install else _WRITER_ANCHOR
+    op.execute(f"""
+        DO $migration$
+        DECLARE definition text := pg_get_functiondef('{_WRITER}'::regprocedure);
+        BEGIN
+            IF length(definition) - length(replace(definition, $anchor$
+{original}$anchor$, '')) <> length($anchor$
+{original}$anchor$) THEN
+                RAISE EXCEPTION 'Unexpected native guarded writer definition';
+            END IF;
+            EXECUTE replace(definition, $anchor$
+{original}$anchor$, $replacement$
+{replacement}$replacement$);
+        END;
+        $migration$;
+    """)
+
+
 def upgrade() -> None:
     if op.get_context().dialect.name != "postgresql":
         return
@@ -38,7 +74,7 @@ def upgrade() -> None:
             recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             actor name NOT NULL DEFAULT session_user,
             original_xact_status text CHECK (
-                original_xact_status IN ('committed', 'aborted', 'in progress')
+                original_xact_status IN ('committed', 'aborted')
             ),
             primary_snapshot_sha256 text,
             marker_snapshot_sha256 text,
@@ -49,8 +85,11 @@ def upgrade() -> None:
                 (administrator IS NOT NULL AND reason IS NOT NULL)),
             CHECK (state NOT IN ('not_committed', 'cleared')
                 OR original_xact_status IS NOT DISTINCT FROM 'aborted'),
+            CHECK (state NOT IN ('not_committed', 'cleared')
+                OR primary_snapshot_sha256 IS NULL),
             CHECK (state <> 'committed' OR (
-                primary_snapshot_sha256 IS NOT NULL
+                original_xact_status IS DISTINCT FROM 'aborted'
+                AND primary_snapshot_sha256 IS NOT NULL
                 AND primary_snapshot_sha256 IS NOT DISTINCT FROM marker_snapshot_sha256
             ))
         );
@@ -60,6 +99,26 @@ def upgrade() -> None:
         CREATE TRIGGER immutable_recovery_events BEFORE UPDATE OR DELETE OR TRUNCATE
             ON mrml_authority.native_recovery_events FOR EACH STATEMENT
             EXECUTE FUNCTION public.mrml_execution_immutable();
+
+        CREATE FUNCTION mrml_authority.require_recovery_transaction(mutating boolean)
+        RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+        BEGIN
+            IF pg_is_in_recovery()
+                OR current_setting('transaction_isolation') <> 'read committed'
+                OR (mutating AND (
+                    current_setting('transaction_read_only') <> 'off'
+                    OR current_setting('synchronous_commit') <> 'on'
+                ))
+            THEN
+                RAISE EXCEPTION 'Unsupported native recovery transaction configuration';
+            END IF;
+        END;
+        $$;
+
+        CREATE FUNCTION mrml_authority.native_xact_status(original xid8) RETURNS text
+        LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+            SELECT pg_xact_status(original)
+        $$;
 
         CREATE FUNCTION mrml_authority.native_hold_state(target uuid) RETURNS text
         LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
@@ -142,8 +201,8 @@ def upgrade() -> None:
             hold uuid := (context->>'hold')::uuid;
             field text;
         BEGIN
+            PERFORM mrml_authority.require_recovery_transaction(true);
             IF NOT mrml_authority.scoped_native_recovery(scope)
-                OR current_setting('synchronous_commit') <> 'on'
                 OR context->'version' IS DISTINCT FROM '4'::jsonb
                 OR context->>'service' IS DISTINCT FROM session_user::text
                 OR context->>'xid' IS DISTINCT FROM original::text
@@ -207,55 +266,66 @@ def upgrade() -> None:
         CREATE FUNCTION mrml_acquisition_api.inspect_native_hold(
             wanted_scope uuid, target uuid
         )
-        RETURNS jsonb LANGUAGE sql SECURITY DEFINER
+        RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
         SET search_path = pg_catalog, pg_temp AS $$
-            SELECT jsonb_build_object(
-                'context', h.request_context,
-                'state', mrml_authority.native_hold_state(h.id)
-            )
-            FROM mrml_authority.native_recovery_holds h
-            WHERE mrml_authority.scoped_native_recovery(wanted_scope)
-                AND h.scope_id = wanted_scope AND h.service_name = session_user
-                AND (h.id = target OR (
-                    target IS NULL
-                    AND mrml_authority.native_hold_state(h.id) <> 'cleared'
-                ))
+        BEGIN
+            PERFORM mrml_authority.require_recovery_transaction(false);
+            RETURN (
+                SELECT jsonb_build_object(
+                    'context', h.request_context,
+                    'state', mrml_authority.native_hold_state(h.id)
+                )
+                FROM mrml_authority.native_recovery_holds h
+                WHERE mrml_authority.scoped_native_recovery(wanted_scope)
+                    AND h.scope_id = wanted_scope AND h.service_name = session_user
+                    AND (h.id = target OR (
+                        target IS NULL
+                        AND mrml_authority.native_hold_state(h.id) <> 'cleared'
+                    ))
+            );
+        END;
+        $$;
+
+        CREATE FUNCTION mrml_authority.require_original_native_hold(
+            scope uuid, intent uuid, principal uuid, decision uuid, claim uuid,
+            capture mrml_authority.native_evidence
+        ) RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+        BEGIN
+            PERFORM mrml_authority.lock_account(scope);
+            IF NOT mrml_authority.scoped_native_recovery(scope) OR NOT EXISTS (
+                SELECT FROM mrml_authority.native_recovery_holds h
+                WHERE h.scope_id = scope AND h.original_xid = pg_current_xact_id()
+                    AND h.service_name = session_user
+                    AND mrml_authority.native_hold_state(h.id) = 'pending'
+                    AND h.request_context @> jsonb_build_object(
+                        'intent', intent, 'principal', principal, 'decision', decision,
+                        'claim', claim, 'attestation', capture.id,
+                        'acquisition', capture.acquisition_id,
+                        'request', capture.request_id,
+                        'session', capture.session_id, 'sha256', capture.evidence_sha256
+                    )
+            ) THEN
+                RAISE EXCEPTION 'Native write requires original held transaction';
+            END IF;
+        END;
         $$;
 
         CREATE FUNCTION mrml_authority.fence_native_decision() RETURNS trigger
         LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         DECLARE
-            h mrml_authority.native_recovery_holds%ROWTYPE;
             capture mrml_authority.native_evidence%ROWTYPE;
             row_xid xid;
         BEGIN
-            PERFORM mrml_authority.lock_account(NEW.scope_id);
-            SELECT * INTO h FROM mrml_authority.native_recovery_holds
-            WHERE scope_id = NEW.scope_id AND original_xid = pg_current_xact_id();
+            SELECT * INTO STRICT capture
+            FROM mrml_authority.native_evidence WHERE id = NEW.native_id;
+            PERFORM mrml_authority.require_original_native_hold(
+                NEW.scope_id, NEW.intent_id, NEW.principal_id,
+                NEW.id, NEW.claim_id, capture
+            );
             SELECT xmin INTO row_xid
             FROM mrml_authority.native_open_decisions WHERE id = NEW.id;
-            SELECT * INTO capture
-            FROM mrml_authority.native_evidence WHERE id = NEW.native_id;
-            IF NOT mrml_authority.scoped_native_recovery(NEW.scope_id)
-                OR h.id IS NULL OR h.service_name <> session_user
-                OR mrml_authority.native_hold_state(h.id) <> 'pending'
-                OR row_xid IS DISTINCT FROM h.original_xid::xid
-                OR (h.request_context->>'intent')::uuid IS DISTINCT FROM NEW.intent_id
-                OR (h.request_context->>'principal')::uuid
-                    IS DISTINCT FROM NEW.principal_id
-                OR (h.request_context->>'decision')::uuid IS DISTINCT FROM NEW.id
-                OR (h.request_context->>'claim')::uuid IS DISTINCT FROM NEW.claim_id
-                OR (h.request_context->>'attestation')::uuid
-                    IS DISTINCT FROM NEW.native_id
-                OR (h.request_context->>'acquisition')::uuid
-                    IS DISTINCT FROM capture.acquisition_id
-                OR (h.request_context->>'request')::uuid
-                    IS DISTINCT FROM capture.request_id
-                OR (h.request_context->>'session')::uuid
-                    IS DISTINCT FROM capture.session_id
-                OR h.request_context->>'sha256' IS DISTINCT FROM capture.evidence_sha256
-            THEN
-                RAISE EXCEPTION 'Native write requires original held transaction';
+            IF row_xid IS DISTINCT FROM pg_current_xact_id()::xid THEN
+                RAISE EXCEPTION 'Native write requires the top-level held transaction';
             END IF;
             RETURN NULL;
         END;
@@ -276,6 +346,7 @@ def upgrade() -> None:
             actual text;
             transaction_status text;
         BEGIN
+            PERFORM mrml_authority.require_recovery_transaction(true);
             IF NOT mrml_authority.scoped_native_recovery(wanted_scope) THEN
                 RAISE EXCEPTION 'Native recovery scope unavailable';
             END IF;
@@ -287,37 +358,50 @@ def upgrade() -> None:
             WHERE id = target AND scope_id = wanted_scope
                 AND service_name = session_user;
             previous := mrml_authority.native_hold_state(h.id);
-            transaction_status := pg_xact_status(h.original_xid);
-            IF transaction_status = 'in progress' THEN
-                RETURN 'pending';
-            END IF;
             IF previous IN ('cleared', 'conflict') THEN
                 RETURN previous;
             END IF;
-            IF context IS NULL THEN
-                outcome := 'unverifiable';
-            ELSIF context IS DISTINCT FROM h.request_context THEN
+            transaction_status := mrml_authority.native_xact_status(h.original_xid);
+            IF transaction_status = 'in progress' THEN
+                RETURN 'pending';
+            END IF;
+            actual := mrml_acquisition_api.read_native_open(
+                (h.request_context->>'decision')::uuid, wanted_scope,
+                (h.request_context->>'intent')::uuid,
+                (h.request_context->>'principal')::uuid,
+                (h.request_context->>'claim')::uuid,
+                (h.request_context->>'attestation')::uuid,
+                (h.request_context->>'acquisition')::uuid,
+                (h.request_context->>'request')::uuid,
+                (h.request_context->>'session')::uuid,
+                h.request_context->>'sha256'
+            );
+            IF (context IS NOT NULL AND context IS DISTINCT FROM h.request_context)
+                OR (previous = 'not_committed' AND transaction_status = 'committed')
+                OR (actual IS NOT NULL AND (
+                    transaction_status = 'aborted' OR previous = 'not_committed'
+                ))
+                OR (actual IS NULL AND (
+                    previous = 'committed'
+                    OR mrml_authority.native_hold_has_history(h.request_context)
+                ))
+            THEN
                 outcome := 'conflict';
+            ELSIF context IS NULL THEN
+                outcome := 'unverifiable';
+            ELSIF actual IS NOT NULL THEN
+                outcome := CASE WHEN expected IS NULL THEN 'unverifiable'
+                    WHEN expected COLLATE "C" = actual COLLATE "C" THEN 'committed'
+                    ELSE 'conflict' END;
+            ELSIF transaction_status = 'aborted' THEN
+                outcome := 'not_committed';
             ELSE
-                actual := mrml_acquisition_api.read_native_open(
-                    (context->>'decision')::uuid, wanted_scope,
-                    (context->>'intent')::uuid,
-                    (context->>'principal')::uuid, (context->>'claim')::uuid,
-                    (context->>'attestation')::uuid, (context->>'acquisition')::uuid,
-                    (context->>'request')::uuid, (context->>'session')::uuid,
-                    context->>'sha256'
-                );
-                IF actual IS NOT NULL THEN
-                    outcome := CASE WHEN expected IS NULL THEN 'unverifiable'
-                        WHEN expected COLLATE "C" = actual COLLATE "C" THEN 'committed'
-                        ELSE 'conflict' END;
-                ELSIF mrml_authority.native_hold_has_history(context) THEN
-                    outcome := 'conflict';
-                ELSIF transaction_status = 'aborted' THEN
-                    outcome := 'not_committed';
-                ELSE
-                    outcome := 'unverifiable';
-                END IF;
+                outcome := 'unverifiable';
+            END IF;
+            IF outcome = 'unverifiable'
+                AND previous IN ('committed', 'not_committed')
+            THEN
+                RETURN previous;
             END IF;
             IF previous <> outcome THEN
                 INSERT INTO mrml_authority.native_recovery_events
@@ -339,9 +423,8 @@ def upgrade() -> None:
         DECLARE
             h mrml_authority.native_recovery_holds%ROWTYPE;
         BEGIN
-            IF pg_is_in_recovery()
-                OR current_setting('synchronous_commit') <> 'on'
-                OR length(btrim(coalesce(reviewed_by, ''))) NOT BETWEEN 1 AND 128
+            PERFORM mrml_authority.require_recovery_transaction(true);
+            IF length(btrim(coalesce(reviewed_by, ''))) NOT BETWEEN 1 AND 128
                 OR length(btrim(coalesce(review_reason, ''))) NOT BETWEEN 12 AND 1000
                 OR NOT EXISTS (
                     SELECT FROM pg_database WHERE datname = current_database()
@@ -356,7 +439,8 @@ def upgrade() -> None:
             FROM mrml_authority.native_recovery_holds WHERE id = target;
             PERFORM mrml_authority.lock_account(h.scope_id);
             IF mrml_authority.native_hold_state(h.id) <> 'not_committed'
-                OR pg_xact_status(h.original_xid) IS DISTINCT FROM 'aborted'
+                OR mrml_authority.native_xact_status(h.original_xid)
+                    IS DISTINCT FROM 'aborted'
                 OR mrml_authority.native_hold_has_history(h.request_context)
             THEN
                 RAISE EXCEPTION 'Native recovery hold is not eligible for clearance';
@@ -371,12 +455,18 @@ def upgrade() -> None:
 
         REVOKE ALL ON FUNCTION
             mrml_authority.native_hold_state(uuid),
+            mrml_authority.require_recovery_transaction(boolean),
+            mrml_authority.native_xact_status(xid8),
+            mrml_authority.require_original_native_hold(
+                uuid, uuid, uuid, uuid, uuid, mrml_authority.native_evidence
+            ),
             mrml_authority.native_hold_has_history(jsonb),
             mrml_authority.scoped_native_recovery(uuid),
             mrml_authority.fence_native_decision(),
             mrml_authority.clear_native_hold(uuid, text, text)
         FROM PUBLIC;
     """)
+    _replace_writer_fence(install=True)
     for signature in _API:
         op.execute(
             f"REVOKE ALL ON FUNCTION mrml_acquisition_api.{signature} FROM PUBLIC"
@@ -398,7 +488,13 @@ def downgrade() -> None:
     """)
     for signature in _API:
         op.execute(f"DROP FUNCTION mrml_acquisition_api.{signature}")
+    _replace_writer_fence(install=False)
     op.execute("""
+        DROP FUNCTION mrml_authority.require_recovery_transaction(boolean);
+        DROP FUNCTION mrml_authority.native_xact_status(xid8);
+        DROP FUNCTION mrml_authority.require_original_native_hold(
+            uuid, uuid, uuid, uuid, uuid, mrml_authority.native_evidence
+        );
         DROP FUNCTION mrml_authority.native_hold_state(uuid);
         DROP FUNCTION mrml_authority.native_hold_has_history(jsonb);
         DROP FUNCTION mrml_authority.scoped_native_recovery(uuid);

@@ -350,7 +350,11 @@ DO $$ BEGIN
             primary_snapshot_sha256, marker_snapshot_sha256)
             ON mrml_authority.native_recovery_events TO mrml_admission_owner;
         GRANT EXECUTE ON FUNCTION mrml_authority.native_hold_state(uuid),
-            mrml_authority.native_hold_has_history(jsonb), mrml_authority.scoped_native_recovery(uuid)
+            mrml_authority.native_hold_has_history(jsonb), mrml_authority.scoped_native_recovery(uuid),
+            mrml_authority.require_recovery_transaction(boolean), mrml_authority.native_xact_status(xid8),
+            mrml_authority.require_original_native_hold(
+                uuid, uuid, uuid, uuid, uuid, mrml_authority.native_evidence
+            )
             TO mrml_admission_owner;
 
         ALTER FUNCTION mrml_acquisition_api.establish_native_hold(jsonb, xid8, integer)

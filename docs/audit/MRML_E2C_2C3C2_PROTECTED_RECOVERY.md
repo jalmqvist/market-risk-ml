@@ -36,9 +36,10 @@ attributed identity and reason.
    the committed context and pending state before the original transaction
    proceeds. A failed or uncertain establishment stops the original attempt.
 3. On the original connection, take the account lock through the existing
-   authority path and stage the same protected writes. The native decision
-   insert trigger requires the matching pending hold, full current transaction
-   ID and original request identities, even for direct use of the 0018 writer.
+   authority path. Revision 0019 replaces the guarded writer in place to
+   verify the pending hold, full current transaction ID and original request
+   identities before inserting a reservation, claim event or claim. The
+   final native decision trigger independently checks the same bindings.
    The inserted tuple's `xmin` must match the low bits of that full ID. A
    write inside a savepoint or exception subtransaction uses a subtransaction
    ID and fails the fence. A failed top-level write aborts the transaction.
@@ -60,7 +61,17 @@ attributed identity and reason.
    API call. Recovery never invokes admission, obtains new broker evidence,
    or uses primary readback to generate its expected snapshot.
 
-The account row lock serializes establishment, protected authority writes,
+`native_open_inputs()` remains a scoped eligibility read under the account
+lock. It can characterize current inputs without a hold and conveys no write
+authority. The original transaction must meet both the eligibility rules and
+the guarded writer fence. Standalone diagnostic native evidence recording
+continues to use its existing API.
+
+The protected SQL APIs require READ COMMITTED on the current primary.
+Establishment, recovery-event recording and clearance require a writable
+transaction with `synchronous_commit = on`. Inspection permits READ ONLY
+and has no synchronous-commit requirement. The worker preserves the
+write configuration through COMMIT. The account row lock serializes establishment, protected authority writes,
 recovery classification and clearance. SQL after obtaining that lock uses
 READ COMMITTED snapshots. The protocol releases the lock before the
 worker performs any other broker or operator interaction. While writing,
@@ -72,20 +83,28 @@ original transaction.
 | State | Evidence and consequence |
 | --- | --- |
 | `pending` | A durable hold exists and the outcome is unresolved. A live original transaction, including one that has not taken the account lock, cannot be classified as rolled back. Lock timeout leaves the prior state in effect. |
-| `committed` | Original context matches and the fifteen-record primary snapshot exactly equals the retained bytes. The hold remains pending the 2C.4 reconciliation lifecycle. |
+| `committed` | Original context matches and the fifteen-record primary snapshot exactly equals the retained bytes. The XID reports commit or its historical status is unavailable. The hold remains pending the 2C.4 reconciliation lifecycle. |
 | `not_committed` | PostgreSQL reports the full original XID aborted. Under the account lock, there is no corresponding decision, native evidence, claim, reservation or claim event, including partial records found by original IDs and authority relationships. The hold still excludes admission. |
-| `conflict` | The marker disagrees with durable request context or exact readback, or partial authority history prevents a conclusion. The state is retained for separate review. |
+| `conflict` | Context, snapshot, transaction status, or corresponding authority history contradicts the expected or previously verified outcome. Any authority history under a reported abort is conflicting, including an exact snapshot. |
 | `unverifiable` | The original context or expected snapshot is unavailable, or transaction evidence is insufficient. New observations can establish a verified result when original evidence becomes available. |
 | `cleared` | The database owner explicitly cleared a verified abort. The hold and event history, original identities and prior authority records remain intact. |
 
-Current state is derived from the latest event revision, or from the original
-hold when it has no events. A negative decision lookup alone proves nothing.
-Non-commit requires both the primary's reported abort and the exclusion of
-matching and conflicting history. A transaction that ended without an
-authoritative abort status remains unresolved if it produced no exact readback.
-A prepared transaction is still potentially active. If PostgreSQL has discarded
-transaction status for an old XID, ordinary non-commit clearance is unavailable
-even when an earlier observation found an abort.
+The hold starts at `pending`. Recovery can append `unverifiable`,
+`committed`, `not_committed` or `conflict` from `pending` or
+`unverifiable`. An active original XID returns pending without appending an
+event. An identical result does not append another event. Once committed or
+not committed is verified, missing local context or unavailable old XID
+status leaves that verified fact in effect. Contradictory evidence appends
+`conflict` and preserves the earlier verified event in history. Only
+`not_committed` can transition to `cleared`, through the owner API.
+`conflict` and `cleared` are terminal for these APIs.
+
+Primary visibility of the exact immutable write set proves commitment when
+PostgreSQL has discarded the historical XID status. An authoritative abort
+and absence of corresponding or conflicting authority history are both
+required for non-commit. An absent row, unavailable XID status or prepared
+transaction cannot establish non-commit. A previously verified abort cannot
+be cleared once authoritative abort status is unavailable.
 
 The database-owning administrator can execute
 `mrml_authority.clear_native_hold(uuid, text, text)` on the writable primary
@@ -108,8 +127,9 @@ authority to reuse the original attempt.
   honoring the fsync and rename guarantees.
 - If the admission commits before acknowledgement or outcome recording, the
   restarted worker compares the original marker to the writable primary.
-  Missing, inaccessible or corrupt context never permits clearance. A journal
-  or primary outage stops recovery. A recovery commit error leaves the hold
+  Missing, inaccessible or corrupt context cannot establish a new verified
+  outcome. Clearance of a previously verified abort still requires the live
+  database rechecks. A journal or primary outage stops recovery. A recovery commit error leaves the hold
   active, whether or not its observation reached disk.
 - After verified administrative clearance, the private marker remains until a
   separate disposition operation independently verifies the same cleared hold
@@ -134,12 +154,32 @@ full transaction IDs are cluster-local. The exact snapshot survives principal
 or policy retirement because the readback excludes their mutable retirement
 fields. A missing scope mapping instead prevents protected readback.
 
+## Marker locking
+
+The original worker keeps its existing directory lock from acquisition
+through snapshot persistence and recovery, and calls the recovery helper
+without taking that lock again. It requires the retained snapshot even when
+the journal already contains a verified result. Standalone restart recovery
+and marker disposition acquire the same nonblocking exclusive directory
+lock. An independent directory can observe the database hold and pending XID
+but cannot read a marker it does not have.
+
+When present, the marker is opened without following links and the file's
+owner, mode and inode are checked. Recovery holds the file lock through
+database readback and outcome commitment. It checks the pathname's inode
+before the recovery commit and again before returning. Historical readback
+also holds its file lock across the primary read and rechecks the inode.
+Disposition keeps the file and directory locks through validation and
+archival and verifies the archive and pending names still refer to the
+validated inode before unlinking the pending name.
+
 ## Effective privilege inventory
 
 The service gains only three named EXECUTE grants in the existing acquisition
 API schema, for ten protected signatures in total. The staged function owner
 owns those APIs and receives SELECT plus column-limited INSERT on the new
-ledgers and EXECUTE on the three internal query helpers. The administrator
+ledgers and EXECUTE on the internal hold queries, transaction checks and
+writer fence. The administrator
 owns the ledgers, immutability and writer-fence triggers and clearance function.
 Runtime, issuer and service have no direct recovery ledger access, clearance
 EXECUTE or authority to bypass the fence. Reprovisioning removes stale grants,
@@ -153,7 +193,9 @@ readback, independent directories with competing account attempts, direct
 writer calls with absent or copied attempt authority, failed savepoint writes,
 freshness under lock contention, original-XID liveness, uncertain hold and
 admission commits, snapshot fsync failure, recovery commit interruption and
-restart, marker loss and conflict, privilege cleanup, clearance rollback,
+restart, loss of a previously verified marker, conflicting XID status and
+exact authority history, discarded status, direct SQL transaction settings,
+marker replacement and lock contention, privilege cleanup, clearance rollback,
 and interrupted local archival. These tests substitute only synthetic
 evidence and the reviewed test clock bounds, and bypass structural barriers
 only inside the appropriate disposable fixtures.

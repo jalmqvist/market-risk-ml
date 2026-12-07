@@ -23,6 +23,7 @@ from mrml.data._admission_recovery import (
     establish_account_hold,
     establish_pending,
     recover_account_hold,
+    recover_locked_account_hold,
     retain_expected,
 )
 from mrml.data.ig_mini_risk import MiniDiagnosticClock, MiniRiskPolicy
@@ -229,13 +230,18 @@ class ParkedNativeAdmission(ProtectedNativeAcquisitionService):
                 transaction.commit()
             except (OSError, SQLAlchemyError, psycopg.Error):
                 conn.invalidate()
-        if self.recover(identity.scope_id) != "committed":
+        if self._recover_original(identity.scope_id) != "committed":
             raise AdmissionRecoveryPending("Native admission requires account recovery")
         return AcquisitionIdentity(
             identity.acquisition_id,
             identity.request_id,
             identity.session_id,
             identity.attestation_id,
+        )
+
+    def _recover_original(self, scope: UUID) -> str:
+        return recover_locked_account_hold(
+            self._primary, self._pending, scope, require_snapshot=True
         )
 
     def recover(self, scope: UUID) -> str:

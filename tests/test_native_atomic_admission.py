@@ -1,8 +1,9 @@
 """Structural native admission with synthetic IG and a disposable database."""
 
+import fcntl
 import json
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from math import ulp
@@ -885,9 +886,11 @@ def test_writer_direct_invocation_and_reprovisioning(rehearsal, monkeypatch):
         for case, refusal in (
             ("ok", None),
             ("no_hold", "requires original held transaction"),
-            ("savepoint", "requires original held transaction"),
+            ("savepoint", "requires the top-level held transaction"),
             ("wrong_claim", "requires original held transaction"),
             ("wrong_xid", "requires original held transaction"),
+            ("competing", "requires original held transaction"),
+            ("cleared", "requires original held transaction"),
             ("scope", "scope mismatch"),
             ("principal", "native intent or principal refused"),
             ("policy_digest", "query returned no rows"),
@@ -985,47 +988,78 @@ def test_direct_guarded_write_with_current_capture(
                 {"scope": identity.scope_id},
             ).all()
         )
-    with service.begin() as conn:
+    early_refusals = ("no_hold", "wrong_claim", "wrong_xid", "competing", "cleared")
+    if case in early_refusals:
+        with owner.begin() as conn:
+            conn.exec_driver_sql("""
+                CREATE FUNCTION public.reject_authority_insert() RETURNS trigger
+                LANGUAGE plpgsql AS $$ BEGIN
+                    RAISE EXCEPTION 'Authority insert was reached';
+                END $$;
+                CREATE TRIGGER reject_authority_insert
+                    BEFORE INSERT ON public.execution_reservations
+                    FOR EACH ROW EXECUTE FUNCTION public.reject_authority_insert();
+            """)
+    with service.begin() as conn, ExitStack() as other_connections:
         decision, claim = uuid4(), uuid4()
-        if case in ("ok", "savepoint", "wrong_claim", "wrong_xid"):
-            original = conn
-            if case == "wrong_xid":
-                original = service.connect()
-            try:
-                xid, backend = original.exec_driver_sql(
-                    "SELECT pg_current_xact_id()::text, pg_backend_pid()"
-                ).one()
-                native.establish_account_hold(
-                    service,
-                    {
-                        "version": 4,
-                        "hold": str(uuid4()),
-                        "scope": str(identity.scope_id),
-                        "intent": str(intent.id),
-                        "principal": str(principal),
-                        "decision": str(decision),
-                        "claim": str(claim),
-                        "attestation": str(identity.attestation_id),
-                        "acquisition": str(identity.acquisition_id),
-                        "request": str(identity.request_id),
-                        "session": str(identity.session_id),
-                        "service": identity.service,
-                        "sha256": native.digest(
-                            native.encode_native_evidence(evidence)
-                        ),
-                        "xid": xid,
-                    },
-                    backend,
-                )
-            finally:
-                if original is not conn:
-                    original.close()
+        if case in (
+            "ok",
+            "savepoint",
+            "wrong_claim",
+            "wrong_xid",
+            "competing",
+            "cleared",
+        ):
+            original = (
+                other_connections.enter_context(service.connect())
+                if case in ("wrong_xid", "competing", "cleared")
+                else conn
+            )
+            xid, backend = original.exec_driver_sql(
+                "SELECT pg_current_xact_id()::text, pg_backend_pid()"
+            ).one()
+            context = {
+                "version": 4,
+                "hold": str(uuid4()),
+                "scope": str(identity.scope_id),
+                "intent": str(intent.id),
+                "principal": str(principal),
+                "decision": str(decision),
+                "claim": str(claim),
+                "attestation": str(identity.attestation_id),
+                "acquisition": str(identity.acquisition_id),
+                "request": str(identity.request_id),
+                "session": str(identity.session_id),
+                "service": identity.service,
+                "sha256": native.digest(native.encode_native_evidence(evidence)),
+                "xid": xid,
+            }
+            native.establish_account_hold(service, context, backend)
+            if case in ("wrong_xid", "cleared"):
+                original.rollback()
+            if case == "cleared":
+                hold = UUID(context["hold"])
+                with service.begin() as recovery_conn:
+                    assert (
+                        recovery_conn.scalar(
+                            recovery._RECOVER,
+                            {
+                                "scope": identity.scope_id,
+                                "hold": hold,
+                                "context": json.dumps(context),
+                                "snapshot": None,
+                            },
+                        )
+                        == "not_committed"
+                    )
+                with owner.begin() as admin:
+                    admin.execute(_CLEAR_HOLD, {"hold": hold})
         sample = native._record_native_capture(
             conn.connection.driver_connection, evidence, origin
         )
         # Positive invocation uses the trusted evaluator. The adverse
         # cases exercise SQL's own validation independently.
-        if case in ("ok", "no_hold", "savepoint", "wrong_claim", "wrong_xid"):
+        if case in ("ok", "savepoint") or case in early_refusals:
             lifetime = native._Lifetime(evidence, origin)
             lifetime.advance(sample)
             checked = lifetime.check(POLICY)
@@ -1177,7 +1211,18 @@ def test_active_original_and_administrative_clearance(
             assert reached_stage.wait(timeout=4)
             marker = json.loads(first._pending.read_bytes())
             hold, scope = UUID(marker["hold"]), UUID(marker["scope"])
-            assert restarted.recover(scope) == "pending"
+            with pytest.raises(AdmissionRecoveryPending, match="directory unavailable"):
+                restarted.recover(scope)
+            with pytest.raises(
+                AdmissionRecoveryPending, match="disposition unconfirmed"
+            ):
+                recovery.archive_cleared_marker(service, first._pending, scope, hold)
+            observer_dir = tmp_path / "observer"
+            observer_dir.mkdir(mode=0o700)
+            observer = native.ParkedNativeAdmission(
+                replace(config, state_directory=observer_dir), service
+            )
+            assert observer.recover(scope) == "pending"
             assert recovery_events(owner) == []
             with pytest.raises(DBAPIError, match="not eligible"), owner.begin() as conn:
                 conn.execute(_CLEAR_HOLD, {"hold": hold})
@@ -1300,14 +1345,14 @@ def test_restart_committed_outcome_requires_retained_snapshot(
             event.listen(conn, "commit", drop_outcome_ack, once=True)
             yield conn
 
-    recover = worker.recover
+    recover = worker._recover_original
 
     def interrupted(scope):
         with monkeypatch.context() as override:
             override.setattr(recovery, "_fresh_primary", fail_outcome)
             return recover(scope)
 
-    monkeypatch.setattr(worker, "recover", interrupted)
+    monkeypatch.setattr(worker, "_recover_original", interrupted)
     with pytest.raises(AdmissionRecoveryPending, match="account recovery unconfirmed"):
         worker.acquire(intent.id, peer)
     assert counts(owner) == (1, 1, 1, 1, 1, 0, 0, 0)
@@ -1424,3 +1469,188 @@ def test_clearance_serializes_a_fresh_attempt(rehearsal, monkeypatch, peer, tmp_
     assert first.recover(scope) == "cleared"
     assert next_worker.recover(scope) == "not_committed"
     assert counts(owner) == (0,) * len(TABLES)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "SET LOCAL synchronous_commit = off",
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+        "SET TRANSACTION READ ONLY",
+    ],
+)
+def test_direct_recovery_transaction_requirements(rehearsal, setting):
+    owner, _, _, service = rehearsal
+    identity = {"scope": uuid4(), "hold": uuid4()}
+    for query, params in (
+        (recovery._ESTABLISH, {"context": "{}", "xid": "1", "backend": 1}),
+        (recovery._RECOVER, identity | {"context": None, "snapshot": None}),
+    ):
+        with (
+            service.begin() as conn,
+            pytest.raises(
+                DBAPIError,
+                match="Unsupported native recovery transaction configuration",
+            ),
+        ):
+            conn.exec_driver_sql(setting)
+            conn.scalar(query, params)
+    with (
+        owner.begin() as conn,
+        pytest.raises(
+            DBAPIError, match="Unsupported native recovery transaction configuration"
+        ),
+    ):
+        conn.exec_driver_sql(setting)
+        conn.execute(_CLEAR_HOLD, {"hold": identity["hold"]})
+    with service.begin() as conn:
+        conn.exec_driver_sql(setting)
+        if "REPEATABLE READ" in setting:
+            with pytest.raises(
+                DBAPIError, match="Unsupported native recovery transaction"
+            ):
+                conn.scalar(recovery._INSPECT, identity)
+        else:
+            assert conn.scalar(recovery._INSPECT, identity) is None
+
+
+def inject_native_xact_status(owner, status):
+    # Only the disposable administrator can replace the internal status adapter.
+    with owner.begin() as conn:
+        conn.exec_driver_sql(f"""
+            CREATE OR REPLACE FUNCTION mrml_authority.native_xact_status(original xid8)
+            RETURNS text LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+                SELECT {status}::text
+            $$;
+        """)
+
+
+@pytest.mark.parametrize("classification", ["aborted", "discarded", "subsequent"])
+def test_exact_history_and_transaction_status(
+    rehearsal, monkeypatch, peer, classification
+):
+    owner, config, intent, service = rehearsal
+    substitute(monkeypatch)
+    structural_schema(owner)
+    transport(monkeypatch, market=native_v2_payload())
+    worker = native.ParkedNativeAdmission(config, service)
+    if classification != "subsequent":
+        inject_native_xact_status(
+            owner, "'aborted'" if classification == "aborted" else "NULL"
+        )
+    if classification == "aborted":
+        with pytest.raises(AdmissionRecoveryPending, match="requires account recovery"):
+            worker.acquire(intent.id, peer)
+    else:
+        worker.acquire(intent.id, peer)
+    marker = json.loads(worker._pending.read_bytes())
+    scope, hold = UUID(marker["scope"]), UUID(marker["hold"])
+    if classification == "subsequent":
+        assert worker.recover(scope) == "committed"
+        worker._pending.unlink()
+        assert worker.recover(scope) == "committed"
+        assert [row.state for row in recovery_events(owner)] == ["committed"]
+        inject_native_xact_status(owner, "'aborted'")
+    expected = "committed" if classification == "discarded" else "conflict"
+    assert worker.recover(scope) == expected
+    states = ["committed", "conflict"] if classification == "subsequent" else [expected]
+    rows = recovery_events(owner)
+    assert [row.state for row in rows] == states
+    if classification != "subsequent":
+        assert rows[-1].primary_snapshot_sha256 == rows[-1].marker_snapshot_sha256
+    assert rows[-1].original_xact_status == (
+        None if classification == "discarded" else "aborted"
+    )
+    with owner.begin() as conn, pytest.raises(DBAPIError, match="not eligible"):
+        conn.execute(_CLEAR_HOLD, {"hold": hold})
+
+
+def test_abort_fact_survives_marker_loss_but_clearance_rechecks_status(
+    rehearsal, monkeypatch, peer
+):
+    owner, config, intent, service = rehearsal
+    transport(monkeypatch, market=native_v2_payload())
+    worker = native.ParkedNativeAdmission(config, service)
+    with pytest.raises(AcquisitionRefused, match="clock_quality"):
+        worker.acquire(intent.id, peer)
+    marker = json.loads(worker._pending.read_bytes())
+    scope, hold = UUID(marker["scope"]), UUID(marker["hold"])
+    inject_native_xact_status(owner, "NULL")
+    assert worker.recover(scope) == "unverifiable"
+    with owner.begin() as conn, pytest.raises(DBAPIError, match="not eligible"):
+        conn.execute(_CLEAR_HOLD, {"hold": hold})
+    inject_native_xact_status(owner, "pg_xact_status(original)")
+    assert worker.recover(scope) == "not_committed"
+    worker._pending.unlink()
+    assert worker.recover(scope) == "not_committed"
+    inject_native_xact_status(owner, "NULL")
+    assert worker.recover(scope) == "not_committed"
+    assert [row.state for row in recovery_events(owner)] == [
+        "unverifiable",
+        "not_committed",
+    ]
+    with owner.begin() as conn, pytest.raises(DBAPIError, match="not eligible"):
+        conn.execute(_CLEAR_HOLD, {"hold": hold})
+    inject_native_xact_status(owner, "'committed'")
+    assert worker.recover(scope) == "conflict"
+    with owner.begin() as conn, pytest.raises(DBAPIError, match="not eligible"):
+        conn.execute(_CLEAR_HOLD, {"hold": hold})
+
+
+@pytest.mark.parametrize("operation", ["historical_readback", "restart", "archive"])
+def test_marker_replacement_during_readback(rehearsal, monkeypatch, peer, operation):
+    owner, config, intent, service = rehearsal
+    transport(monkeypatch, market=native_v2_payload())
+    worker = native.ParkedNativeAdmission(config, service)
+    if operation == "historical_readback":
+        substitute(monkeypatch)
+        structural_schema(owner)
+        worker.acquire(intent.id, peer)
+    else:
+        with pytest.raises(AcquisitionRefused, match="clock_quality"):
+            worker.acquire(intent.id, peer)
+    marker = json.loads(worker._pending.read_bytes())
+    scope, hold = UUID(marker["scope"]), UUID(marker["hold"])
+    if operation == "archive":
+        assert worker.recover(scope) == "not_committed"
+        with owner.begin() as conn:
+            conn.execute(_CLEAR_HOLD, {"hold": hold})
+
+    replacement = worker._pending.with_name("replacement.json")
+    recovery.establish_pending(replacement, marker)
+    connect = recovery._fresh_primary
+
+    def replace_after_read(_conn, _cursor, statement, *_):
+        operation_name = {
+            "historical_readback": "read_native_open",
+            "restart": "recover_native_hold",
+            "archive": "inspect_native_hold",
+        }[operation]
+        if operation_name in statement:
+            # An independent contender cannot take the original inode lock.
+            with worker._pending.open() as contender, pytest.raises(BlockingIOError):
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            replacement.replace(worker._pending)
+
+    # Ignore the preliminary primary probe when selecting the one read to replace.
+    @contextmanager
+    def observed_primary(*args, **kwargs):
+        with connect(*args, **kwargs) as conn:
+            event.listen(conn, "after_cursor_execute", replace_after_read)
+            try:
+                yield conn
+            finally:
+                event.remove(conn, "after_cursor_execute", replace_after_read)
+
+    monkeypatch.setattr(recovery, "_fresh_primary", observed_primary)
+    with pytest.raises(AdmissionRecoveryPending, match="marker changed"):
+        if operation == "historical_readback":
+            readback(service, worker._pending, UUID(marker["principal"]), version=4)
+        elif operation == "restart":
+            worker.recover(scope)
+        else:
+            recovery.archive_cleared_marker(service, worker._pending, scope, hold)
+    assert worker._pending.exists()
+    assert not list(worker._pending.parent.glob("cleared-admission-*.json"))
+    if operation == "restart":
+        assert not recovery_events(owner)
