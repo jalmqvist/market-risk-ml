@@ -303,7 +303,8 @@ state and journal and retain HBA denials.
 
 ### Committed diagnostic intent
 
-The ordinary runtime journal creates the committed exact version 2 intent,
+For initial preparation, the ordinary runtime journal creates the committed
+exact version 2 intent,
 using a fresh intent and authorization reference without invoking the issuer.
 The diagnostic resolver requires the configured account and an active scoped
 principal. It uses the restricted EUR/USD Mini market OPEN profile with
@@ -312,7 +313,9 @@ conventional pips, force open, expiry `-`, and the unused order fields null.
 The native evidence request verifies canonical bytes and fingerprint. The
 authorization reference is an intent field, with no corresponding execution
 approval, approved policy or approval-policy binding. No reservation, claim
-or operational authority follows from recording this diagnostic.
+or operational authority follows from recording this diagnostic. For follow-up
+acceptance, independently verify and reuse the accepted L1B intent.
+[3C.3C checkpoint](MRML_E2C_2C3C3C_AUTHENTICATED_ACQUISITION_ACCEPTANCE.md#l1b-restricted-diagnostic-intent-accepted)
 
 A standalone native diagnostic record uses the existing local
 `pending-acquisition.json` format and durability protocol. Its uncertain
@@ -380,3 +383,109 @@ market-data timestamp semantics, and evidence about the broker clock.
 NTP synchronization, HTTP timing or quote age alone cannot establish
 a relative IG/local clock-error bound. The timing report does not feed
 an operational policy, and the production clock-quality refusal stays active.
+
+## Protected acquisition diagnostics
+
+The protected service submits at most one terminal event per authorized,
+well-formed, connected diagnostic acquisition. Health, offline, unauthorized,
+malformed and busy requests produce no acquisition events. A successful
+acquisition normally produces none. A failed delivery of a successful
+recording response can produce a `response` event. Socket response codes and
+access checks are unchanged.
+
+The event uses a single bounded nonblocking AF_UNIX datagram to the host's
+systemd journal socket, with fixed warning priority and an allowlisted ASCII
+message. A full, unavailable or inaccessible sink can drop the event without
+changing the socket or persistence outcome. Journal rate limits, retention,
+rotation and a worker timeout or process termination can also leave gaps.
+There are no stage transition events, so a missing event supplies no stage
+or outcome information. The stage reflects the last boundary reached and
+may include cleanup while unwinding a failure. Journal persistence depends
+on host policy. Verify
+effective access and retention before using events for acceptance. Use a
+reviewed administrator read path under the host's existing journal access
+policy and verify the effective journal ACLs. Broad journal group membership
+is unnecessary for socket operators.
+
+```text
+mrml_protected_acquisition_failure version=1 stage=intent_resolution failure=database_error recording=not_started retry_authorized=false
+```
+
+| Stage | Protected operation |
+| --- | --- |
+| `local_state`, `database_hold` | Private state, directory lock or scoped database readiness and hold checks |
+| `intent_resolution`, `restricted_intent` | Restricted database resolution of intent and principal, then canonical binding and exact diagnostic terms |
+| `broker_client`, `broker_authentication`, `broker_collection` | Client setup, bounded login, then scoped session/account and native market and inventory reads |
+| `normalization`, `evidence` | Convert native observations, construct diagnostic evidence and validate canonical encoding and replay |
+| `recording_window` | Clock check before marker publication |
+| `private_marker` | Prepare and durably publish the pending marker |
+| `database_recording` | Open the write transaction, re-encode, check clocks and stage native evidence |
+| `commit` | Await explicit PostgreSQL commit acknowledgment |
+| `finalization` | Close the transaction context and finish private marker cleanup after commit acknowledgment |
+| `response` | Construct or deliver the response following successful recording |
+| `internal` | Other service work, including broker client teardown |
+
+The `failure` vocabulary is `refused`, `database_error`, `authentication`,
+`session_or_scope`, `broker_transport`, `broker_response`, `broker_error`,
+`invalid_data`, `clock_regression`, `window_expired`, `io_error`,
+`unconfirmed`, and `unexpected`. These values come from existing typed
+exceptions or fixed control flow. A database resolver error can cover denied
+scope, intent or principal and database failures. `authentication` includes
+login response validation failures. `session_or_scope` includes identity
+mismatches and unavailable or rejected sessions. Some malformed observations
+are captured as unavailable evidence fields under the existing contract and
+can therefore produce no failure event.
+
+`recording=not_started` describes the current request before marker work,
+including a refusal due to prior pending state. `review_required` covers
+marker work and pre-commit recording failures. `commit_unconfirmed` means
+the commit call started without an acknowledgment observed by the service.
+`commit_acknowledged` means that call returned before finalization or delivery
+failed. The events carry no request or intent identifiers, secrets, account
+identifiers, payloads, exception details, HTTP statuses or SQLSTATEs.
+Events supply neither clearance nor independent durable evidence readback.
+Preserve existing uncertainty and require independent owner inspection in all
+cases before any separately authorized subsequent acquisition.
+
+### Acceptance and harness retrieval
+
+1. Build a reviewed bundle, rehearse the update and verify preservation of
+   configuration, credentials, database records, private attempt records and
+   authority boundaries. Deploy and repeat offline acceptance and diagnostic
+   health under the temporary reviewed override, with no acquisition during
+   health acceptance.
+2. With the maintainer's approval, run a separate non-broker journal check.
+   Use an owner-verified nonexistent UUID while holding an intent table fence
+   that allows resolver reads and prevents concurrent insertion. Keep broker
+   egress disabled during this check. Use one authorized socket request for
+   that UUID and verify the existing refusal with `intent_resolution`,
+   `database_error` and `not_started`. Preserve the real diagnostic intent
+   and original one-shot checkpoint.
+3. Before each isolated check or separately authorized acquisition, record
+   the cursor from `journalctl -b -n 1 --show-cursor` and the invocation ID
+   from `systemctl show -p InvocationID --value mrml-admission.service`
+   after diagnostic startup and before the request. Collect after the request
+   using the admin path, with the unit, boot, invocation and cursor filters.
+   For example, on a host with the relevant systemd features use:
+
+   ```sh
+   journalctl --no-pager -b -u mrml-admission.service \
+     "_SYSTEMD_INVOCATION_ID=$invocation_id" --after-cursor="$before_cursor" \
+     --grep='^mrml_protected_acquisition_failure ' -o json \
+     --output-fields=MESSAGE
+   ```
+
+   Use the trusted journal metadata to corroborate the service instance and
+   a maintenance window with a single isolated request to associate the
+   event. Validate `MESSAGE` against the exact version, field sequence and
+   enumerations above, enforce a 192-byte ASCII limit, and export only
+   the parsed allowlisted fields. Record missing, invalid or multiple events
+   as unverified. Keep the journal cursor and invocation metadata local.
+   Do not collect raw broker responses or credentials for this check.
+4. Independently verify the accepted diagnostic intent, clean state and
+   disabled authority. A new IG demo acquisition requires explicit one-shot
+   authorization and a distinct administrator-owned attempt identity.
+   Preserve the original checkpoint. After the request, stop both units,
+   restore offline configuration and independently check committed evidence,
+   private state, account holds and sanitized diagnostics. Preserve uncertainty
+   and any existing markers and holds for reviewed disposition.

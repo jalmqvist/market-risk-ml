@@ -14,10 +14,11 @@ from pathlib import Path
 from threading import Event, Thread
 from time import monotonic
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 
+from mrml.data import _protected_acquisition_diagnostics as diagnostics
 from mrml.data._protected_service_config import (
     CONFIG,
     CREDENTIALS,
@@ -127,11 +128,20 @@ class DiagnosticServer:
             pass
         else:
             return error("connection_failed")
+        with diagnostics.observe():
+            return self._acquire(intent, peer)
+
+    def _acquire(self, intent: UUID, peer: socket.socket) -> dict[str, Any]:
         if self.local_state() != "clear":
+            diagnostics.refuse()
             return error("pending_or_unavailable")
+        diagnostics.reach(diagnostics.Stage.DATABASE_HOLD)
         if self.database_state() != "no_visible_hold":
+            diagnostics.refuse()
             return error("database_or_hold_unavailable")
+        diagnostics.reach(diagnostics.Stage.LOCAL_STATE)
         identity = self.service.acquire(intent, peer)
+        diagnostics.reach(diagnostics.Stage.RESPONSE)
         return {
             "version": 1,
             "status": "ok",
@@ -155,7 +165,8 @@ class DiagnosticServer:
     def database_state(self) -> str:
         try:
             return self._inspect_database()
-        except (OSError, psycopg.Error):
+        except (OSError, psycopg.Error) as failure:
+            diagnostics.retain_classification(failure)
             return "unavailable"
 
     def _inspect_database(self) -> str:
@@ -194,8 +205,15 @@ def handle(server: DiagnosticServer, peer: socket.socket, finished: Event) -> No
             # Driver messages, HTTP payloads and private paths never cross the socket.
             response = error("refused")
         finished.set()
-        with contextlib.suppress(OSError):
+        try:
             send(peer, response)
+        except Exception as failure:
+            if response.get("operation") == "acquire" and response["status"] == "ok":
+                diagnostics.report(
+                    diagnostics.Stage.RESPONSE, diagnostics.classify(failure)
+                )
+            if not isinstance(failure, OSError):
+                raise
 
 
 def serve(listener: socket.socket, server: DiagnosticServer, stop: Event) -> bool:

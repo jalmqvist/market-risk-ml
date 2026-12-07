@@ -334,3 +334,18 @@ broker dispatch remain disabled; zero IG orders have been opened or closed
 through MRML. Authenticated protected acquisition, quantitative clock quality,
 2C.4, 2C.5, B3 and B4 remain pending.
 [Detailed deployment acceptance](MRML_E2C_2C3C3B_DEPLOYMENT_ACCEPTANCE.md)
+
+## E2C-2C.3C.3C maintainer checkpoint (2026-12-07)
+
+The maintainer accepted diagnostic health and restricted runtime preparation
+of one immutable version-2 diagnostic intent after resolving a local runtime
+password issue. The first authorized acquisition returned a generic refusal
+at an unknown internal stage. Independent owner inspection found no native
+evidence, no unresolved local marker and no account hold. IG authentication
+and request outcomes remain unverified. Both units were stopped and the
+offline configuration restored. Protected failure observability is implemented
+and requires local deployment and acceptance before any separately authorized
+acquisition. Authenticated acquisition remains unaccepted. Production clock
+quality remains unset, all seven empirical blockers remain active, and
+operational authority remains disabled.
+[Detailed 3C.3C checkpoint](MRML_E2C_2C3C3C_AUTHENTICATED_ACQUISITION_ACCEPTANCE.md)
