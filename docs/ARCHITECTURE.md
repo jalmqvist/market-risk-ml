@@ -296,16 +296,18 @@ The first **pre-release** acceptance target is one manual IG demo OPEN,
 independently verified and then separately authorized full CLOSE, with durable
 journal reconciliation and restart-safe uncertainty handling. A's bounded
 IG source-only ingestion is accepted. B0–B2 establish the journal and gate,
-and the maintainer accepted `0018_native_authority` on `komplett/mrml`.
-E2C-2C.3C.2 adds account-wide protected recovery, restart orchestration and
-controlled administrative clearance in revision 0019. Its maintainer
-deployment is pending. [Protected recovery audit](audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md)
-Native Mini eligibility
-and protected service acceptance remain prerequisites for one-shot transport
+and the maintainer accepted `0019_protected_recovery` on `komplett/mrml`.
+3C.3A adds the offline-by-default diagnostic socket service and deployment
+tooling. Local Linux and PostgreSQL deployment with offline acceptance
+(3C.3B) precedes separately authorized authenticated read-only evaluation and
+clock investigation (3C.3C). [0019 deployment acceptance](audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md#maintainer-deployment-acceptance-2026-12-07) ·
+[Protected service audit](audit/MRML_E2C_2C3C3A_PROTECTED_SERVICE_DEPLOYMENT.md)
+
+Native Mini eligibility and protected service acceptance remain prerequisites for one-shot transport
 and a safe OPEN-to-CLOSE transition. Broader C risk controls, MPML
 recommendations (E) and integrated forward testing (F) remain later
 milestones. See the
-[pre-release readiness checkpoint](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-07).
+[pre-release readiness checkpoint](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#e2c-2c3c3a-implementation-checkpoint).
 
 Old OANDA-first and MPML-first rollout descriptions in the archived
 roadmap and earlier ADRs are historical, not operational instructions.

@@ -2,10 +2,10 @@
 
 Version 1.0 of the contract was proposed against `bb1194c` (PR #41) at
 PostgreSQL revision `0010_execution_reservations`. On December 7, 2026 the
-maintainer accepted deployment of `0018_native_authority` on `komplett/mrml`.
+maintainer accepted deployment of `0019_protected_recovery` on `komplett/mrml`.
 The admission roles remain staged as `NOLOGIN`. Both operational decision
 barriers, all seven empirical blockers and the production clock-quality refusal
-remain active. [0018 deployment acceptance](../audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#maintainer-deployment-acceptance-2026-12-07)
+remain active. [0019 deployment acceptance](../audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md#maintainer-deployment-acceptance-2026-12-07)
 
 Scope remains `IG/demo`, the configured SEK CFD account, and EUR/USD Mini
 `CS.D.EURUSD.CEEM.IP`. The planned lifecycle is one controlled OPEN and one
@@ -53,10 +53,15 @@ independently approved full CLOSE. Trading remains disabled.
   barriers remain active.
   [Protected authority audit](../audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md).
 - **E2C-2C.3C.2** implements account-wide durable holds, restart recovery
-  and controlled clearance for verified aborts in revision 0019. Maintainer
-  deployment remains pending. **3C.3** covers deployment isolation,
-  authenticated read-only service acceptance and quantitative clock quality.
-  [Protected recovery audit](../audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md).
+  and controlled clearance for verified aborts in revision 0019, accepted
+  on the maintainer workstation.
+  [0019 deployment acceptance](../audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md#maintainer-deployment-acceptance-2026-12-07).
+- **E2C-2C.3C.3A** supplies an offline-by-default Unix socket service around
+  diagnostic native evidence. It does not expose admission or clearance.
+  **3C.3B** covers local deployment and offline acceptance. **3C.3C**
+  covers separately authorized authenticated read-only evaluation and
+  quantitative clock investigation.
+  [Protected service audit](../audit/MRML_E2C_2C3C3A_PROTECTED_SERVICE_DEPLOYMENT.md).
 - **E2C-2C** requires verified Mini execution semantics, risk and funds, and
   protected reconciliation before operational readiness.
 - **B3/B4** are separately authorized stages for the controlled OPEN and full
