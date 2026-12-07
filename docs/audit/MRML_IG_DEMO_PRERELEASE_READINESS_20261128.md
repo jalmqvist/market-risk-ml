@@ -1,7 +1,8 @@
 # MRML IG demo prototype v0.1 pre-release readiness
-The baseline review dates to November 28, 2026. This update incorporates
-the December 1 workstation acceptance, merged PR #40 and E2B evaluation. Mini demo evidence, offline contract assessment,
-protected issuance, and owner-only approval consumption/reservation are
+The baseline review dates to November 28, 2026. The current status is in the
+[December 7 deployment checkpoint](#evidence-and-deployment-checkpoint-2026-12-07).
+Mini demo evidence, offline contract assessment, protected issuance, and
+owner-only approval consumption/reservation are
 separately tracked. This is a **manual demo-trade platform** milestone,
 not a portfolio risk or MPML strategy release. No MRML broker order has
 been opened or closed.
@@ -66,7 +67,7 @@ Evidence: [roadmap](../ROADMAP.md),
 [offline admission](MRML_B2_S4B_PRE_EXECUTION_ADMISSION.md),
 [D2B2 acceptance](MRML_B2_S4D2B2_EXACT_ACTION_APPROVAL.md).
 
-## Proposed remaining integration checkpoints
+## Proposed remaining integration checkpoints (historical baseline)
 
 These checkpoints are a planning estimate, not evidence that a broker write
 has succeeded. C3B and D2A may run in parallel; the remainder is largely
@@ -275,3 +276,26 @@ approved full CLOSE, durable reconciliation and safe restart through a
 minimal terminal workflow. Dedicated PostgreSQL infrastructure, broader
 portfolio risk, multiple instruments and cycles, and MPML/MSML integration
 are outside the initial critical path.
+
+## Evidence and deployment checkpoint (2026-12-07)
+
+The maintainer accepted local deployment of `0018_native_authority` on
+`komplett/mrml`. The admission roles remain staged as `NOLOGIN`.
+Both operational decision barriers, all seven empirical blockers and the
+production clock-quality refusal remain active. Operational admission and
+broker dispatch remain disabled. Zero IG orders have been opened or closed
+through MRML.
+[0018 deployment acceptance](MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#maintainer-deployment-acceptance-2026-12-07)
+
+The remaining pre-release checkpoints are sequenced as follows.
+
+1. **E2C-2C.3C.2 (next)** covers account-wide protected recovery, restart
+   orchestration and controlled administrative clearance.
+2. **E2C-2C.3C.3** covers protected service deployment and quantitative
+   production clock-quality acceptance.
+3. **E2C-2C.4** covers protected reconciliation and full CLOSE eligibility.
+4. **E2C-2C.5** covers session continuity and dispatch safeguards.
+5. **B3** requires one explicitly authorized controlled demo OPEN.
+6. **B4** requires a separately approved full CLOSE.
+7. **Minimal terminal workflow and v0.1 acceptance** require durable
+   reconciliation and safe restart across the demo lifecycle.

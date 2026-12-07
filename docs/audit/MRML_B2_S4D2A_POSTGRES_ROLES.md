@@ -1,9 +1,10 @@
 # MRML B2-S4D2A-DB — PostgreSQL privilege separation
 
-The workstation inventory reported by the maintainer is PostgreSQL 16 in
-Compose with an existing persistent volume, one application-defined login
+The November 30 workstation inventory recorded PostgreSQL 16 in Compose
+with an existing persistent volume, one application-defined login
 (`mrml`, a superuser), a password-free application URL, and port 5432
-published on all interfaces. The repository changes prepare a cutover.
+published on all interfaces. This audit records the initial cutover and
+later staged provisioning checks.
 **A running PostgreSQL container is not proof that the target database is
 migrated.** See the explicit database mapping below. Workstation deployment
 and verification are operator-controlled.
@@ -95,6 +96,12 @@ reachability and still requires local password authentication.
 
 ## Workstation runbook
 
+The inventory and 0008 initialization below describe the original cutover.
+For a separately authorized deployment, inventory the actual target and
+rehearse the reviewed revision on an isolated restore before migration.
+Use the revision-specific provisioning checks below and the applicable
+deployment audit for the expected state.
+
 Use a maintenance window. Stop ordinary MRML processes and keep them
 stopped until the restricted connection is verified. Keep host administrator
 and Docker access separate from the runtime OS identity.
@@ -170,9 +177,9 @@ only**. The first Alembic migration creates the schema; absence of
 `public.alembic_version` on `mrml` before initialization is expected.
 Do not run Alembic on `mrml_a3_s3` or upgrade its `0004` schema as part of
 this task. Verify the maintenance URL's database and role explicitly before
-running `alembic upgrade head` (and reconfirm after). On a fresh installation,
-initialize Compose with
-a private, administrator-only environment file passed via `--env-file`.
+running `alembic upgrade 0008_successive_claims` for that initial cutover
+(and reconfirm after). On a fresh installation, initialize Compose with a
+private, administrator-only environment file passed via `--env-file`.
 Set `POSTGRES_PASSWORD` in that file to a private, nonempty bootstrap
 password before starting the database. The example leaves it blank, and
 Compose rejects an empty value. Then run Alembic to this revision and follow
@@ -279,8 +286,9 @@ The isolated bootstrap needs the exact configured demo account, a reviewed
 diagnostic policy, the existing service-to-scope mapping, an active scoped
 principal and its Linux peer UID mapping, and private durable recovery state.
 Service login, owner-only migration, readback and unresolved marker handling
-remain separate deployment tasks. Local deployment acceptance of 0015 is
-pending. [Native evidence trust and recovery contract](MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md)
+remain separate deployment tasks. The maintainer accepted the local 0015
+database deployment on December 6, 2026.
+[0015 deployment acceptance](MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md#maintainer-deployment-acceptance--2026-12-06)
 
 ## Revision 0018 staged protected transaction privileges
 
@@ -292,6 +300,9 @@ Verify the service has only the reviewed acquisition-schema USAGE and
 seven named API EXECUTE grants. The function owner owns those functions
 and receives the backing grants listed in the implementation audit.
 The administrator retains ownership of the schemas and authority tables.
-Staged provisioning establishes the PostgreSQL boundary. Deployment and
-authenticated read-only acceptance follow in 3C.3.
-[0018 privilege inventory](MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#added-backing-acls)
+The maintainer accepted the staged PostgreSQL deployment on
+`komplett/mrml` on December 7, 2026. Protected service deployment,
+authenticated read-only acceptance and quantitative clock-quality
+acceptance follow in 3C.3.
+[0018 privilege inventory](MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#added-backing-acls) ·
+[0018 deployment acceptance](MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#maintainer-deployment-acceptance-2026-12-07)

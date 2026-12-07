@@ -1,7 +1,8 @@
 # E2C-2C.3C.1 protected transaction authority
 
 The maintainer accepted 0017 on `komplett/mrml` on December 6, 2026.
-Revision 0018 was exercised on disposable PostgreSQL.
+Revision 0018 was exercised on disposable PostgreSQL before the
+[December 7 workstation deployment acceptance](#maintainer-deployment-acceptance-2026-12-07).
 [0017 deployment checkpoint](MRML_E2C_2C3B2_PROTECTED_ATOMIC_ADMISSION.md#maintainer-deployment-acceptance--2026-12-06)
 
 ## Protected API and principals
@@ -168,5 +169,45 @@ scoped orchestration and controlled administrative clearance. A directory
 marker alone cannot prevent a second worker rooted at a different directory
 from attempting recovery-sensitive work. 3C.3 covers Linux identity and
 credential isolation, authenticated read-only acceptance and quantitative
-clock-quality assessment. There is no deployed service entry point, broker
-mutation, maintainer 0018 migration or operational policy activation.
+clock-quality assessment. The implementation verification covered disposable
+PostgreSQL. Service deployment and operational policy activation remain pending.
+
+## Maintainer deployment acceptance (2026-12-07)
+
+On December 7, 2026 the maintainer accepted the local deployment of
+`0018_native_authority` on `komplett/mrml` from `0017_native_admission`.
+The report schema was `mrml-0018-deployment-v1` and the final status was
+`deployed_and_verified`. PR #54 merged at
+`859875a995b98b5c72729dc53fba2d080d484807` after review at implementation head
+`21a1f298eca14ad2f344821f45bc4881f26a4efb`.
+
+- The private 246,259-byte backup had a verified table of contents. Read-only
+  preflight, network-isolated restore and rehearsal, workstation migration,
+  and post-deployment verification passed on their first attempt. Historical
+  preservation passed across the 21-table comparison inventory.
+- Verification found seven protected API functions and zero effective table,
+  column, public API, schema or sequence ACL mismatches. Admission roles
+  remained staged as `NOLOGIN`, direct service reservation access was denied,
+  and both operational decision barriers remained active.
+- The protected claim-event trigger was active. The nullable
+  `guarded_write_at` column and its chronology constraint were verified,
+  with zero populated timestamps. The inventory included eight native
+  decision foreign keys, three reciprocal native foreign keys, six native
+  admission-related triggers, four native admission helpers and eleven
+  account serialization triggers.
+- The original historical diagnostic approval remained the sole approval.
+  Counts were zero for acquisitions, attestations, claims, reservations,
+  native evidence, operational decisions, native OPEN decisions, policy
+  definitions, policy approvals, approval-policy bindings, principal
+  bindings, operator principals, service mappings and version-2 intents.
+- The deployment involved zero approval issuances, policy activations and
+  broker mutations. `komplett/mrml_a3_s3` remains at 0004 and `ryzzie/mrml`
+  remains at its accepted revision 0012, with later upgrades intentionally
+  deferred. Private deployment artifacts remain outside version control.
+
+This checkpoint accepts the database deployment. Operational admission and
+broker dispatch remain disabled. All seven empirical blockers and the
+production clock-quality refusal remain active. Zero broker orders have
+been opened or closed through MRML. The next increment is E2C-2C.3C.2,
+covering account-wide protected recovery, restart orchestration and
+controlled administrative clearance.
