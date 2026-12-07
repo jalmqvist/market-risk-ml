@@ -304,9 +304,18 @@ The remaining pre-release checkpoints are sequenced as follows.
 
 Revision `0019_protected_recovery` adds the database-enforced account hold
 and transaction fence, restart recovery using the retained snapshot, and
-controlled clearance of verified aborts. Maintainer deployment is pending.
-Committed and unresolved attempts remain held. Protected service deployment,
-authenticated read-only verification and production clock-quality acceptance
-remain 3C.3 work. Subsequent pre-release checkpoints retain the sequence
-above. Operational admission and broker dispatch remain disabled.
-[Protected recovery audit](MRML_E2C_2C3C2_PROTECTED_RECOVERY.md)
+controlled clearance of verified aborts. The maintainer accepted the schema
+deployment on December 7, 2026. Committed and unresolved attempts remain held.
+[0019 deployment acceptance](MRML_E2C_2C3C2_PROTECTED_RECOVERY.md#maintainer-deployment-acceptance-2026-12-07)
+
+## E2C-2C.3C.3A implementation checkpoint
+
+3C.3A adds the diagnostic service entry point, protected configuration and
+offline acceptance tooling. Next is 3C.3B, the operator-controlled Linux
+and PostgreSQL deployment and offline acceptance. 3C.3C covers separately
+authorized authenticated read-only IG acceptance and clock-quality
+investigation. Subsequent pre-release checkpoints retain the 2C.4, 2C.5,
+B3 and B4 sequence above. The admission roles remain staged, operational
+admission and broker dispatch remain disabled, and zero IG orders have
+been opened or closed through MRML.
+[Protected service audit](MRML_E2C_2C3C3A_PROTECTED_SERVICE_DEPLOYMENT.md)

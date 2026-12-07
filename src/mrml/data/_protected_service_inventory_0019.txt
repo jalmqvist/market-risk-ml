@@ -1,0 +1,251 @@
+# PostgreSQL 16, revision 0019, staged provision_roles.sql.
+# A trailing * denotes a grant option. Routine source hashes cover the early
+# and final full-XID fences. Only deployed service CONNECT is added at runtime.
+privileges	column	mrml_authority.native_open_decisions.approval_expires_at	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.approval_issued_at	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.authorization_id	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.claim_id	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.decided_at	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.expires_at	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.exposure_valid_until	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.fingerprint	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.gate_revision	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.guarded_write_at	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.id	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.intent_id	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.monotonic_valid_until	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.native_digest	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.native_id	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.native_record_before	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.native_recorded_at	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.orders_digest	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.orders_id	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.policy_digest	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.policy_id	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.positions_digest	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.positions_id	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.principal_id	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.reservation_id	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.risk_context	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.risk_evaluated_at	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_open_decisions.scope_id	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_recovery_events.hold_id	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_recovery_events.marker_snapshot_sha256	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_recovery_events.original_xact_status	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_recovery_events.primary_snapshot_sha256	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_recovery_events.revision	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_recovery_events.state	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_recovery_holds.id	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_recovery_holds.original_xid	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_recovery_holds.request_context	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_recovery_holds.scope_id	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.native_recovery_holds.service_name	mrml_admission_owner	INSERT
+privileges	column	mrml_authority.operator_principals.active	mrml_admission_owner	SELECT
+privileges	column	mrml_authority.operator_principals.principal_id	mrml_admission_owner	SELECT
+privileges	column	mrml_authority.operator_principals.scope_id	mrml_admission_owner	SELECT
+privileges	column	mrml_authority.trusted_acquisitions.orders_sha256	mrml_admission_owner	SELECT
+privileges	column	mrml_authority.trusted_acquisitions.positions_sha256	mrml_admission_owner	SELECT
+privileges	column	public.broker_gate_transitions.reason	mrml_admission_owner	SELECT
+privileges	column	public.broker_gate_transitions.revision	mrml_admission_owner	SELECT
+privileges	column	public.broker_gate_transitions.scope_id	mrml_admission_owner	SELECT
+privileges	column	public.execution_accounts.account_id	mrml_admission_owner	SELECT
+privileges	column	public.execution_accounts.environment	mrml_admission_owner	SELECT
+privileges	column	public.execution_accounts.id	mrml_admission_owner	SELECT,UPDATE
+privileges	column	public.execution_accounts.id	mrml_runtime	UPDATE
+privileges	column	public.execution_accounts.provider	mrml_admission_owner	SELECT
+privileges	column	public.execution_claims.claimed_at	mrml_admission_owner	INSERT
+privileges	column	public.execution_claims.id	mrml_admission_owner	INSERT
+privileges	column	public.execution_claims.intent_id	mrml_admission_owner	INSERT
+privileges	column	public.execution_claims.native_decision_id	mrml_admission_owner	INSERT
+privileges	column	public.execution_claims.scope_id	mrml_admission_owner	INSERT
+privileges	column	public.execution_evidence.deduplication_key	mrml_admission_owner	INSERT
+privileges	column	public.execution_evidence.id	mrml_admission_owner	INSERT
+privileges	column	public.execution_evidence.intent_id	mrml_admission_owner	INSERT
+privileges	column	public.execution_evidence.kind	mrml_admission_owner	INSERT
+privileges	column	public.execution_evidence.observed_at	mrml_admission_owner	INSERT
+privileges	column	public.execution_evidence.reason	mrml_admission_owner	INSERT
+privileges	column	public.execution_evidence.recorded_at	mrml_admission_owner	INSERT
+privileges	column	public.execution_evidence.scope_id	mrml_admission_owner	INSERT
+privileges	column	public.execution_intents.fingerprint	mrml_admission_owner	SELECT
+privileges	column	public.execution_intents.id	mrml_admission_owner	SELECT
+privileges	column	public.execution_intents.level	mrml_admission_owner	SELECT
+privileges	column	public.execution_intents.limit_distance	mrml_admission_owner	SELECT
+privileges	column	public.execution_intents.limit_level	mrml_admission_owner	SELECT
+privileges	column	public.execution_intents.operation	mrml_admission_owner	SELECT
+privileges	column	public.execution_intents.quantity	mrml_admission_owner	SELECT
+privileges	column	public.execution_intents.request	mrml_admission_owner	SELECT
+privileges	column	public.execution_intents.request_reference	mrml_admission_owner	SELECT
+privileges	column	public.execution_intents.scope_id	mrml_admission_owner	SELECT
+privileges	column	public.execution_intents.stop_distance	mrml_admission_owner	SELECT
+privileges	column	public.execution_intents.stop_level	mrml_admission_owner	SELECT
+privileges	column	public.execution_reservations.authorization_id	mrml_admission_owner	INSERT
+privileges	column	public.execution_reservations.decided_at	mrml_admission_owner	INSERT
+privileges	column	public.execution_reservations.gate_revision	mrml_admission_owner	INSERT
+privileges	column	public.execution_reservations.id	mrml_admission_owner	INSERT
+privileges	column	public.execution_reservations.native_decision_id	mrml_admission_owner	INSERT
+privileges	column	public.execution_reservations.scope_id	mrml_admission_owner	INSERT
+privileges	column	public.market_data_ig_ingestion_attempts.committed_at	mrml_runtime	UPDATE
+privileges	column	public.market_data_ig_ingestion_attempts.failure	mrml_runtime	UPDATE
+privileges	column	public.market_data_ig_ingestion_attempts.outcome	mrml_runtime	UPDATE
+privileges	column	public.market_data_ig_ingestion_attempts.received_at	mrml_runtime	UPDATE
+privileges	column	public.market_data_ig_ingestion_attempts.retrieval_id	mrml_runtime	UPDATE
+privileges	column	public.market_data_ig_ingestion_attempts.retry_after	mrml_runtime	UPDATE
+privileges	column	public.market_data_ig_ingestion_attempts.staged_response	mrml_runtime	UPDATE
+privileges	column	public.market_data_ig_ingestion_attempts.state	mrml_runtime	UPDATE
+privileges	column	public.orders.payload	mrml_runtime	UPDATE
+privileges	column	public.orders.status	mrml_runtime	UPDATE
+privileges	column	public.runs.status	mrml_runtime	UPDATE
+privileges	column	public.runs.summary	mrml_runtime	UPDATE
+privileges	database	<database>	mrml_issuer	CONNECT
+privileges	database	<database>	mrml_runtime	CONNECT
+privileges	routine	mrml_acquisition_api.establish_native_hold(jsonb,xid8,integer)	mrml_admission_service	EXECUTE
+privileges	routine	mrml_acquisition_api.inspect_native_hold(uuid,uuid)	mrml_admission_service	EXECUTE
+privileges	routine	mrml_acquisition_api.native_open_inputs(uuid,uuid)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_acquisition_api.native_open_inputs(uuid,uuid)	mrml_admission_service	EXECUTE
+privileges	routine	mrml_acquisition_api.read_native_open(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_acquisition_api.read_native_open(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text)	mrml_admission_service	EXECUTE
+privileges	routine	mrml_acquisition_api.record_capture(uuid,uuid,uuid,uuid,uuid,uuid,text)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_acquisition_api.record_capture(uuid,uuid,uuid,uuid,uuid,uuid,text)	mrml_admission_service	EXECUTE
+privileges	routine	mrml_acquisition_api.record_native_capture(uuid,uuid,uuid,text,text)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_acquisition_api.record_native_capture(uuid,uuid,uuid,text,text)	mrml_admission_service	EXECUTE
+privileges	routine	mrml_acquisition_api.recover_native_hold(uuid,uuid,jsonb,text)	mrml_admission_service	EXECUTE
+privileges	routine	mrml_acquisition_api.resolve_intent(uuid)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_acquisition_api.resolve_intent(uuid)	mrml_admission_service	EXECUTE
+privileges	routine	mrml_acquisition_api.resolve_native_intent(uuid,uuid)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_acquisition_api.resolve_native_intent(uuid,uuid)	mrml_admission_service	EXECUTE
+privileges	routine	mrml_acquisition_api.write_native_open(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid,timestamp with time zone,timestamp with time zone,timestamp with time zone,text)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_acquisition_api.write_native_open(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid,timestamp with time zone,timestamp with time zone,timestamp with time zone,text)	mrml_admission_service	EXECUTE
+privileges	routine	mrml_authority.acquisition_digest(text)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_authority.acquisition_keys(jsonb,text[])	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_authority.collection_digest(jsonb)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_authority.lock_account(uuid)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_authority.native_hold_has_history(jsonb)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_authority.native_hold_state(uuid)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_authority.native_xact_status(xid8)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_authority.require_original_native_hold(uuid,uuid,uuid,uuid,uuid,mrml_authority.native_evidence)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_authority.require_recovery_transaction(boolean)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_authority.scoped_native_recovery(uuid)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_authority.valid_collection(jsonb,integer,boolean)	mrml_admission_owner	EXECUTE
+privileges	routine	public.mrml_issue_approval(uuid,uuid,text,text,text,text,timestamp with time zone)	mrml_issuer	EXECUTE
+privileges	routine	public.mrml_issue_approval_v2(uuid,uuid,text,text,text,text,timestamp with time zone,uuid,uuid,text)	mrml_issuer	EXECUTE
+privileges	routine	public.mrml_present_approval_policy(text,text)	mrml_issuer	EXECUTE
+privileges	routine	public.mrml_read_approval_v2(uuid,text,text)	mrml_issuer	EXECUTE
+privileges	schema	mrml_acquisition_api	mrml_admission_owner	USAGE
+privileges	schema	mrml_acquisition_api	mrml_admission_service	USAGE
+privileges	schema	mrml_authority	mrml_admission_owner	USAGE
+privileges	schema	public	mrml_admission_owner	USAGE
+privileges	schema	public	mrml_issuer	USAGE
+privileges	schema	public	mrml_runtime	USAGE
+privileges	sequence	public.market_data_mappings_id_seq	mrml_runtime	USAGE
+privileges	sequence	public.market_data_products_id_seq	mrml_runtime	USAGE
+privileges	sequence	public.market_data_timestamp_policies_id_seq	mrml_runtime	USAGE
+privileges	table	mrml_authority.acquisition_attestations	mrml_admission_owner	INSERT
+privileges	table	mrml_authority.acquisition_service_scope	mrml_admission_owner	SELECT
+privileges	table	mrml_authority.approval_mini_policies	mrml_admission_owner	SELECT
+privileges	table	mrml_authority.approval_principals	mrml_admission_owner	SELECT
+privileges	table	mrml_authority.mini_policy_approvals	mrml_admission_owner	SELECT
+privileges	table	mrml_authority.mini_policy_definitions	mrml_admission_owner	SELECT
+privileges	table	mrml_authority.native_evidence	mrml_admission_owner	INSERT,SELECT
+privileges	table	mrml_authority.native_open_decisions	mrml_admission_owner	SELECT
+privileges	table	mrml_authority.native_recovery_events	mrml_admission_owner	SELECT
+privileges	table	mrml_authority.native_recovery_holds	mrml_admission_owner	SELECT
+privileges	table	mrml_authority.operator_principals	mrml_admission_owner	SELECT
+privileges	table	mrml_authority.trusted_acquisitions	mrml_admission_owner	INSERT
+privileges	table	public.broker_assessment_inputs	mrml_issuer	SELECT
+privileges	table	public.broker_assessment_inputs	mrml_runtime	INSERT,SELECT
+privileges	table	public.broker_assessments	mrml_issuer	SELECT
+privileges	table	public.broker_assessments	mrml_runtime	INSERT,SELECT
+privileges	table	public.broker_gate_transitions	mrml_issuer	SELECT
+privileges	table	public.broker_gate_transitions	mrml_runtime	INSERT,SELECT
+privileges	table	public.broker_observations	mrml_admission_owner	SELECT
+privileges	table	public.broker_observations	mrml_issuer	SELECT
+privileges	table	public.broker_observations	mrml_runtime	INSERT,SELECT
+privileges	table	public.config_snapshots	mrml_runtime	INSERT,SELECT
+privileges	table	public.execution_accounts	mrml_admission_owner	SELECT
+privileges	table	public.execution_accounts	mrml_issuer	SELECT
+privileges	table	public.execution_accounts	mrml_runtime	INSERT,SELECT
+privileges	table	public.execution_approvals	mrml_admission_owner	SELECT
+privileges	table	public.execution_approvals	mrml_issuer	SELECT
+privileges	table	public.execution_claims	mrml_admission_owner	SELECT
+privileges	table	public.execution_claims	mrml_issuer	SELECT
+privileges	table	public.execution_claims	mrml_runtime	SELECT
+privileges	table	public.execution_evidence	mrml_admission_owner	SELECT
+privileges	table	public.execution_evidence	mrml_issuer	SELECT
+privileges	table	public.execution_evidence	mrml_runtime	INSERT,SELECT
+privileges	table	public.execution_intents	mrml_admission_owner	SELECT
+privileges	table	public.execution_intents	mrml_issuer	SELECT
+privileges	table	public.execution_intents	mrml_runtime	INSERT,SELECT
+privileges	table	public.execution_reservations	mrml_admission_owner	SELECT
+privileges	table	public.fills	mrml_runtime	INSERT,SELECT
+privileges	table	public.market_data_h1_interpretations	mrml_runtime	INSERT,SELECT
+privileges	table	public.market_data_ig_ingestion_attempts	mrml_runtime	INSERT,SELECT
+privileges	table	public.market_data_mappings	mrml_runtime	INSERT,SELECT
+privileges	table	public.market_data_observations	mrml_runtime	INSERT,SELECT
+privileges	table	public.market_data_products	mrml_runtime	INSERT,SELECT
+privileges	table	public.market_data_retrievals	mrml_runtime	INSERT,SELECT
+privileges	table	public.market_data_timestamp_policies	mrml_runtime	INSERT,SELECT
+privileges	table	public.orders	mrml_runtime	INSERT,SELECT
+privileges	table	public.risk_decisions	mrml_runtime	INSERT,SELECT
+privileges	table	public.runs	mrml_runtime	INSERT,SELECT
+privileges	table	public.signals	mrml_runtime	INSERT,SELECT
+ownership	mrml_admission_owner	mrml_acquisition_api.establish_native_hold(jsonb,xid8,integer)
+ownership	mrml_admission_owner	mrml_acquisition_api.inspect_native_hold(uuid,uuid)
+ownership	mrml_admission_owner	mrml_acquisition_api.native_open_inputs(uuid,uuid)
+ownership	mrml_admission_owner	mrml_acquisition_api.read_native_open(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text)
+ownership	mrml_admission_owner	mrml_acquisition_api.record_capture(uuid,uuid,uuid,uuid,uuid,uuid,text)
+ownership	mrml_admission_owner	mrml_acquisition_api.record_native_capture(uuid,uuid,uuid,text,text)
+ownership	mrml_admission_owner	mrml_acquisition_api.recover_native_hold(uuid,uuid,jsonb,text)
+ownership	mrml_admission_owner	mrml_acquisition_api.resolve_intent(uuid)
+ownership	mrml_admission_owner	mrml_acquisition_api.resolve_native_intent(uuid,uuid)
+ownership	mrml_admission_owner	mrml_acquisition_api.write_native_open(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid,timestamp with time zone,timestamp with time zone,timestamp with time zone,text)
+protected_routines	mrml_acquisition_api.establish_native_hold(jsonb,xid8,integer)	mrml_admission_owner	plpgsql	uuid	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	fcc2243fd1e4a3515be430246113f52d76c8fec3c0ef6e336f71ed1aefad9f8e
+protected_routines	mrml_acquisition_api.inspect_native_hold(uuid,uuid)	mrml_admission_owner	plpgsql	jsonb	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	39e317c4e78a512e4ad8438d38735b555c86b92e2976c8536edd0b0f98ef182a
+protected_routines	mrml_acquisition_api.native_open_inputs(uuid,uuid)	mrml_admission_owner	plpgsql	text	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	cf9eef211a53eee081e57e6179ce7546f7fafae03f4e4e1b38dad05e8a21cfff
+protected_routines	mrml_acquisition_api.read_native_open(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text)	mrml_admission_owner	sql	text	t/f/f/f/s/u	search_path=pg_catalog, pg_temp|TimeZone=UTC	ce3c58417aaf898ec33bf35743e5e2177c4ca3c05d0409baec8ffe099e5c73d9
+protected_routines	mrml_acquisition_api.record_capture(uuid,uuid,uuid,uuid,uuid,uuid,text)	mrml_admission_owner	plpgsql	void	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	decc73f2c83c397fe73946abe8274f96a629bc1886a30df6728a149ff7a57850
+protected_routines	mrml_acquisition_api.record_native_capture(uuid,uuid,uuid,text,text)	mrml_admission_owner	plpgsql	void	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	58cce1876dcfde43ec5ff9fe90cd2006b13440d7f450d31f11b35f9051d56875
+protected_routines	mrml_acquisition_api.recover_native_hold(uuid,uuid,jsonb,text)	mrml_admission_owner	plpgsql	text	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	67d9c9c090443268b2574f0d67fe4ec5f8ffb1193ab862fa20062d4093479848
+protected_routines	mrml_acquisition_api.resolve_intent(uuid)	mrml_admission_owner	plpgsql	record	t/f/f/t/v/u	search_path=pg_catalog, pg_temp	6dfc1f02a1e3877fbdad53a747299c21719f881b877a1a199c103370960463da
+protected_routines	mrml_acquisition_api.resolve_native_intent(uuid,uuid)	mrml_admission_owner	plpgsql	record	t/f/f/t/v/u	search_path=pg_catalog, pg_temp	4a00c2c0f11b8729ea50c2f48819ac4ca9e3ca783ee9ba61e735041238957484
+protected_routines	mrml_acquisition_api.write_native_open(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid,timestamp with time zone,timestamp with time zone,timestamp with time zone,text)	mrml_admission_owner	plpgsql	record	t/f/f/t/v/u	search_path=pg_catalog, pg_temp	1a48d733e5267ee4b6b32d049b52c6ed4d39efc9a80ddfc882901b28e5b92623
+protected_routines	mrml_authority.acquisition_digest(text)	<administrator>	sql	text	f/f/t/f/i/u	search_path=pg_catalog, pg_temp	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+protected_routines	mrml_authority.acquisition_keys(jsonb,text[])	<administrator>	sql	boolean	f/f/f/f/i/u	search_path=pg_catalog, pg_temp	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+protected_routines	mrml_authority.bind_acquisition_scope()	<administrator>	plpgsql	trigger	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	85b9e83a6ee1af31edda025a54a0acaadb81618542e7b76749f63c9d6ddd19d8
+protected_routines	mrml_authority.bind_fresh_native_decision()	<administrator>	plpgsql	trigger	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	6d47a47304dda48195305d3e06c4f5c9e3483c40558299db73fc10d66cf79484
+protected_routines	mrml_authority.bind_issued_principal()	<administrator>	plpgsql	trigger	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	032627e8ea1fb48136425ff00d02c4f594dbc85a39589f9e2690d9a0253469a7
+protected_routines	mrml_authority.check_approval_mini_policy()	<administrator>	plpgsql	trigger	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	7548b9ce3e18f609889560e580b877c6152f8ef5b7b5ada098ec56aefadb6e36
+protected_routines	mrml_authority.check_capture_mapping()	<administrator>	plpgsql	trigger	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	e399fd7b42461a44ab280caaef7c1fff47d5264b988a20f57e676ead97d78f65
+protected_routines	mrml_authority.check_native_binding()	<administrator>	plpgsql	trigger	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	7896e31a5a568a7eb0d7190957c20a25d4ccf48870590c40ac32cb8ba7f47957
+protected_routines	mrml_authority.clear_native_hold(uuid,text,text)	<administrator>	plpgsql	void	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	af3167996c4cfdf98524d205ec4c02ad68d715d642b42797a2986fffa569c08e
+protected_routines	mrml_authority.collection_digest(jsonb)	<administrator>	sql	text	f/f/t/f/i/u	search_path=pg_catalog, pg_temp	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+protected_routines	mrml_authority.fence_native_decision()	<administrator>	plpgsql	trigger	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	043486df4d85d85c053938746b2a6693c728cbcc117c1d293671d7ac1dbf4bbb
+protected_routines	mrml_authority.guard_mini_policy_binding()	<administrator>	plpgsql	trigger	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	04b7ed7e70bc36ca310ec5cb05cfeeeb25c5e8155ed42cddc7818837f1849db8
+protected_routines	mrml_authority.lock_account(uuid)	<administrator>	plpgsql	void	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	eb76c19317b6ffa424c634cba5bc9baf8e58765cb2f0ec00a8fbc050395343fd
+protected_routines	mrml_authority.mini_policy_lifecycle()	<administrator>	plpgsql	trigger	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	f9166ea885386b302443140ecae6292dbfab30112a524dbdb27e6e1d47ecea47
+protected_routines	mrml_authority.native_commit_window()	<administrator>	plpgsql	trigger	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	1ca66bae8ee336eaaea7a5eaec05ea4d01216d83c8dd2d491ade16e1e027ce1b
+protected_routines	mrml_authority.native_decision_commit_window()	<administrator>	plpgsql	trigger	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	0dd64d60c0bf5cc17c00fe2ad3fbdb04eca5ce6ab1de98f7e3127133a74767de
+protected_routines	mrml_authority.native_hold_has_history(jsonb)	<administrator>	sql	boolean	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	3196682691dabab78d662266a9fe89ee7f464ce8a17b03cf28447e4dcdbed881
+protected_routines	mrml_authority.native_hold_state(uuid)	<administrator>	sql	text	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	3b06d0c91729926ddc55bafbf2213090a2830a2b6c570d6503f1fab9fba5fbfb
+protected_routines	mrml_authority.native_xact_status(xid8)	<administrator>	sql	text	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	4c811c716847176c903f10daa913e90e05b750230f67598cf33e1a9bb5b62a2a
+protected_routines	mrml_authority.prepare_native_reservation()	<administrator>	plpgsql	trigger	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	e2aee0e0ccb658741dee79b5b8a9c6f446a9820454eb4e53dda072580b672c35
+protected_routines	mrml_authority.refuse_native_claim()	<administrator>	plpgsql	trigger	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	cc47a14b069d38da9f80bfdd36e36ee127e6f089eafc9526cb8811ec93bd8cac
+protected_routines	mrml_authority.refuse_runtime_native_claim_event()	<administrator>	plpgsql	trigger	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	6ddccf19465752d65adebdb3f48c871c9ed1bdf0c994d7985ef3048316a460bf
+protected_routines	mrml_authority.require_original_native_hold(uuid,uuid,uuid,uuid,uuid,mrml_authority.native_evidence)	<administrator>	plpgsql	void	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	a15a53f3e8b8d1c7a59a78ed53b73a39811f24d8ecfa461a8f702586dbafebf4
+protected_routines	mrml_authority.require_recovery_transaction(boolean)	<administrator>	plpgsql	void	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	31e60be3519f8279f94cb25e3e44186777efae4ffc437b6dd225e73a2594456b
+protected_routines	mrml_authority.retire_operator_principal()	<administrator>	plpgsql	trigger	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	51627bae7d7d3375c33083ca7721f7a9542a629cc9afb7c643e8cdec6fc46b18
+protected_routines	mrml_authority.scoped_native_recovery(uuid)	<administrator>	sql	boolean	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	44e20ed91ce884b2f373b66d42d19f77a55639cb2ad28739a7c04b74c14f0b11
+protected_routines	mrml_authority.serialize_scope_mapping()	<administrator>	plpgsql	trigger	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	4960585795671b0f3d09365df7d975b8b799b806112281cff3d7cae00d35db54
+protected_routines	mrml_authority.serialize_scoped_insert()	<administrator>	plpgsql	trigger	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	ffb4f39340346ed530195f816a142240f13375ff8c3fa0f6bde39ce262e5d68f
+protected_routines	mrml_authority.tag_native_recording_transaction()	<administrator>	plpgsql	trigger	f/f/f/f/v/u	search_path=pg_catalog, pg_temp	99b66ab698e0e9a6fe11a88a33e9455e4bdd19a3647d7846cafd7ca5be7ef128
+protected_routines	mrml_authority.valid_collection(jsonb,integer,boolean)	<administrator>	sql	boolean	f/f/t/f/i/u	search_path=pg_catalog, pg_temp	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+protected_routines	public.mrml_execution_immutable()	<administrator>	plpgsql	trigger	f/f/f/f/v/u	-	e49f4bed0c28f7c6bdde1e4db9cd1c4d4c513306c8a4761487cfe2d5836742fc
+protected_routines	public.mrml_require_claim_admission()	<administrator>	plpgsql	trigger	f/f/f/f/v/u	-	070299c9a269ac5a15768875c8608f3ee59cc9db661d5b5df86aad98364e4fdc
+claim_and_recovery_guards	O	CREATE CONSTRAINT TRIGGER native_decision_commit_window AFTER INSERT ON mrml_authority.native_open_decisions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION mrml_authority.native_decision_commit_window()	mrml_authority.native_decision_commit_window()
+claim_and_recovery_guards	O	CREATE TRIGGER bind_fresh_native_decision BEFORE INSERT ON mrml_authority.native_open_decisions FOR EACH ROW EXECUTE FUNCTION mrml_authority.bind_fresh_native_decision()	mrml_authority.bind_fresh_native_decision()
+claim_and_recovery_guards	O	CREATE TRIGGER broker_claim_successive_admission BEFORE INSERT ON public.execution_claims FOR EACH ROW EXECUTE FUNCTION public.mrml_require_claim_admission()	public.mrml_require_claim_admission()
+claim_and_recovery_guards	O	CREATE TRIGGER execution_immutable BEFORE DELETE OR UPDATE OR TRUNCATE ON mrml_authority.native_open_decisions FOR EACH STATEMENT EXECUTE FUNCTION public.mrml_execution_immutable()	public.mrml_execution_immutable()
+claim_and_recovery_guards	O	CREATE TRIGGER fence_native_decision AFTER INSERT ON mrml_authority.native_open_decisions FOR EACH ROW EXECUTE FUNCTION mrml_authority.fence_native_decision()	mrml_authority.fence_native_decision()
+claim_and_recovery_guards	O	CREATE TRIGGER immutable_recovery_events BEFORE DELETE OR UPDATE OR TRUNCATE ON mrml_authority.native_recovery_events FOR EACH STATEMENT EXECUTE FUNCTION public.mrml_execution_immutable()	public.mrml_execution_immutable()
+claim_and_recovery_guards	O	CREATE TRIGGER immutable_recovery_holds BEFORE DELETE OR UPDATE OR TRUNCATE ON mrml_authority.native_recovery_holds FOR EACH STATEMENT EXECUTE FUNCTION public.mrml_execution_immutable()	public.mrml_execution_immutable()
+claim_and_recovery_guards	O	CREATE TRIGGER protect_native_claim_event BEFORE INSERT ON public.execution_evidence FOR EACH ROW EXECUTE FUNCTION mrml_authority.refuse_runtime_native_claim_event()	mrml_authority.refuse_runtime_native_claim_event()
+claim_and_recovery_guards	O	CREATE TRIGGER refuse_native_claim BEFORE INSERT ON public.execution_claims FOR EACH ROW EXECUTE FUNCTION mrml_authority.refuse_native_claim()	mrml_authority.refuse_native_claim()

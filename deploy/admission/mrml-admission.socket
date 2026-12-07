@@ -1,0 +1,15 @@
+[Unit]
+Description=MRML protected diagnostic Unix socket
+
+[Socket]
+ListenStream=/run/mrml-admission/admission.sock
+FileDescriptorName=admission
+SocketUser=root
+SocketGroup=mrml-admission-client
+SocketMode=0660
+DirectoryMode=0755
+Backlog=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

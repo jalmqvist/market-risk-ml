@@ -1,0 +1,36 @@
+[Unit]
+Description=MRML protected diagnostic acquisition (offline by default)
+Requires=mrml-admission.socket
+After=mrml-admission.socket network.target
+
+[Service]
+Type=exec
+User=mrml-admission
+Group=mrml-admission
+WorkingDirectory=/opt/mrml-admission
+ExecStart=/opt/mrml-admission/bin/python -I -B -m mrml.data.protected_service serve
+UMask=0077
+StateDirectory=mrml-admission
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LimitCORE=0
+LimitNOFILE=128
+TasksMax=64
+MemoryMax=512M
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+TimeoutStopSec=130s
+Restart=no

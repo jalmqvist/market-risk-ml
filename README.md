@@ -11,21 +11,21 @@ testing follow the platform acceptance.
 
 **Status (2026-12-07).** Read-only IG demo ingestion and PostgreSQL readback
 are verified. B0–B2 provide the journal, account gate and reconciliation
-foundation. The maintainer accepted deployment of `0018_native_authority`
-on `komplett/mrml`. The protected transaction functions are staged.
-Both operational decision barriers, all seven empirical blockers and the
-production clock-quality refusal remain active. Operational admission and
-broker dispatch remain disabled. **Zero IG orders have been opened or closed
-through MRML.** E2C-2C.3C.2 adds account-wide protected recovery, restart
-orchestration and controlled administrative clearance in revision 0019.
-Verification uses disposable PostgreSQL. Maintainer deployment is pending.
-[Protected recovery audit](docs/audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md)
+foundation. The maintainer accepted `0019_protected_recovery` on
+`komplett/mrml`. Admission roles remain staged as NOLOGIN. Both operational
+decision barriers, all seven empirical blockers and the production clock-quality
+refusal remain active. Operational admission and broker dispatch remain
+disabled. **Zero IG orders have been opened or closed through MRML.**
+3C.3A provides the diagnostic Unix socket service architecture and offline
+acceptance tooling. Local deployment and offline acceptance (3C.3B) precede
+separately authorized authenticated read-only acceptance (3C.3C).
+[Protected service audit](docs/audit/MRML_E2C_2C3C3A_PROTECTED_SERVICE_DEPLOYMENT.md)
 
 The v0.1 target remains one operator-authorized demo OPEN and one separately
 approved full CLOSE for EUR/USD Mini `CS.D.EURUSD.CEEM.IP`, with independent
 readback, durable reconciliation and safe restart behavior.
-[0018 deployment acceptance](docs/audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#maintainer-deployment-acceptance-2026-12-07) ·
-[Pre-release readiness](docs/audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-07) ·
+[0019 deployment acceptance](docs/audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md#maintainer-deployment-acceptance-2026-12-07) ·
+[Pre-release readiness](docs/audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#e2c-2c3c3a-implementation-checkpoint) ·
 [Mini ticket evidence](docs/audit/MRML_B2_S4C3B_EURUSD_MINI_TICKET_EVIDENCE.md)
 
 [Roadmap](docs/ROADMAP.md) · [Current architecture](docs/ARCHITECTURE.md) ·
@@ -97,11 +97,11 @@ docker compose down
 The Compose service runs PostgreSQL 16 with a named persistent volume and
 readiness healthcheck. **Starting the container does not initialize an
 application database or apply Alembic.** The accepted `komplett/mrml` platform
-revision is `0018_native_authority`. The separate historical `komplett/mrml_a3_s3`
+revision is `0019_protected_recovery`. The separate historical `komplett/mrml_a3_s3`
 database remains at `0004_ig_gap_revisit`. The `ryzzie/mrml` notebook remains at
 its accepted `0012_protected_acquisition` baseline. Its later upgrades are
 intentionally deferred.
-[0018 deployment acceptance](docs/audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#maintainer-deployment-acceptance-2026-12-07)
+[0019 deployment acceptance](docs/audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md#maintainer-deployment-acceptance-2026-12-07)
 
 The [November 30 workstation inventory](docs/audit/MRML_B2_S4D2A_POSTGRES_ROLES.md#verified-workstation-database-inventory-2026-11-30)
 records the empty platform before initialization. Its initial 0008 target and

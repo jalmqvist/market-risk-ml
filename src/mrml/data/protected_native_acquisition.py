@@ -48,6 +48,7 @@ _RECORD_WINDOW: Final = timedelta(seconds=30)
 @dataclass(frozen=True, repr=False)
 class ProtectedNativeAcquisitionConfig(ProtectedAcquisitionConfig):
     diagnostic_policy: MiniRiskPolicy
+    expected_scope: UUID | None = None
 
 
 def _reference(value: str | None) -> str | None:
@@ -186,6 +187,7 @@ class ProtectedNativeAcquisitionService(ProtectedAcquisitionService):
         if type(config.diagnostic_policy) is not MiniRiskPolicy:
             raise ValueError("Protected diagnostic policy required")
         self._policy = config.diagnostic_policy
+        self._expected_scope = config.expected_scope
         self._policy_digest = policy_digest(self._policy)
 
     def _acquire(self, intent: UUID, operator: UUID) -> AcquisitionIdentity:
@@ -227,6 +229,8 @@ class ProtectedNativeAcquisitionService(ProtectedAcquisitionService):
         if (
             not isinstance(row, dict)
             or row.pop("account_id", None) != config.account_id
+            or self._expected_scope is not None
+            and row.get("scope_id") != self._expected_scope
         ):
             raise AcquisitionRefused("Protected native account refused")
         stored = IntentRow(**row)

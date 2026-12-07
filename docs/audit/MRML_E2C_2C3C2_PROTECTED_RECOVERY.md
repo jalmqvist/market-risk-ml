@@ -2,9 +2,9 @@
 
 Revision `0019_protected_recovery` implements the recovery boundary for the
 parked native Mini OPEN path. Verification uses disposable PostgreSQL 16,
-a dedicated service login and synthetic broker evidence. Maintainer deployment
-and operational acceptance are pending. The accepted workstation revision
-remains 0018. Both decision barriers, both claim guards, all seven empirical
+a dedicated service login and synthetic broker evidence. The maintainer
+accepted the [0019 schema deployment](#maintainer-deployment-acceptance-2026-12-07).
+Operational acceptance remains pending. Both decision barriers, both claim guards, all seven empirical
 blockers and the production clock-quality refusal remain active.
 [0018 deployment acceptance](MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#maintainer-deployment-acceptance-2026-12-07)
 
@@ -199,3 +199,38 @@ marker replacement and lock contention, privilege cleanup, clearance rollback,
 and interrupted local archival. These tests substitute only synthetic
 evidence and the reviewed test clock bounds, and bypass structural barriers
 only inside the appropriate disposable fixtures.
+
+## Maintainer deployment acceptance (2026-12-07)
+
+The maintainer accepted `0019_protected_recovery` on `komplett/mrml` from
+`0018_native_authority`. PR #56 merged at
+`bdae71699bc16bb817df0cef2f325bad47cd4b2f` after review at
+`a65e62ae2ca965c6cfed3b79ac07b503a3ec9d88`. Report schema
+`mrml-0019-deployment-v1` recorded final status `deployed_and_verified`.
+
+- The private 264,530-byte backup had a verified table of contents. Read-only
+  preflight, network-isolated restore and rehearsal, migration and
+  post-deployment verification passed on their first attempts. Historical
+  preservation passed across the 21-table comparison inventory.
+- Verification found ten protected API functions, six recovery helpers, one
+  administrative clearance function, one final recovery fencing trigger, two
+  recovery immutability triggers and seven original identity uniqueness
+  indexes. The early guarded-writer fence was verified. The writer source
+  was preserved apart from that fence.
+- There were zero table, column, public API, schema or sequence ACL
+  mismatches. Admission roles remained staged as NOLOGIN, direct service
+  reservation access was denied, and both operational decision barriers
+  remained active.
+- The original historical diagnostic approval remained the sole approval.
+  Counts were zero for recovery holds, recovery events, acquisitions,
+  attestations, claims, reservations, native evidence, operational
+  decisions, native OPEN decisions, policy definitions, policy approvals,
+  principal bindings, service mappings and version-2 intents. The deployment
+  involved zero approval issuances, policy activations and broker mutations.
+- `komplett/mrml_a3_s3` remains at 0004. `ryzzie/mrml` remains at its accepted
+  revision 0012, with later upgrades intentionally deferred. Private
+  deployment artifacts remain outside version control.
+
+This checkpoint accepts the schema deployment. Protected service deployment
+and authenticated acceptance remain separate.
+[3C.3A deployment architecture](MRML_E2C_2C3C3A_PROTECTED_SERVICE_DEPLOYMENT.md)
