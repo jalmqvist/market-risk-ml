@@ -338,21 +338,31 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
         """)
         )
 
-        assert set(
-            conn.scalars(
-                text("""
-            SELECT p.proname FROM pg_proc p
+        signatures = conn.execute(
+            text("""
+            SELECT p.oid::regprocedure::text,
+                has_function_privilege('mrml_admission_service', p.oid, 'EXECUTE')
+            FROM pg_proc p
             WHERE p.pronamespace = 'mrml_acquisition_api'::regnamespace
         """)
-            )
-        ) == {
-            "resolve_intent",
-            "record_capture",
-            "resolve_native_intent",
-            "record_native_capture",
-            "native_open_inputs",
-            "write_native_open",
-            "read_native_open",
+        ).all()
+        assert all(executable for _, executable in signatures)
+        assert {
+            signature.removeprefix("mrml_acquisition_api.")
+            for signature, _ in signatures
+        } == {
+            "resolve_intent(uuid)",
+            "record_capture(uuid,uuid,uuid,uuid,uuid,uuid,text)",
+            "resolve_native_intent(uuid,uuid)",
+            "record_native_capture(uuid,uuid,uuid,text,text)",
+            "native_open_inputs(uuid,uuid)",
+            "write_native_open(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid,"
+            "timestamp with time zone,timestamp with time zone,"
+            "timestamp with time zone,text)",
+            "read_native_open(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text)",
+            "establish_native_hold(jsonb,xid8,integer)",
+            "inspect_native_hold(uuid,uuid)",
+            "recover_native_hold(uuid,uuid,jsonb,text)",
         }
         assert not conn.scalar(
             text("""

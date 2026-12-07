@@ -299,3 +299,14 @@ The remaining pre-release checkpoints are sequenced as follows.
 6. **B4** requires a separately approved full CLOSE.
 7. **Minimal terminal workflow and v0.1 acceptance** require durable
    reconciliation and safe restart across the demo lifecycle.
+
+## E2C-2C.3C.2 implementation checkpoint
+
+Revision `0019_protected_recovery` adds the database-enforced account hold
+and transaction fence, restart recovery using the retained snapshot, and
+controlled clearance of verified aborts. Maintainer deployment is pending.
+Committed and unresolved attempts remain held. Protected service deployment,
+authenticated read-only verification and production clock-quality acceptance
+remain 3C.3 work. Subsequent pre-release checkpoints retain the sequence
+above. Operational admission and broker dispatch remain disabled.
+[Protected recovery audit](MRML_E2C_2C3C2_PROTECTED_RECOVERY.md)

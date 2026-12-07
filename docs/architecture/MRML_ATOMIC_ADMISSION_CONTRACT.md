@@ -52,10 +52,11 @@ independently approved full CLOSE. Trading remains disabled.
   transaction. Revision 0018 stages these functions. The operational
   barriers remain active.
   [Protected authority audit](../audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md).
-- **E2C-2C.3C.2 (next)** establishes account-wide durable holds, restart
-  orchestration and controlled administrative clearance. **3C.3** reviews
-  deployment isolation, authenticated read-only service acceptance and
-  quantitative clock quality.
+- **E2C-2C.3C.2** implements account-wide durable holds, restart recovery
+  and controlled clearance for verified aborts in revision 0019. Maintainer
+  deployment remains pending. **3C.3** covers deployment isolation,
+  authenticated read-only service acceptance and quantitative clock quality.
+  [Protected recovery audit](../audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md).
 - **E2C-2C** requires verified Mini execution semantics, risk and funds, and
   protected reconciliation before operational readiness.
 - **B3/B4** are separately authorized stages for the controlled OPEN and full
@@ -294,6 +295,15 @@ execution disabled.
 
 ## Recovery and failure states
 
+Revision 0019 commits a recovery hold under the account lock before the
+original admission transaction can write. The database fences that write
+to the original full transaction ID and rejects subtransaction writes.
+A restarted worker can record exact committed readback or a conclusively
+verified abort. Only the database owner can clear a verified abort, after
+rechecking it under the account lock and recording the reason. A committed
+hold remains for protected reconciliation. See the
+[protected recovery audit](../audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md).
+
 Keep the original IDs and expected immutable write-set (including database
 assigned timestamps returned inside the transaction) in protected request
 context before COMMIT. Persist it outside the pending database transaction
@@ -308,13 +318,12 @@ binding or disagreement. No automatic replacement, second consumption or
 broker retry. Reconciliation may establish durable state; it cannot extend an
 expiry or manufacture resolution. The disposable rehearsal verifies the original
 identity and deadline with exact readback. A successful match leaves the
-persistent recovery hold in place across restart. Production admission,
-scoped readback privileges and a reviewed hold-clearance lifecycle remain
-deferred.
+persistent recovery hold in place across restart. Service deployment and
+operational admission remain deferred.
 
 | Condition | Required result |
 | --- | --- |
-| Competing intents, same account | Wait within bound. Re-read under lock. Only the first eligible OPEN can write; others see the claim/reservation and refuse. |
+| Competing intents, same account | Wait within bound. The durable recovery hold excludes other attempts, including after an admission rollback. |
 | Duplicate, reused authorization, existing E1 reservation or occupied revision | Read-only original-ID recovery for an exact prior operational decision. Otherwise refuse, including a matching E1-only row. |
 | Expired approval or stale capture before write | Roll back. Use PostgreSQL clock after lock wait; no approval renewal or backdating. |
 | Native evidence missing; broker account, exposure, quote, session or funds change | Refuse, or let a committed decision expire unused if already committed. Keep consumption and history; hold for reconciliation. |

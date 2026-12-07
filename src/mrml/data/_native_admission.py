@@ -19,8 +19,11 @@ from mrml.broker.observations import StoredObservation, _decode
 from mrml.broker.operational_admission import _normalized_exposure_window
 from mrml.data._admission_recovery import (
     PROTECTED_NATIVE_SNAPSHOT,
+    AdmissionRecoveryPending,
+    establish_account_hold,
     establish_pending,
-    readback,
+    recover_account_hold,
+    recover_locked_account_hold,
     retain_expected,
 )
 from mrml.data.ig_mini_risk import MiniDiagnosticClock, MiniRiskPolicy
@@ -179,7 +182,8 @@ class ParkedNativeAdmission(ProtectedNativeAcquisitionService):
         lifetime = _Lifetime(evidence, origin)
         lifetime.check()
         params: dict[str, Any] = {
-            "version": 3,
+            "version": 4,
+            "hold": uuid4(),
             "intent": intent,
             "principal": operator,
             "scope": identity.scope_id,
@@ -192,11 +196,6 @@ class ParkedNativeAdmission(ProtectedNativeAcquisitionService):
             "sha256": sha256,
             "service": identity.service,
         }
-        marker = {
-            key: str(value) if isinstance(value, UUID) else value
-            for key, value in params.items()
-        }
-        establish_pending(self._pending, marker)
         with self._primary.connect() as conn:
             transaction = conn.begin()
             conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
@@ -204,6 +203,17 @@ class ParkedNativeAdmission(ProtectedNativeAcquisitionService):
             conn.exec_driver_sql("SET LOCAL statement_timeout = '4s'")
             conn.exec_driver_sql("SET LOCAL synchronous_commit = on")
             conn.exec_driver_sql("SET LOCAL timezone = 'UTC'")
+            original = conn.exec_driver_sql(
+                "SELECT pg_current_xact_id()::text, pg_backend_pid()"
+            ).one()
+            params["xid"] = original[0]
+            marker = {
+                key: str(value) if isinstance(value, UUID) else value
+                for key, value in params.items()
+            }
+            establish_pending(self._pending, marker)
+            establish_account_hold(self._primary, marker, original[1])
+            lifetime.check()
             self._stage(conn, evidence, lifetime, params)
             snapshot = conn.scalar(PROTECTED_NATIVE_SNAPSHOT, params)
             if snapshot is None:
@@ -220,13 +230,22 @@ class ParkedNativeAdmission(ProtectedNativeAcquisitionService):
                 transaction.commit()
             except (OSError, SQLAlchemyError, psycopg.Error):
                 conn.invalidate()
-        readback(self._primary, self._pending, operator, version=3)
+        if self._recover_original(identity.scope_id) != "committed":
+            raise AdmissionRecoveryPending("Native admission requires account recovery")
         return AcquisitionIdentity(
             identity.acquisition_id,
             identity.request_id,
             identity.session_id,
             identity.attestation_id,
         )
+
+    def _recover_original(self, scope: UUID) -> str:
+        return recover_locked_account_hold(
+            self._primary, self._pending, scope, require_snapshot=True
+        )
+
+    def recover(self, scope: UUID) -> str:
+        return recover_account_hold(self._primary, self._pending, scope)
 
     def _stage(
         self,
