@@ -319,3 +319,18 @@ B3 and B4 sequence above. The admission roles remain staged, operational
 admission and broker dispatch remain disabled, and zero IG orders have
 been opened or closed through MRML.
 [Protected service audit](MRML_E2C_2C3C3A_PROTECTED_SERVICE_DEPLOYMENT.md)
+
+## E2C-2C.3C.3B maintainer deployment acceptance (2026-12-07)
+
+Local deployment and offline acceptance are complete on `komplett/mrml` at
+revision 0019, using the reviewed PR #57 application revision. The dedicated
+service role is now a restricted SCRAM-authenticated LOGIN; the function-owner
+role remains NOLOGIN. Two actual offline socket activation cycles, peer refusal,
+restart and final shutdown passed. All 13 deployed database checks passed before
+and after L3, eight authentication checks passed, and history including the two
+new mappings was preserved. Both units are stopped, with zero service sessions.
+Earlier staged-role observations remain historical. Operational authority and
+broker dispatch remain disabled; zero IG orders have been opened or closed
+through MRML. Authenticated protected acquisition, quantitative clock quality,
+2C.4, 2C.5, B3 and B4 remain pending.
+[Detailed deployment acceptance](MRML_E2C_2C3C3B_DEPLOYMENT_ACCEPTANCE.md)
