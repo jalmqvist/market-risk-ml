@@ -102,19 +102,19 @@ privileges	routine	mrml_acquisition_api.establish_native_hold(jsonb,xid8,integer
 privileges	routine	mrml_acquisition_api.inspect_native_hold(uuid,uuid)	mrml_admission_service	EXECUTE
 privileges	routine	mrml_acquisition_api.native_open_inputs(uuid,uuid)	mrml_admission_owner	EXECUTE
 privileges	routine	mrml_acquisition_api.native_open_inputs(uuid,uuid)	mrml_admission_service	EXECUTE
-privileges	routine	mrml_acquisition_api.read_native_open(uuid,uuid,uuid,uuid,uuid,	mrml_admission_owner	EXECUTE
-privileges	routine	mrml_acquisition_api.read_native_open(uuid,uuid,uuid,uuid,uuid,	mrml_admission_service	EXECUTE
-privileges	routine	mrml_acquisition_api.record_capture(uuid,uuid,uuid,uuid,uuid,uu	mrml_admission_owner	EXECUTE
-privileges	routine	mrml_acquisition_api.record_capture(uuid,uuid,uuid,uuid,uuid,uu	mrml_admission_service	EXECUTE
-privileges	routine	mrml_acquisition_api.record_native_capture(uuid,uuid,uuid,text,	mrml_admission_owner	EXECUTE
-privileges	routine	mrml_acquisition_api.record_native_capture(uuid,uuid,uuid,text,	mrml_admission_service	EXECUTE
+privileges	routine	mrml_acquisition_api.read_native_open(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_acquisition_api.read_native_open(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text)	mrml_admission_service	EXECUTE
+privileges	routine	mrml_acquisition_api.record_capture(uuid,uuid,uuid,uuid,uuid,uuid,text)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_acquisition_api.record_capture(uuid,uuid,uuid,uuid,uuid,uuid,text)	mrml_admission_service	EXECUTE
+privileges	routine	mrml_acquisition_api.record_native_capture(uuid,uuid,uuid,text,text)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_acquisition_api.record_native_capture(uuid,uuid,uuid,text,text)	mrml_admission_service	EXECUTE
 privileges	routine	mrml_acquisition_api.recover_native_hold(uuid,uuid,jsonb,text)	mrml_admission_service	EXECUTE
 privileges	routine	mrml_acquisition_api.resolve_intent(uuid)	mrml_admission_owner	EXECUTE
 privileges	routine	mrml_acquisition_api.resolve_intent(uuid)	mrml_admission_service	EXECUTE
 privileges	routine	mrml_acquisition_api.resolve_native_intent(uuid,uuid)	mrml_admission_owner	EXECUTE
 privileges	routine	mrml_acquisition_api.resolve_native_intent(uuid,uuid)	mrml_admission_service	EXECUTE
-privileges	routine	mrml_acquisition_api.write_native_open(uuid,uuid,uuid,uuid,uuid	mrml_admission_owner	EXECUTE
-privileges	routine	mrml_acquisition_api.write_native_open(uuid,uuid,uuid,uuid,uuid	mrml_admission_service	EXECUTE
+privileges	routine	mrml_acquisition_api.write_native_open(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid,timestamp with time zone,timestamp with time zone,timestamp with time zone,text)	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_acquisition_api.write_native_open(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid,timestamp with time zone,timestamp with time zone,timestamp with time zone,text)	mrml_admission_service	EXECUTE
 privileges	routine	mrml_authority.acquisition_digest(text)	mrml_admission_owner	EXECUTE
 privileges	routine	mrml_authority.acquisition_keys(jsonb,text[])	mrml_admission_owner	EXECUTE
 privileges	routine	mrml_authority.collection_digest(jsonb)	mrml_admission_owner	EXECUTE
@@ -122,12 +122,12 @@ privileges	routine	mrml_authority.lock_account(uuid)	mrml_admission_owner	EXECUT
 privileges	routine	mrml_authority.native_hold_has_history(jsonb)	mrml_admission_owner	EXECUTE
 privileges	routine	mrml_authority.native_hold_state(uuid)	mrml_admission_owner	EXECUTE
 privileges	routine	mrml_authority.native_xact_status(xid8)	mrml_admission_owner	EXECUTE
-privileges	routine	mrml_authority.require_original_native_hold(uuid,uuid,uuid,uuid	mrml_admission_owner	EXECUTE
+privileges	routine	mrml_authority.require_original_native_hold(uuid,uuid,uuid,uuid,uuid,mrml_authority.native_evidence)	mrml_admission_owner	EXECUTE
 privileges	routine	mrml_authority.require_recovery_transaction(boolean)	mrml_admission_owner	EXECUTE
 privileges	routine	mrml_authority.scoped_native_recovery(uuid)	mrml_admission_owner	EXECUTE
 privileges	routine	mrml_authority.valid_collection(jsonb,integer,boolean)	mrml_admission_owner	EXECUTE
-privileges	routine	public.mrml_issue_approval(uuid,uuid,text,text,text,text,timest	mrml_issuer	EXECUTE
-privileges	routine	public.mrml_issue_approval_v2(uuid,uuid,text,text,text,text,tim	mrml_issuer	EXECUTE
+privileges	routine	public.mrml_issue_approval(uuid,uuid,text,text,text,text,timestamp with time zone)	mrml_issuer	EXECUTE
+privileges	routine	public.mrml_issue_approval_v2(uuid,uuid,text,text,text,text,timestamp with time zone,uuid,uuid,text)	mrml_issuer	EXECUTE
 privileges	routine	public.mrml_present_approval_policy(text,text)	mrml_issuer	EXECUTE
 privileges	routine	public.mrml_read_approval_v2(uuid,text,text)	mrml_issuer	EXECUTE
 privileges	schema	mrml_acquisition_api	mrml_admission_owner	USAGE

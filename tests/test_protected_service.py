@@ -25,6 +25,7 @@ from mrml.data import _protected_service_config as protected_config
 from mrml.data import protected_native_acquisition as native
 from mrml.data import protected_service as service
 from mrml.data import protected_service_admin as admin
+from mrml.data._protected_service_inventory import catalog_checks, catalog_inventory
 from mrml.data.protected_native_evidence import (
     BLOCKERS,
     decode_native_evidence,
@@ -624,3 +625,53 @@ def test_staged_activation_rejects_endpoint_identity_and_catalog_drift(
             )
             is False
         )
+
+
+def test_acl_inventory_preserves_full_native_open_signatures(native_db):
+    _, url, *_ = native_db
+    with psycopg.connect(
+        url.set(drivername="postgresql").render_as_string(False)
+    ) as db:
+        privileges = catalog_inventory(db)["privileges"]
+    signatures = (
+        "write_native_open(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid,"
+        "timestamp with time zone,timestamp with time zone,"
+        "timestamp with time zone,text)",
+        "read_native_open(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,text)",
+    )
+    for signature in signatures:
+        identity = f"mrml_acquisition_api.{signature}"
+        for role in ("mrml_admission_owner", "mrml_admission_service"):
+            assert f"routine\t{identity}\t{role}\tEXECUTE" in privileges
+
+
+def test_acl_inventory_distinguishes_overloads_with_a_shared_prefix(native_db):
+    _, url, *_ = native_db
+    name = "acl_inventory_collision_" + "x" * 32
+    first = f"public.{name}(integer)"
+    second = f"public.{name}(text)"
+    assert first.encode()[:63] == second.encode()[:63]
+
+    with psycopg.connect(
+        url.set(drivername="postgresql").render_as_string(False)
+    ) as db:
+        for identity in (first, second):
+            db.execute(
+                f"CREATE FUNCTION {identity} RETURNS void LANGUAGE sql AS 'SELECT'"
+            )
+            db.execute(f"REVOKE EXECUTE ON FUNCTION {identity} FROM PUBLIC")
+        assert catalog_checks(db, deployed=True)["privileges"]
+
+        db.execute(f"GRANT EXECUTE ON FUNCTION {first} TO mrml_runtime")
+        db.execute(f"GRANT EXECUTE ON FUNCTION {second} TO mrml_runtime")
+        first_grant = f"routine\t{first}\tmrml_runtime\tEXECUTE"
+        second_grant = f"routine\t{second}\tmrml_runtime\tEXECUTE"
+        assert {first_grant, second_grant} <= catalog_inventory(db)["privileges"]
+        assert not catalog_checks(db, deployed=True)["privileges"]
+
+        db.execute(f"REVOKE EXECUTE ON FUNCTION {first} FROM mrml_runtime")
+        privileges = catalog_inventory(db)["privileges"]
+        assert first_grant not in privileges
+        assert second_grant in privileges
+        assert not catalog_checks(db, deployed=True)["privileges"]
+        db.rollback()

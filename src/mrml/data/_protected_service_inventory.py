@@ -7,6 +7,8 @@ import psycopg
 # Use catalog ACLs expanded with PostgreSQL defaults. With ownership and role
 # membership checked separately, effective grants are the union of each
 # protected role's grants and PUBLIC. Preserve column grants and grant options.
+# Keep identities as text before UNION type resolution. A bare nspname would
+# cause the initial UNION to resolve to name and truncate later identities.
 _ACL = """
 WITH namespaces AS (
     SELECT oid, nspname, nspowner, nspacl FROM pg_namespace
@@ -18,10 +20,10 @@ WITH namespaces AS (
     )
     UNION ALL SELECT 0::oid, 'PUBLIC'
 ), objects(kind, name, acl) AS (
-    SELECT 'database', '<database>', coalesce(datacl, acldefault('d', datdba))
+    SELECT 'database', '<database>'::text, coalesce(datacl, acldefault('d', datdba))
     FROM pg_database WHERE datname = current_database()
     UNION ALL
-    SELECT 'schema', nspname, coalesce(nspacl, acldefault('n', nspowner))
+    SELECT 'schema', nspname::text, coalesce(nspacl, acldefault('n', nspowner))
     FROM namespaces
     UNION ALL
     SELECT CASE c.relkind WHEN 'S' THEN 'sequence' ELSE 'table' END,
