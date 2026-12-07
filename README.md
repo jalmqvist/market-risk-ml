@@ -16,8 +16,10 @@ on `komplett/mrml`. The protected transaction functions are staged.
 Both operational decision barriers, all seven empirical blockers and the
 production clock-quality refusal remain active. Operational admission and
 broker dispatch remain disabled. **Zero IG orders have been opened or closed
-through MRML.** The next increment is E2C-2C.3C.2, covering account-wide
-protected recovery, restart orchestration and controlled administrative clearance.
+through MRML.** E2C-2C.3C.2 adds account-wide protected recovery, restart
+orchestration and controlled administrative clearance in revision 0019.
+Verification uses disposable PostgreSQL. Maintainer deployment is pending.
+[Protected recovery audit](docs/audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md)
 
 The v0.1 target remains one operator-authorized demo OPEN and one separately
 approved full CLOSE for EUR/USD Mini `CS.D.EURUSD.CEEM.IP`, with independent

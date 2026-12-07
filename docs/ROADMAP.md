@@ -1,6 +1,6 @@
 # MRML Roadmap (v0.10, status reconciled 2026-12-07)
 
-> **Current status (2026-12-07).** B0–B2 provide the journal, gate and reconciliation foundation. The maintainer accepted `0018_native_authority` on `komplett/mrml`. Operational admission and broker dispatch remain disabled. Both operational decision barriers, all seven empirical blockers and the production clock-quality refusal remain active. **Zero IG orders have been opened or closed through MRML.** E2C-2C.3C.2 protected recovery is next. [0018 deployment acceptance](audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#maintainer-deployment-acceptance-2026-12-07) · [Pre-release readiness](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-07)
+> **Current status (2026-12-07).** B0–B2 provide the journal, gate and reconciliation foundation. The maintainer accepted `0018_native_authority` on `komplett/mrml`. Operational admission and broker dispatch remain disabled. Both operational decision barriers, all seven empirical blockers and the production clock-quality refusal remain active. **Zero IG orders have been opened or closed through MRML.** E2C-2C.3C.2 protected recovery is implemented for disposable PostgreSQL verification. Maintainer deployment of 0019 is pending. [0018 deployment acceptance](audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#maintainer-deployment-acceptance-2026-12-07) · [Pre-release readiness](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-07)
 
 ## Scope baseline and guiding principle (v0)
 
@@ -868,8 +868,10 @@ exact readback. The maintainer accepted local deployment on December 7, 2026.
 Admission roles remain staged, and production authority remains disabled.
 [0018 deployment acceptance](audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#maintainer-deployment-acceptance-2026-12-07)
 
-**E2C-2C.3C.2 — Protected recovery (next).** Establish account-wide
-durable holds, restart orchestration and controlled administrative clearance.
+**E2C-2C.3C.2 — Protected recovery.** Revision 0019 implements durable
+account-wide holds, restart recovery and administrative clearance for verified
+aborts. Committed admission holds remain for 2C.4. Maintainer deployment is
+pending. [Protected recovery audit](audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md)
 
 **E2C-2C.3C.3 — Protected service deployment (planned).** Verify Linux
 identity and credential isolation, authenticated read-only acceptance and

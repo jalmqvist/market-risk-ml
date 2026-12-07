@@ -1,6 +1,6 @@
 """Internal exact readback for parked admission.
 
-The parked worker uses scoped database readback for version 3 markers.
+The parked worker uses scoped database readback for protected native markers.
 Historical administrative rehearsals retain their original snapshot queries.
 """
 
@@ -8,14 +8,15 @@ import fcntl
 import json
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import mkstemp
-from typing import TextIO
+from typing import Any, TextIO
 from uuid import UUID
 
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
@@ -158,27 +159,11 @@ def readback(
     Marker clearance requires a separately reviewed service lifecycle.
     """
     try:
-        _require_private_directory(marker.parent)
-        descriptor = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(descriptor, encoding="ascii") as file:
-            info = os.fstat(file.fileno())
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_uid != os.geteuid()
-                or info.st_mode & 0o077
-            ):
-                raise AdmissionRecoveryPending
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            expected = json.load(file)
-            if expected["version"] != version or expected["principal"] != str(
-                principal
-            ):
-                raise AdmissionRecoveryPending
-            actual = _read_primary(primary, expected)
-            if actual is None or actual != expected["snapshot"]:
-                raise AdmissionRecoveryPending
-            if not os.path.samestat(marker.lstat(), info):
-                raise AdmissionRecoveryPending
+        expected = _load_marker(marker)
+        if expected["version"] != version or expected["principal"] != str(principal):
+            raise AdmissionRecoveryPending
+        actual = _read_primary(primary, expected)
+        if actual is not None and actual == expected["snapshot"]:
             return UUID(expected["decision"])
     except (OSError, SQLAlchemyError, ValueError, KeyError, TypeError):
         # Do not let connection or filesystem details surface in a service API.
@@ -186,25 +171,182 @@ def readback(
     raise AdmissionRecoveryPending("Admission outcome could not be verified")
 
 
-def _read_primary(primary: Engine, expected: Mapping[str, object]) -> str | None:
-    # Use a fresh physical session and confirm that it is on the writable primary.
+def _load_marker(marker: Path) -> dict[str, Any]:
+    _require_private_directory(marker.parent)
+    descriptor = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, encoding="ascii") as file:
+        info = os.fstat(file.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077
+        ):
+            raise AdmissionRecoveryPending
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        record = json.load(file)
+        if not isinstance(record, dict) or not os.path.samestat(marker.lstat(), info):
+            raise AdmissionRecoveryPending
+        return record
+
+
+@contextmanager
+def _fresh_primary(primary: Engine, *, read_only: bool = False) -> Iterator[Connection]:
+    # Reconnect physically, without reusing the original transaction or pool.
     recovery = create_engine(
-        primary.url, poolclass=NullPool, connect_args={"connect_timeout": 2}
+        primary.url,
+        poolclass=NullPool,
+        connect_args={"connect_timeout": 2},
+        hide_parameters=True,
     )
     try:
-        with recovery.connect() as conn:
-            conn.exec_driver_sql("SET TRANSACTION READ ONLY")
-            conn.exec_driver_sql("SET LOCAL statement_timeout = '2s'")
+        with recovery.begin() as conn:
+            conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            if read_only:
+                conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+            conn.exec_driver_sql("SET LOCAL lock_timeout = '2s'")
+            conn.exec_driver_sql("SET LOCAL statement_timeout = '4s'")
+            conn.exec_driver_sql("SET LOCAL synchronous_commit = on")
             conn.exec_driver_sql("SET LOCAL timezone = 'UTC'")
-            if conn.scalar(text("SELECT pg_is_in_recovery()")):
-                raise AdmissionRecoveryPending
-            version = expected["version"]
-            if type(version) is not int:
-                raise AdmissionRecoveryPending
-            query = {1: SNAPSHOT, 2: NATIVE_SNAPSHOT, 3: PROTECTED_NATIVE_SNAPSHOT}[
-                version
-            ]
-            snapshot: str | None = conn.scalar(query, expected)
-            return snapshot
+            if conn.scalar(text("SELECT pg_is_in_recovery()")) is not False:
+                raise AdmissionRecoveryPending("Recovery requires the writable primary")
+            yield conn
     finally:
         recovery.dispose()
+
+
+def _read_primary(primary: Engine, expected: Mapping[str, object]) -> str | None:
+    with _fresh_primary(primary, read_only=True) as conn:
+        version = expected["version"]
+        if type(version) is not int:
+            raise AdmissionRecoveryPending
+        query = {
+            1: SNAPSHOT,
+            2: NATIVE_SNAPSHOT,
+            3: PROTECTED_NATIVE_SNAPSHOT,
+            4: PROTECTED_NATIVE_SNAPSHOT,
+        }[version]
+        snapshot: str | None = conn.scalar(query, expected)
+        return snapshot
+
+
+_INSPECT = text("SELECT mrml_acquisition_api.inspect_native_hold(:scope, :hold)")
+_ESTABLISH = text("""
+    SELECT mrml_acquisition_api.establish_native_hold(
+        CAST(:context AS jsonb), CAST(:xid AS xid8), :backend
+    )
+""")
+_RECOVER = text("""
+    SELECT mrml_acquisition_api.recover_native_hold(
+        :scope, :hold, CAST(:context AS jsonb), :snapshot
+    )
+""")
+
+
+def establish_account_hold(
+    primary: Engine, context: Mapping[str, Any], backend: int
+) -> None:
+    identity = {"scope": UUID(context["scope"]), "hold": UUID(context["hold"])}
+    try:
+        with _fresh_primary(primary) as conn:
+            if (
+                conn.scalar(
+                    _ESTABLISH,
+                    {
+                        "context": json.dumps(context),
+                        "xid": context["xid"],
+                        "backend": backend,
+                    },
+                )
+                != identity["hold"]
+            ):
+                raise AdmissionRecoveryPending
+        with _fresh_primary(primary, read_only=True) as conn:
+            if conn.scalar(_INSPECT, identity) != {
+                "context": context,
+                "state": "pending",
+            }:
+                raise AdmissionRecoveryPending
+    except (SQLAlchemyError, OSError):
+        raise AdmissionRecoveryPending(
+            "Native account hold establishment unconfirmed"
+        ) from None
+
+
+def recover_account_hold(primary: Engine, marker: Path, scope: UUID) -> str:
+    """Recover without acquiring evidence or entering the admission writer."""
+    try:
+        record = _load_marker(marker)
+    except (AdmissionRecoveryPending, OSError, ValueError):
+        record = None
+    if record is not None and record.get("version") in (1, 2, 3):
+        raise AdmissionRecoveryPending(
+            "Historical admission marker requires separate review"
+        )
+    hold: UUID | None = None
+    if record is not None:
+        try:
+            hold = UUID(record["hold"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            record = None
+    try:
+        with _fresh_primary(primary) as conn:
+            info = conn.scalar(_INSPECT, {"scope": scope, "hold": hold})
+            if info is None:
+                raise AdmissionRecoveryPending("Native account hold unavailable")
+            target = UUID(info["context"]["hold"])
+            snapshot = None if record is None else record.pop("snapshot", None)
+            state = conn.scalar(
+                _RECOVER,
+                {
+                    "scope": scope,
+                    "hold": target,
+                    "context": None if record is None else json.dumps(record),
+                    "snapshot": snapshot if isinstance(snapshot, str) else None,
+                },
+            )
+            if not isinstance(state, str):
+                raise AdmissionRecoveryPending("Native recovery state unavailable")
+        return state
+    except (SQLAlchemyError, OSError):
+        raise AdmissionRecoveryPending("Native account recovery unconfirmed") from None
+
+
+def archive_cleared_marker(
+    primary: Engine, marker: Path, scope: UUID, hold: UUID
+) -> Path:
+    """Archive only the exact locally retained marker for a durably cleared hold."""
+    _require_private_directory(marker.parent)
+    archive = marker.with_name(f"cleared-admission-{hold}.json")
+    try:
+        directory = os.open(marker.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                matching_path = marker
+                record = _load_marker(marker)
+            except FileNotFoundError:
+                matching_path = archive
+                record = _load_marker(archive)
+            record.pop("snapshot", None)
+            with _fresh_primary(primary, read_only=True) as conn:
+                info = conn.scalar(_INSPECT, {"scope": scope, "hold": hold})
+                if info != {"context": record, "state": "cleared"}:
+                    raise AdmissionRecoveryPending("Native marker disposition refused")
+            if matching_path == marker:
+                try:
+                    os.link(marker, archive, follow_symlinks=False)
+                except FileExistsError:
+                    if not os.path.samestat(marker.lstat(), archive.lstat()):
+                        raise AdmissionRecoveryPending(
+                            "Native marker archive conflicts"
+                        ) from None
+                sync_directory(marker.parent)
+                marker.unlink()
+                sync_directory(marker.parent)
+        finally:
+            os.close(directory)
+    except (OSError, SQLAlchemyError, ValueError):
+        raise AdmissionRecoveryPending(
+            "Native marker disposition unconfirmed"
+        ) from None
+    return archive

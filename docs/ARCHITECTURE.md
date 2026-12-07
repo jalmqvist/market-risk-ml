@@ -55,7 +55,7 @@ write set and exact primary readback. The maintainer accepted local schema
 deployment on `komplett/mrml`. Admission roles remain staged as `NOLOGIN`.
 Both operational decision barriers, both claim guards, all seven empirical
 blockers and the production clock-quality refusal remain active.
-Operational admission, protected recovery and broker dispatch remain disabled.
+Operational admission and broker dispatch remain disabled.
 [Atomic admission contract](architecture/MRML_ATOMIC_ADMISSION_CONTRACT.md) ·
 [Account integrity audit](audit/MRML_E2C2B1_ACCOUNT_INTEGRITY.md) ·
 [0018 deployment acceptance](audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#maintainer-deployment-acceptance-2026-12-07).
@@ -297,8 +297,10 @@ independently verified and then separately authorized full CLOSE, with durable
 journal reconciliation and restart-safe uncertainty handling. A's bounded
 IG source-only ingestion is accepted. B0–B2 establish the journal and gate,
 and the maintainer accepted `0018_native_authority` on `komplett/mrml`.
-E2C-2C.3C.2 is next and covers account-wide protected recovery, restart
-orchestration and controlled administrative clearance. Native Mini eligibility
+E2C-2C.3C.2 adds account-wide protected recovery, restart orchestration and
+controlled administrative clearance in revision 0019. Its maintainer
+deployment is pending. [Protected recovery audit](audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md)
+Native Mini eligibility
 and protected service acceptance remain prerequisites for one-shot transport
 and a safe OPEN-to-CLOSE transition. Broader C risk controls, MPML
 recommendations (E) and integrated forward testing (F) remain later
