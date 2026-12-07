@@ -1377,3 +1377,50 @@ def test_recovery_refuses_abort_with_conflicting_partial_history(
     assert recovery_events(owner)[0].original_xact_status == "aborted"
     with pytest.raises(DBAPIError, match="not eligible"), owner.begin() as conn:
         conn.execute(_CLEAR_HOLD, {"hold": UUID(marker["hold"])})
+
+
+def test_clearance_serializes_a_fresh_attempt(rehearsal, monkeypatch, peer, tmp_path):
+    owner, config, intent, service = rehearsal
+    substitute(monkeypatch)
+    transport(monkeypatch, market=native_v2_payload())
+    first = native.ParkedNativeAdmission(config, service)
+
+    def interrupt(*_):
+        raise OSError("stop after hold verification")
+
+    monkeypatch.setattr(first, "_stage", interrupt)
+    with pytest.raises(OSError, match="stop after hold verification"):
+        first.acquire(intent.id, peer)
+    marker = json.loads(first._pending.read_bytes())
+    scope, hold = UUID(marker["scope"]), UUID(marker["hold"])
+    assert first.recover(scope) == "not_committed"
+
+    new_intent = commit(GateJournal(owner), replace(REQUEST_V2, side="SELL"))
+    new_dir = tmp_path / "post-clearance"
+    new_dir.mkdir(mode=0o700)
+    next_worker = native.ParkedNativeAdmission(
+        replace(config, state_directory=new_dir), service
+    )
+    monkeypatch.setattr(next_worker, "_stage", interrupt)
+    transport(monkeypatch, market=native_v2_payload())
+    establishing = Event()
+    establish = native.establish_account_hold
+
+    def before_hold(*args):
+        establishing.set()
+        return establish(*args)
+
+    monkeypatch.setattr(native, "establish_account_hold", before_hold)
+    with ThreadPoolExecutor(max_workers=1) as pool, owner.connect() as admin:
+        with admin.begin():
+            admin.execute(_CLEAR_HOLD, {"hold": hold})
+            job = pool.submit(next_worker.acquire, new_intent.id, peer)
+            assert establishing.wait(timeout=3)
+            with pytest.raises(TimeoutError):
+                job.result(timeout=0.1)
+        with pytest.raises(OSError, match="stop after hold verification"):
+            job.result(timeout=4)
+
+    assert first.recover(scope) == "cleared"
+    assert next_worker.recover(scope) == "not_committed"
+    assert counts(owner) == (0,) * len(TABLES)
