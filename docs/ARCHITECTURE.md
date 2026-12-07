@@ -300,8 +300,16 @@ IG source-only ingestion is accepted. B0–B2 establish the journal and gate,
 and the maintainer accepted `0019_protected_recovery` on `komplett/mrml`.
 3C.3A adds the offline-by-default diagnostic socket service and deployment
 tooling. Local Linux and PostgreSQL deployment with offline acceptance
-(3C.3B) is accepted on `komplett`; both units are stopped. Separately authorized
-authenticated read-only evaluation and clock investigation (3C.3C) remain pending.
+(3C.3B) is accepted on `komplett`; both units are stopped. For 3C.3C the
+maintainer accepted diagnostic health and the restricted intent. A single
+acquisition was refused at an unknown stage and independent readback found
+no evidence and clear durable state. The protected service now classifies
+authorized acquisition failures via fixed, best-effort systemd journal
+events under the existing administrative read boundary. The socket refusal
+contract and recording and recovery rules continue to apply. Deployment
+of the observability change, authenticated acceptance and clock-quality
+investigation remain pending.
+[3C.3C checkpoint](audit/MRML_E2C_2C3C3C_AUTHENTICATED_ACQUISITION_ACCEPTANCE.md)
 [3C.3B deployment acceptance](audit/MRML_E2C_2C3C3B_DEPLOYMENT_ACCEPTANCE.md) · [0019 deployment acceptance](audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md#maintainer-deployment-acceptance-2026-12-07) ·
 [Protected service audit](audit/MRML_E2C_2C3C3A_PROTECTED_SERVICE_DEPLOYMENT.md)
 

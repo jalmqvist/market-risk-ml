@@ -15,6 +15,13 @@ from requests.exceptions import RequestException
 from mrml.broker.approval import _verified_request
 from mrml.broker.evidence import Scope
 from mrml.broker.journal_models import IntentRow
+from mrml.data._protected_acquisition_diagnostics import (
+    ClockRegression,
+    Stage,
+    WindowExpired,
+    reach,
+    retain_classification,
+)
 from mrml.data.ig import IGClient, IGError, _IGNativeCapture, validate_deal_reference
 from mrml.data.ig_eurusd_mini import MINI
 from mrml.data.ig_execution_market import NativeField
@@ -173,9 +180,9 @@ def _check_record_window(
         evidence.record_before - evidence.capture.authenticated_at
     ).total_seconds()
     if elapsed < previous_elapsed or wall < previous_wall:
-        raise AcquisitionRefused("Protected native capture recording clock regressed")
+        raise ClockRegression("Protected native capture recording clock regressed")
     if not (previous_elapsed <= elapsed < budget and wall < evidence.record_before):
-        raise AcquisitionRefused("Protected native capture recording window expired")
+        raise WindowExpired("Protected native capture recording window expired")
     return elapsed, wall
 
 
@@ -215,6 +222,7 @@ class ProtectedNativeAcquisitionService(ProtectedAcquisitionService):
         self, intent: UUID, operator: UUID
     ) -> tuple[NativeEvidence, float]:
         config = self._config
+        reach(Stage.INTENT_RESOLUTION)
         with psycopg.connect(
             config.database_dsn,
             autocommit=True,
@@ -233,18 +241,25 @@ class ProtectedNativeAcquisitionService(ProtectedAcquisitionService):
             and row.get("scope_id") != self._expected_scope
         ):
             raise AcquisitionRefused("Protected native account refused")
+        reach(Stage.RESTRICTED_INTENT)
         stored = IntentRow(**row)
         canonical_intent = _verified_request(stored, version=2)
         terms = restricted_intent(canonical_intent)
 
+        reach(Stage.BROKER_CLIENT)
         with IGClient(
             config.api_key, config.username, config.password, strict_native=True
         ) as client:
+            reach(Stage.BROKER_AUTHENTICATION)
             client.authenticate(bounded=True)
+            reach(Stage.BROKER_COLLECTION)
             raw = client._collect_native_capture(
                 MINI.epic, account_id=config.account_id
             )
+            reach(Stage.INTERNAL)  # Broker client teardown.
+        reach(Stage.NORMALIZATION)
         capture = _native_observations(raw)
+        reach(Stage.EVIDENCE)
         clock = MiniDiagnosticClock(
             datetime.now(UTC), monotonic() - raw.session.authenticated_tick, None
         )
@@ -284,6 +299,7 @@ class ProtectedNativeAcquisitionService(ProtectedAcquisitionService):
         config = self._config
         try:
             evidence, authenticated_tick = self._collect_native(intent, operator)
+            reach(Stage.EVIDENCE)
             native_id = evidence.identity
             identity = AcquisitionIdentity(
                 native_id.acquisition_id,
@@ -292,6 +308,7 @@ class ProtectedNativeAcquisitionService(ProtectedAcquisitionService):
                 native_id.attestation_id,
             )
             canonical = encode_native_evidence(evidence)
+            reach(Stage.RECORDING_WINDOW)
             before_marker = _check_record_window(evidence, authenticated_tick)
         except (
             psycopg.Error,
@@ -301,21 +318,29 @@ class ProtectedNativeAcquisitionService(ProtectedAcquisitionService):
             TypeError,
             ValueError,
             AcquisitionRefused,
-        ):
-            pass
+        ) as error:
+            retain_classification(error)
         else:
 
             def write() -> None:
-                with psycopg.connect(
-                    config.database_dsn, connect_timeout=5, options=_DB_OPTIONS
-                ) as db:
-                    db.execute("SET LOCAL synchronous_commit = on")
-                    after_write = _record_native_capture(
-                        db, evidence, authenticated_tick, before_marker
-                    )
-                    _check_record_window(evidence, authenticated_tick, after_write)
-                    db.commit()
+                reach(Stage.DATABASE_RECORDING)
+                try:
+                    with psycopg.connect(
+                        config.database_dsn, connect_timeout=5, options=_DB_OPTIONS
+                    ) as db:
+                        db.execute("SET LOCAL synchronous_commit = on")
+                        after_write = _record_native_capture(
+                            db, evidence, authenticated_tick, before_marker
+                        )
+                        _check_record_window(evidence, authenticated_tick, after_write)
+                        reach(Stage.COMMIT)
+                        db.commit()
+                        reach(Stage.FINALIZATION)
+                except (OSError, psycopg.Error, AcquisitionRefused) as error:
+                    retain_classification(error)
+                    raise
 
+            reach(Stage.PRIVATE_MARKER)
             self._write_with_marker(
                 intent,
                 identity,
