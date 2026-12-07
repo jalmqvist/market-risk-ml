@@ -1,9 +1,13 @@
 # MRML atomic admission contract and privilege boundary
 
-Version 1.0 of the future contract was proposed against `bb1194c` (PR #41) at PostgreSQL
-revision `0010_execution_reservations`. This status checkpoint of 2026-12-02
-records implemented foundations through `0014_admission_principals`. Scope
-remains `IG/demo`, the configured SEK CFD account, and EUR/USD Mini
+Version 1.0 of the contract was proposed against `bb1194c` (PR #41) at
+PostgreSQL revision `0010_execution_reservations`. On December 7, 2026 the
+maintainer accepted deployment of `0018_native_authority` on `komplett/mrml`.
+The admission roles remain staged as `NOLOGIN`. Both operational decision
+barriers, all seven empirical blockers and the production clock-quality refusal
+remain active. [0018 deployment acceptance](../audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#maintainer-deployment-acceptance-2026-12-07)
+
+Scope remains `IG/demo`, the configured SEK CFD account, and EUR/USD Mini
 `CS.D.EURUSD.CEEM.IP`. The planned lifecycle is one controlled OPEN and one
 independently approved full CLOSE. Trading remains disabled.
 
@@ -45,11 +49,13 @@ independently approved full CLOSE. Trading remains disabled.
 - **E2C-2C.3C.1** delegates locked inputs, atomic native OPEN writes and
   exact primary readback to scoped functions owned by the staged admission
   function owner. PostgreSQL authenticates the service throughout the DB
-  transaction. The operational barriers remain active.
+  transaction. Revision 0018 stages these functions. The operational
+  barriers remain active.
   [Protected authority audit](../audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md).
-- **E2C-2C.3C.2** establishes account-wide durable holds, restart behavior and
-  controlled administrative clearance. **3C.3** reviews deployment isolation,
-  authenticated read-only service acceptance and quantitative clock quality.
+- **E2C-2C.3C.2 (next)** establishes account-wide durable holds, restart
+  orchestration and controlled administrative clearance. **3C.3** reviews
+  deployment isolation, authenticated read-only service acceptance and
+  quantitative clock quality.
 - **E2C-2C** requires verified Mini execution semantics, risk and funds, and
   protected reconciliation before operational readiness.
 - **B3/B4** are separately authorized stages for the controlled OPEN and full

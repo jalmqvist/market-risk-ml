@@ -9,25 +9,22 @@ and one separately approved full CLOSE, with independent readback through a
 minimal terminal workflow. Recommendation-driven operation and forward
 testing follow the platform acceptance.
 
-**Status (2026-12-04).** Milestone A's read-only IG demo ingestion and
-PostgreSQL readback are verified. B0–B2 provide the implemented and tested
-journal, account gate and reconciliation foundation. Protected exact-action
-approval issuance is verified. Owner-only reservations, authenticated
-read-only acquisition, protected acquisition provenance, account serialization
-and stable operator principal binding are implemented. PRs #48–50 added
-empirical Mini verification, native market and account evidence, and
-restricted diagnostic risk. The maintainer completed read-only integration
-acceptance. E2C-2C.3A adds an immutable protected native evidence contract
-and a proposed migration, with deployment acceptance pending.
+**Status (2026-12-07).** Read-only IG demo ingestion and PostgreSQL readback
+are verified. B0–B2 provide the journal, account gate and reconciliation
+foundation. The maintainer accepted deployment of `0018_native_authority`
+on `komplett/mrml`. The protected transaction functions are staged.
+Both operational decision barriers, all seven empirical blockers and the
+production clock-quality refusal remain active. Operational admission and
+broker dispatch remain disabled. **Zero IG orders have been opened or closed
+through MRML.** The next increment is E2C-2C.3C.2, covering account-wide
+protected recovery, restart orchestration and controlled administrative clearance.
 
-The complete initial OPEN admission transaction and exact recovery were
-verified only in disposable PostgreSQL tests. Production operational admission
-and broker dispatch remain disabled. **Zero IG orders have been opened or
-closed through MRML.** The EUR/USD Mini candidate is `CS.D.EURUSD.CEEM.IP`.
 The v0.1 target remains one operator-authorized demo OPEN and one separately
-approved full CLOSE, with independent readback durable reconciliation and safe restart behavior.
-See the [readiness checkpoint](docs/audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-04)
-and [Mini ticket evidence](docs/audit/MRML_B2_S4C3B_EURUSD_MINI_TICKET_EVIDENCE.md).
+approved full CLOSE for EUR/USD Mini `CS.D.EURUSD.CEEM.IP`, with independent
+readback, durable reconciliation and safe restart behavior.
+[0018 deployment acceptance](docs/audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#maintainer-deployment-acceptance-2026-12-07) ·
+[Pre-release readiness](docs/audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-07) ·
+[Mini ticket evidence](docs/audit/MRML_B2_S4C3B_EURUSD_MINI_TICKET_EVIDENCE.md)
 
 [Roadmap](docs/ROADMAP.md) · [Current architecture](docs/ARCHITECTURE.md) ·
 [B2-S3 account-gate audit](docs/audit/MRML_B2_S3_ACCOUNT_GATE_RECOVERY.md)
@@ -81,9 +78,8 @@ Do not treat skipped external MPML or PostgreSQL tests as passing evidence.
 
 PostgreSQL 16 is the active durable store for IG market-data ingestion,
 execution-journal records, broker observations and account-gate history.
-The first IG demo execution has not yet been implemented. Configure
-`POSTGRES_DB` and `POSTGRES_USER` in your private local `.env`. Before
-starting a fresh database, set `POSTGRES_PASSWORD` there to a private,
+Configure `POSTGRES_DB` and `POSTGRES_USER` in your private local `.env`.
+Before starting a fresh database, set `POSTGRES_PASSWORD` there to a private,
 nonempty bootstrap password. The example leaves it blank, and Compose
 rejects an empty value. For workstation deployment, supply the bootstrap
 settings through a separate administrator-only Compose environment file as
@@ -98,14 +94,12 @@ docker compose down
 
 The Compose service runs PostgreSQL 16 with a named persistent volume and
 readiness healthcheck. **Starting the container does not initialize an
-application database or apply Alembic.** On `komplett`, the maintainer's
-`mrml` platform database was upgraded and verified at
-`0014_admission_principals`. The original diagnostic approval and history
-were retained, and admission roles are staged. The separate historical
-`mrml_a3_s3` database remains at `0004_ig_gap_revisit`. The `ryzzie` notebook
-remains at its accepted `0012_protected_acquisition` baseline. Its later
-upgrades are intentionally deferred.
-[0014 deployment acceptance](docs/audit/MRML_E2C2B2_ATOMIC_TRANSACTION.md#maintainer-deployment-acceptance-2026-12-02).
+application database or apply Alembic.** The accepted `komplett/mrml` platform
+revision is `0018_native_authority`. The separate historical `komplett/mrml_a3_s3`
+database remains at `0004_ig_gap_revisit`. The `ryzzie/mrml` notebook remains at
+its accepted `0012_protected_acquisition` baseline. Its later upgrades are
+intentionally deferred.
+[0018 deployment acceptance](docs/audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#maintainer-deployment-acceptance-2026-12-07)
 
 The [November 30 workstation inventory](docs/audit/MRML_B2_S4D2A_POSTGRES_ROLES.md#verified-workstation-database-inventory-2026-11-30)
 records the empty platform before initialization. Its initial 0008 target and
@@ -118,10 +112,10 @@ reviewed target revisions, back up the platform database, and rehearse the
 restore, migration and provisioning in isolation. Keep the historical
 database out of the platform migration and provisioning workflow.
 
-For fresh or existing workstation databases, follow the
-[restricted PostgreSQL deployment runbook](docs/audit/MRML_B2_S4D2A_POSTGRES_ROLES.md)
-to provision the runtime login and verify the cutover. The sample application
-URL selects the restricted runtime and expects a private libpq passfile.
+For workstation privilege provisioning and cutover checks, see the
+[restricted PostgreSQL deployment runbook](docs/audit/MRML_B2_S4D2A_POSTGRES_ROLES.md#workstation-runbook)
+and its revision-specific notes. The sample application URL selects the
+restricted runtime and expects a private libpq passfile.
 
 `JournalRepository.create_schema()` exists for isolated tests and local
 experiments; deployed schemas should use Alembic.
@@ -198,7 +192,7 @@ synthetic bars matched MPML's canonical detector and strategy at 69
 cutoffs; the frozen-fixture prefix comparison matched 10 of 32 prefixes
 (22 phase-only mismatches, a strict `xfail`). PR3 separately validates H1-to-D1 price-bar construction. See [the PR2
 implementation brief in the
-roadmap](docs/ROADMAP.md#integration-pr2--establish-and-bind-the-mpml-strategy-runtime-interface).
+roadmap](docs/ROADMAP.md#integration-pr2-----establish-and-bind-the-mpml-strategy-runtime-interface).
 
 Recommendation metadata currently supports schema version `1.0`. The
 loader exposes the bundle content hash, manifest provenance, per-pair

@@ -1,6 +1,6 @@
-# MRML Roadmap (v0.10, status reconciled 2026-12-04)
+# MRML Roadmap (v0.10, status reconciled 2026-12-07)
 
-> **Current status (2026-12-04).** B0–B2 provide the journal, gate and reconciliation foundation. E2C foundations through 0014 are accepted on `komplett`. PRs #48–50 established the empirical Mini findings, native read-only evidence and restricted diagnostic risk. E2C-2C.3A defines protected native evidence in revision 0015 with deployment acceptance pending. Operational admission and broker dispatch remain disabled. **Zero IG orders have been opened or closed through MRML.** [Pre-release readiness checkpoint](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-04).
+> **Current status (2026-12-07).** B0–B2 provide the journal, gate and reconciliation foundation. The maintainer accepted `0018_native_authority` on `komplett/mrml`. Operational admission and broker dispatch remain disabled. Both operational decision barriers, all seven empirical blockers and the production clock-quality refusal remain active. **Zero IG orders have been opened or closed through MRML.** E2C-2C.3C.2 protected recovery is next. [0018 deployment acceptance](audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#maintainer-deployment-acceptance-2026-12-07) · [Pre-release readiness](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-07)
 
 ## Scope baseline and guiding principle (v0)
 
@@ -836,7 +836,7 @@ currency and independent account inventories under protected provenance.
 Persist the exact committed intent, diagnostic policy, reproducible assessment
 and original timing under revision 0015. [Implementation audit](audit/MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md).
 
-The maintainer accepted deployment of 0015 on \`komplett/mrml\` on
+The maintainer accepted deployment of 0015 on `komplett/mrml` on
 December 6, 2026 after a private backup, isolated restore and rehearsal,
 and workstation verification. Protected native acquisition still requires
 authenticated service acceptance. [0015 deployment checkpoint](audit/MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md#maintainer-deployment-acceptance--2026-12-06).
@@ -864,12 +864,12 @@ roles and the empty authority ledgers were verified.
 
 **E2C-2C.3C.1 — Protected transaction authority.** Revision 0018 adds
 dedicated-service locked eligibility, the guarded atomic write and scoped
-exact readback. Production authority remains disabled.
-[Implementation audit](audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md)
+exact readback. The maintainer accepted local deployment on December 7, 2026.
+Admission roles remain staged, and production authority remains disabled.
+[0018 deployment acceptance](audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#maintainer-deployment-acceptance-2026-12-07)
 
-**E2C-2C.3C.2 — Protected recovery (planned).** Establish account-wide
-durable holds, restart behavior, recovery orchestration and controlled
-administrative clearance.
+**E2C-2C.3C.2 — Protected recovery (next).** Establish account-wide
+durable holds, restart orchestration and controlled administrative clearance.
 
 **E2C-2C.3C.3 — Protected service deployment (planned).** Verify Linux
 identity and credential isolation, authenticated read-only acceptance and

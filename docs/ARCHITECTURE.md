@@ -1,4 +1,4 @@
-# MRML Architecture (v0.5 platform-first, status updated 2026-12-04)
+# MRML Architecture (v0.5 platform-first, status updated 2026-12-07)
 
 This document describes the current IG demo platform-first architecture.
 [The roadmap](ROADMAP.md) governs delivery status and acceptance; the
@@ -48,23 +48,28 @@ evaluation objectives, not prerequisites for a manual demo lifecycle.
 account gate and reconciliation record immutable evidence. Protected
 exact-action approval issuance and owner-only reservations keep approval
 and consumption separate. The protected acquisition API records evidence
-and attestation under an isolated identity. Through 0014, PostgreSQL
-serializes account writes and binds scoped principals at approval issuance.
-Disposable PostgreSQL tests verify the atomic initial OPEN write and exact
-recovery. The decision insertion barrier and first-OPEN claim guard remain
-active. Production admission, recovery and broker dispatch are disabled.
+and attestation under an isolated identity. PostgreSQL serializes account
+writes and binds scoped principals at approval issuance. Revision 0018 adds
+scoped protected functions for locked eligibility, the atomic native OPEN
+write set and exact primary readback. The maintainer accepted local schema
+deployment on `komplett/mrml`. Admission roles remain staged as `NOLOGIN`.
+Both operational decision barriers, both claim guards, all seven empirical
+blockers and the production clock-quality refusal remain active.
+Operational admission, protected recovery and broker dispatch remain disabled.
 [Atomic admission contract](architecture/MRML_ATOMIC_ADMISSION_CONTRACT.md) ·
 [Account integrity audit](audit/MRML_E2C2B1_ACCOUNT_INTEGRITY.md) ·
-[Atomic transaction audit and deployment acceptance](audit/MRML_E2C2B2_ATOMIC_TRANSACTION.md).
+[0018 deployment acceptance](audit/MRML_E2C_2C3C1_PROTECTED_TRANSACTION_AUTHORITY.md#maintainer-deployment-acceptance-2026-12-07).
 
 **Protected native evidence (E2C-2C.3A).** Revision 0015 adds a separately
 versioned immutable observation and attestation ledger alongside the existing
 acquisition v1 ledger. The protected process binds the committed intent,
 account, active principal and exact diagnostic policy. The capture separates
 local receipt, broker quote-update, assessment and database times. The
-historical diagnostic can be reproduced from the stored bytes. Independently
-approved policy, current risk and operational authorization remain later
-stages. Deployment acceptance is pending. [Native evidence audit](audit/MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md).
+historical diagnostic can be reproduced from the stored bytes. The maintainer
+accepted revision 0015 on December 6, 2026. Later revisions add independently
+approved policy provenance and protected transaction authority. Policy
+activation and operational authorization remain pending.
+[0015 deployment acceptance](audit/MRML_E2C_2C3A_PROTECTED_NATIVE_EVIDENCE.md#maintainer-deployment-acceptance--2026-12-06).
 
 **Planned — manual IG demo lifecycle.** E2C-2C establishes operational
 eligibility and the protected service boundary. B3 then requires one
@@ -291,12 +296,14 @@ The first **pre-release** acceptance target is one manual IG demo OPEN,
 independently verified and then separately authorized full CLOSE, with durable
 journal reconciliation and restart-safe uncertainty handling. A's bounded
 IG source-only ingestion is accepted. B0–B2 establish the journal and gate,
-and the E2C database foundations through 0014 passed maintainer acceptance on
-`komplett`. E2C-2C must establish native Mini eligibility and the protected
-service boundary before one-shot transport and a safe OPEN-to-CLOSE
-transition. Broader C risk controls, MPML recommendations (E) and integrated
-forward testing (F) remain later milestones. See the
-[pre-release readiness checkpoint](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-02).
+and the maintainer accepted `0018_native_authority` on `komplett/mrml`.
+E2C-2C.3C.2 is next and covers account-wide protected recovery, restart
+orchestration and controlled administrative clearance. Native Mini eligibility
+and protected service acceptance remain prerequisites for one-shot transport
+and a safe OPEN-to-CLOSE transition. Broader C risk controls, MPML
+recommendations (E) and integrated forward testing (F) remain later
+milestones. See the
+[pre-release readiness checkpoint](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#evidence-and-deployment-checkpoint-2026-12-07).
 
 Old OANDA-first and MPML-first rollout descriptions in the archived
 roadmap and earlier ADRs are historical, not operational instructions.
