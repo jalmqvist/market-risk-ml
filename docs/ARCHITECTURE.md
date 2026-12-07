@@ -52,7 +52,8 @@ and attestation under an isolated identity. PostgreSQL serializes account
 writes and binds scoped principals at approval issuance. Revision 0018 adds
 scoped protected functions for locked eligibility, the atomic native OPEN
 write set and exact primary readback. The maintainer accepted local schema
-deployment on `komplett/mrml`. Admission roles remain staged as `NOLOGIN`.
+deployment on `komplett/mrml`. Following 3C.3B, the dedicated diagnostic
+service role is a restricted LOGIN; the function-owner role remains NOLOGIN.
 Both operational decision barriers, both claim guards, all seven empirical
 blockers and the production clock-quality refusal remain active.
 Operational admission and broker dispatch remain disabled.
@@ -299,8 +300,9 @@ IG source-only ingestion is accepted. B0–B2 establish the journal and gate,
 and the maintainer accepted `0019_protected_recovery` on `komplett/mrml`.
 3C.3A adds the offline-by-default diagnostic socket service and deployment
 tooling. Local Linux and PostgreSQL deployment with offline acceptance
-(3C.3B) precedes separately authorized authenticated read-only evaluation and
-clock investigation (3C.3C). [0019 deployment acceptance](audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md#maintainer-deployment-acceptance-2026-12-07) ·
+(3C.3B) is accepted on `komplett`; both units are stopped. Separately authorized
+authenticated read-only evaluation and clock investigation (3C.3C) remain pending.
+[3C.3B deployment acceptance](audit/MRML_E2C_2C3C3B_DEPLOYMENT_ACCEPTANCE.md) · [0019 deployment acceptance](audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md#maintainer-deployment-acceptance-2026-12-07) ·
 [Protected service audit](audit/MRML_E2C_2C3C3A_PROTECTED_SERVICE_DEPLOYMENT.md)
 
 Native Mini eligibility and protected service acceptance remain prerequisites for one-shot transport

@@ -12,14 +12,17 @@ testing follow the platform acceptance.
 **Status (2026-12-07).** Read-only IG demo ingestion and PostgreSQL readback
 are verified. B0–B2 provide the journal, account gate and reconciliation
 foundation. The maintainer accepted `0019_protected_recovery` on
-`komplett/mrml`. Admission roles remain staged as NOLOGIN. Both operational
+`komplett/mrml`. The protected diagnostic service login is enabled; its function-owner role
+remains NOLOGIN. Both operational
 decision barriers, all seven empirical blockers and the production clock-quality
 refusal remain active. Operational admission and broker dispatch remain
 disabled. **Zero IG orders have been opened or closed through MRML.**
 3C.3A provides the diagnostic Unix socket service architecture and offline
-acceptance tooling. Local deployment and offline acceptance (3C.3B) precede
-separately authorized authenticated read-only acceptance (3C.3C).
-[Protected service audit](docs/audit/MRML_E2C_2C3C3A_PROTECTED_SERVICE_DEPLOYMENT.md)
+acceptance tooling. Local deployment and offline acceptance (3C.3B) are accepted on `komplett`.
+Both units are stopped. Next is separately authorized authenticated read-only
+acceptance (3C.3C).
+[Protected service audit](docs/audit/MRML_E2C_2C3C3A_PROTECTED_SERVICE_DEPLOYMENT.md) ·
+[3C.3B deployment acceptance](docs/audit/MRML_E2C_2C3C3B_DEPLOYMENT_ACCEPTANCE.md)
 
 The v0.1 target remains one operator-authorized demo OPEN and one separately
 approved full CLOSE for EUR/USD Mini `CS.D.EURUSD.CEEM.IP`, with independent

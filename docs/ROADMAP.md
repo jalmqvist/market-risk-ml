@@ -1,6 +1,6 @@
 # MRML Roadmap (v0.10, status reconciled 2026-12-07)
 
-> **Current status (2026-12-07).** The maintainer accepted `0019_protected_recovery` on `komplett/mrml`. Operational admission and broker dispatch remain disabled. Both operational decision barriers, all seven empirical blockers and the production clock-quality refusal remain active. **Zero IG orders have been opened or closed through MRML.** 3C.3A supplies the diagnostic service architecture. Next is operator-controlled deployment and offline acceptance (3C.3B). [0019 deployment acceptance](audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md#maintainer-deployment-acceptance-2026-12-07) · [Pre-release readiness](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#e2c-2c3c3a-implementation-checkpoint)
+> **Current status (2026-12-07).** The maintainer accepted `0019_protected_recovery` on `komplett/mrml`. Operational admission and broker dispatch remain disabled. Both operational decision barriers, all seven empirical blockers and the production clock-quality refusal remain active. **Zero IG orders have been opened or closed through MRML.** 3C.3A supplies the diagnostic service architecture. 3C.3B local deployment and offline acceptance are accepted on `komplett`; the restricted service login is enabled and both units are stopped. Next is separately authorized authenticated read-only acceptance (3C.3C). [3C.3B deployment acceptance](audit/MRML_E2C_2C3C3B_DEPLOYMENT_ACCEPTANCE.md) · [0019 deployment acceptance](audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md#maintainer-deployment-acceptance-2026-12-07) · [Pre-release readiness](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#e2c-2c3c3a-implementation-checkpoint)
 
 ## Scope baseline and guiding principle (v0)
 
@@ -877,12 +877,18 @@ deployment on December 7, 2026. [0019 deployment acceptance](audit/MRML_E2C_2C3C
 diagnostic Unix socket service, local installation and privilege procedure,
 and offline acceptance tooling. [Protected service audit](audit/MRML_E2C_2C3C3A_PROTECTED_SERVICE_DEPLOYMENT.md)
 
-**E2C-2C.3C.3B — Local deployment and offline acceptance (planned).** The
-maintainer verifies the installed Linux identity and filesystem boundaries,
-staged PostgreSQL activation, authorized peers and offline restart behavior.
+**E2C-2C.3C.3B — Local deployment and offline acceptance (accepted 2026-12-07).**
+The maintainer verified protected installation, filesystem boundaries,
+restricted PostgreSQL activation and authentication, actual kernel peer
+refusal and two offline socket activation cycles with a distinct restart
+instance. Both units are stopped; history and operational barriers remain
+intact. [Deployment acceptance](audit/MRML_E2C_2C3C3B_DEPLOYMENT_ACCEPTANCE.md)
 
 **E2C-2C.3C.3C — Authenticated read-only acceptance (planned).** Separately
-authorize the IG demo diagnostic and investigate quantitative clock quality.
+authorize diagnostic startup and scoped health, prepare one restricted
+unapproved intent, authorize one read-only IG demo acquisition and independently
+verify its durable evidence before further acquisitions. Investigate quantitative
+clock quality separately; production clock quality remains unset.
 
 **E2C-2C.4 — Protected reconciliation (planned).** Establish accepted and
 attributed predecessor evidence, reviewed hold clearance and full CLOSE

@@ -9,6 +9,11 @@ The operational decision barriers, claim guards, seven empirical blockers and
 production clock-quality refusal remain active.
 [0019 deployment acceptance](MRML_E2C_2C3C2_PROTECTED_RECOVERY.md#maintainer-deployment-acceptance-2026-12-07)
 
+**Deployment update (2026-12-07):** 3C.3B is accepted on the maintainer's
+primary workstation. See the [dated acceptance record](MRML_E2C_2C3C3B_DEPLOYMENT_ACCEPTANCE.md) for the
+observed state and limitations. The procedures below remain installation and
+verification instructions, not authorization to repeat provisioning.
+
 ## Service and terminal protocol
 
 The installed module `mrml.data.protected_service` accepts one newline-terminated
