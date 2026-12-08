@@ -3,7 +3,7 @@
 import json
 from dataclasses import replace
 from datetime import timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal, localcontext
 from uuid import uuid4
 
 import pytest
@@ -225,6 +225,21 @@ def test_wall_and_monotonic_deadlines_stay_fixed_on_reevaluation():
     assert not evaluate(
         capture=c, now=expiry, tick=105, database_before=expiry
     ).eligible
+
+
+def test_timing_and_risk_ignore_caller_decimal_context():
+    c = capture()
+    binding = action()
+    original = evaluate(
+        capture=c, action=binding, tick=104.512345, now=BASE + 4.512345 * SECOND
+    )
+    with localcontext() as context:
+        context.prec = 3
+        context.rounding = ROUND_DOWN
+        altered = evaluate(
+            capture=c, action=binding, tick=104.512345, now=BASE + 4.512345 * SECOND
+        )
+    assert original.eligible and altered == original
 
 
 def test_quote_series_and_provenance_conflicts():

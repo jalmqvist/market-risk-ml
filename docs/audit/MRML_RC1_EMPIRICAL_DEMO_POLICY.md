@@ -192,7 +192,7 @@ deployment, or actual empirical execution formed part of verification.
 ## Verification
 
 Run `ruff check .`, `ruff format --check .`, `mypy src` and `git diff --check`.
-The focused `pytest tests/test_ig_empirical_policy.py` run passed 51 cases.
+The focused `pytest tests/test_ig_empirical_policy.py` run covers 52 cases.
 The disposable PostgreSQL catalog test upgrades from 0021, preserves a
 diagnostic definition and approval, checks active empirical publication and
 exact approval, rejects altered bytes, verifies permanent retirement and

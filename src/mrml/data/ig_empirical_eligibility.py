@@ -554,11 +554,11 @@ def evaluate_empirical(
                                         issues.append(
                                             ("insufficient_available_funds", "policy")
                                         )
-    try:
-        validity = _timing(capture, action, now, tick, database_before, issues)
-    except OverflowError:
-        issues.append(("time_evidence_range", "malformed"))
-        validity = None
+        try:
+            validity = _timing(capture, action, now, tick, database_before, issues)
+        except OverflowError:
+            issues.append(("time_evidence_range", "malformed"))
+            validity = None
     valid_before, mono_before = validity if validity and not issues else (None, None)
     return Eligibility(
         tuple(issues),
