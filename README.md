@@ -25,7 +25,9 @@ username-only credential correction, the third authorized acquisition and
 independent readback verified one committed native evidence record. L2A/L2B
 local and broker timing investigations are complete; production clock quality
 remains unset and all seven empirical blockers remain active. Operational
-execution is not authorized.
+execution is not authorized. The [rc1 lifecycle contract](docs/architecture/MRML_RC1_DEMO_LIFECYCLE_CONTRACT.md)
+freezes the first release scope and prioritizes protected reconciliation,
+minimal one-shot dispatch and a separately reviewed empirical demo protocol.
 [3C.3C checkpoint](docs/audit/MRML_E2C_2C3C3C_AUTHENTICATED_ACQUISITION_ACCEPTANCE.md)
 [Protected service audit](docs/audit/MRML_E2C_2C3C3A_PROTECTED_SERVICE_DEPLOYMENT.md) ·
 [3C.3B deployment acceptance](docs/audit/MRML_E2C_2C3C3B_DEPLOYMENT_ACCEPTANCE.md)
