@@ -315,6 +315,8 @@ def test_timing_separates_measured_and_unavailable_evidence(tmp_path, monkeypatc
     )
 
 
+# These tests verify the reviewed deployment inventory pinned to revision 0019.
+@pytest.mark.parametrize("native_db", ["0019_protected_recovery"], indirect=True)
 def test_deployed_login_and_diagnostic_recording(native_db, monkeypatch, tmp_path):
     owner, url, _, _, intent, scope, acquisition = native_db
     config = metadata(
@@ -518,6 +520,7 @@ def test_diagnostic_health_reports_database_unavailable(offline, monkeypatch):
         )
 
 
+@pytest.mark.parametrize("native_db", ["0019_protected_recovery"], indirect=True)
 def test_staged_activation_rejects_endpoint_identity_and_catalog_drift(
     native_db, monkeypatch
 ):

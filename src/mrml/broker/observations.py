@@ -587,7 +587,13 @@ class ObservationJournal(ExecutionJournal):
         now: datetime,
         max_age: timedelta,
     ) -> Correlation:
-        if intent.operation != "OPEN" or intent.request.get("version") != 1:
+        # Both canonical versions project to the same opening correlation inputs.
+        version = intent.request.get("version")
+        if (
+            intent.operation != "OPEN"
+            or type(version) is not int
+            or version not in (1, 2)
+        ):
             raise ReplayUnavailable("Unsupported opening intent version or operation")
         instrument, side = intent.request.get("instrument"), intent.request.get("side")
         if not isinstance(instrument, str) or not isinstance(side, str):

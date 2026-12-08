@@ -1,6 +1,6 @@
 # MRML Roadmap (v0.11, status reconciled 2026-12-08)
 
-> **Current status (2026-12-08).** On `komplett/mrml` at `0019_protected_recovery`, 3C.3B and 3C.3C authenticated read-only acceptance are complete; one diagnostic native evidence record is independently verified. L2A/L2B timing studies and L2C documentation are accepted. Both units are stopped; operational admission and dispatch remain disabled, both decision barriers and all seven empirical blockers remain active, and production clock quality is unset. **Zero IG orders have been opened or closed through MRML.** Next: 2C.4 protected reconciliation and full CLOSE eligibility under the [approved rc1 design baseline](architecture/MRML_RC1_DEMO_LIFECYCLE_CONTRACT.md). [3C.3C acceptance](audit/MRML_E2C_2C3C3C_AUTHENTICATED_ACQUISITION_ACCEPTANCE.md) · [Pre-release readiness](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#e2c-2c3c3c-maintainer-checkpoint-2026-12-08).
+> **Current status (2026-12-08).** On `komplett/mrml` at `0019_protected_recovery`, 3C.3B and 3C.3C authenticated read-only acceptance are complete; one diagnostic native evidence record is independently verified. L2A/L2B timing studies and L2C documentation are accepted. Both units are stopped; operational admission and dispatch remain disabled, both decision barriers and all seven empirical blockers remain active, and production clock quality is unset. **Zero IG orders have been opened or closed through MRML.** Repository implementation covers [2C.4 offline reconciliation and full CLOSE eligibility](audit/MRML_E2C_2C4_PROTECTED_RECONCILIATION.md). [3C.3C acceptance](audit/MRML_E2C_2C3C3C_AUTHENTICATED_ACQUISITION_ACCEPTANCE.md) · [Pre-release readiness](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#e2c-2c3c3c-maintainer-checkpoint-2026-12-08).
 
 ## rc1 implementation focus (decision 2026-12-08)
 
@@ -12,7 +12,7 @@ the distinct empirical demo authority and observation-freshness design,
 required reviews and explicit non-goals. Each implementation PR must
 justify its contribution to a named release invariant.
 
-Sequence: 2C.4 protected reconciliation/CLOSE eligibility; 2C.5 minimal
+Sequence: 2C.4 offline reconciliation/CLOSE eligibility, 2C.5 minimal
 IG adapter and same-session one-shot dispatch; empirical admission
 integration and synthetic full lifecycle; separate B3/B4 actual demo
 acceptance; rc1 packaging. These are dependency gates, not mandatory
@@ -932,11 +932,15 @@ require separate review before enablement; receipt timing never satisfies
 the stronger clock contract. No broker mutation or new acquisition is
 authorized. Both units remain stopped.
 
-**E2C-2C.4 — Protected reconciliation (next; offline).** Establish protected
-submission/confirmation/readback attribution, replayed accepted OPEN
-resolution at a successor revision, reviewed hold clearance and exact
-full CLOSE eligibility (R6–R9). Reject preparatory, rejected and unattributed
-predecessors. Keep all existing operational barriers.
+**E2C-2C.4 — Protected reconciliation (implemented offline).** Revision
+`0020_open_reconciliation` binds synthetic attempt identity, broker response and
+independent account-wide readback to a replayed successor OPEN resolution.
+The protected full CLOSE check requires the exact current position and its
+separate unconsumed approval. This strengthens R6–R8 and supplies the
+predecessor for R9. Production attempt provenance, atomic CLOSE consumption,
+the reviewed CLOSE policy and final-flat verification remain separate gates.
+Maintainer deployment and operational acceptance are pending.
+[Implementation audit](audit/MRML_E2C_2C4_PROTECTED_RECONCILIATION.md)
 
 **E2C-2C.5 — Minimal IG adapter, session continuity and dispatch (planned).**
 Establish exact reviewed wire parameters, same-session continuity,
