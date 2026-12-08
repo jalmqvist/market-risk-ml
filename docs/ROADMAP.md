@@ -951,6 +951,13 @@ session continuity, approved wire and empirical policy, protected actual
 submission and reconciliation remain integration gates.
 [Implementation audit](audit/MRML_E2C_2C5_ONE_SHOT_DISPATCH.md)
 
+**PR #64 — Bounded empirical policy (implemented offline).** The reviewed
+0.1.0 policy has immutable catalog provenance in revision 0022, exact
+candidate wire transformations, separate observation timing, and OPEN
+and full CLOSE applicability. Connected OPEN and atomic CLOSE integration
+remain subsequent checkpoints. Maintainer deployment remains at 0019.
+[Implementation audit](audit/MRML_RC1_EMPIRICAL_DEMO_POLICY.md)
+
 **Empirical admission integration (planned).** Reuse protected authority to
 implement the distinct reviewed demo contract, complete the synthetic
 OPEN/CLOSE lifecycle on disposable PostgreSQL and review exact policy and

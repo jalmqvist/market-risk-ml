@@ -261,6 +261,19 @@ the database restricts the new tables to offline rehearsal provenance.
 Actual OPEN and CLOSE integration requires reviewed policy and service-owned
 transport and reconciliation. [2C.5 audit](../audit/MRML_E2C_2C5_ONE_SHOT_DISPATCH.md)
 
+### Revision 0022 empirical policy provenance
+
+The existing private Mini catalog carries a distinct bounded demo profile,
+canonical digest and evaluator version. Scope-bound publication, exact-digest
+approval and retirement reuse the historical account lock and immutable
+history. The offline result identifies separate wall/elapsed deadlines and
+candidate wire approval inputs. A future empirical issuer and admission
+transaction must bind the action fingerprint, full wire digest, scope,
+principal, exact active policy, purpose and original deadline to the
+separately approved action and consume that approval atomically. The
+existing diagnostic issuer has no empirical issuance path.
+[Policy audit](../audit/MRML_RC1_EMPIRICAL_DEMO_POLICY.md)
+
 ## Transaction protocol
 
 The future service acquires fresh authenticated evidence before opening the

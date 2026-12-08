@@ -5,6 +5,12 @@ from uuid import UUID
 
 from sqlalchemy import Connection, text
 
+from mrml.data.ig_empirical_policy import (
+    ENCODING,
+    EVALUATOR,
+    PROFILE,
+    decode_empirical_policy,
+)
 from mrml.data.protected_native_evidence import decode_policy
 
 
@@ -27,6 +33,33 @@ def _lock_scope(conn: Connection, account: str) -> UUID:
         text("SELECT mrml_authority.lock_account(:scope)"), {"scope": scope_id}
     )
     return scope_id
+
+
+def publish_empirical_policy(
+    conn: Connection, account: str, canonical: str, expected_digest: str
+) -> UUID:
+    """Store reviewed empirical bytes through the existing owner-side catalog."""
+    decode_empirical_policy(canonical, expected_digest)
+    scope_id = _lock_scope(conn, account)
+    row = conn.execute(
+        text("""
+            INSERT INTO mrml_authority.mini_policy_definitions
+                (scope_id, profile, encoding, assessment_contract, canonical)
+            VALUES (:scope, :profile, :encoding, :evaluator, :canonical)
+            RETURNING id, digest
+        """),
+        {
+            "scope": scope_id,
+            "profile": PROFILE,
+            "encoding": ENCODING,
+            "evaluator": EVALUATOR,
+            "canonical": canonical,
+        },
+    ).one()
+    if row.digest != expected_digest:
+        raise ValueError("Published policy digest differs from reviewed digest")
+    identity: UUID = row.id
+    return identity
 
 
 def publish_policy(
@@ -53,19 +86,37 @@ def approve_policy(
     conn: Connection, account: str, policy_id: UUID, expected_digest: str
 ) -> tuple[str, datetime]:
     """Approve exact reviewed bytes in a caller-owned READ COMMITTED transaction."""
+    return _approve(
+        conn, account, policy_id, expected_digest, "ig-demo-sek-eurusd-mini-open-v2"
+    )
+
+
+def approve_empirical_policy(
+    conn: Connection, account: str, policy_id: UUID, expected_digest: str
+) -> tuple[str, datetime]:
+    """Record a separate exact empirical approval. No action approval is issued."""
+    return _approve(conn, account, policy_id, expected_digest, PROFILE)
+
+
+def _approve(
+    conn: Connection, account: str, policy_id: UUID, expected_digest: str, profile: str
+) -> tuple[str, datetime]:
     scope_id = _lock_scope(conn, account)
     policy = conn.execute(
         text("""
             SELECT profile, digest, canonical
             FROM mrml_authority.mini_policy_definitions
             WHERE scope_id = :scope AND id = :policy
-                AND profile = 'ig-demo-sek-eurusd-mini-open-v2'
+                AND profile = :profile
         """),
-        {"scope": scope_id, "policy": policy_id},
+        {"scope": scope_id, "policy": policy_id, "profile": profile},
     ).one_or_none()
     if policy is None or policy.digest != expected_digest:
         raise ValueError("Published policy identity or digest differs from review")
-    decode_policy(policy.canonical, expected_digest)
+    if profile == PROFILE:
+        decode_empirical_policy(policy.canonical, expected_digest)
+    else:
+        decode_policy(policy.canonical, expected_digest)
     approval = conn.execute(
         text("""
             INSERT INTO mrml_authority.mini_policy_approvals

@@ -95,11 +95,9 @@ before transport. Restart, elapsed-time ambiguity, clock regression, expired
 deadline, unavailable primary, session substitution or changed relevant facts
 refuse. No deadline extension or backdating.
 
-Exact thresholds are intentionally not invented here: the existing diagnostic
-policy is not an approved empirical risk policy. Before implementation can
-be enabled, publish immutable reviewed values and their rationale, including
-the quote/FX apparent-age screening rules, receipt/deadline limits, margin,
-loss, spread and stress limits and session constraints. If the broker cannot
+The reviewed empirical policy audit specifies the thresholds and empirical
+scope. Before enabling the connected implementation, separately publish and
+approve the exact reviewed policy bytes for the configured account. If the broker cannot
 support a required protection, retain the refusal rather than silently weaken
 the contract. A local deadline is not a bound on broker execution price,
 source freshness or session lifetime.
@@ -197,6 +195,13 @@ checks with an offline OPEN and mocked transport. Candidate OPEN and CLOSE
 bytes carry a digest distinct from canonical intent. CLOSE dispatch and
 actual submission remain gated on reviewed wire semantics and protected
 empirical admission. [2C.5 audit](../audit/MRML_E2C_2C5_ONE_SHOT_DISPATCH.md)
+
+The maintainer-reviewed empirical policy 0.1.0 is implemented in revision
+0022. It freezes the timing, wire, research risk limits and named
+dispositions for the bounded demo purpose. Historical diagnostic behavior
+remains in force for that evidence lane. Protected empirical policy
+approval, separate exact-action issuance, and connected OPEN and CLOSE
+execution remain release gates. [Policy audit](../audit/MRML_RC1_EMPIRICAL_DEMO_POLICY.md)
 
 Before any actual mutation, review the complete synthetic OPEN/CLOSE
 sequence, including concurrent claims, wrong account/deal, stale or
