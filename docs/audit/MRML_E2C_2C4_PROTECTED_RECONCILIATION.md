@@ -44,6 +44,9 @@ concurrent proof attempts, and transaction rollback. Existing admission
 suites exercise both operational decision barriers. Synthetic tests use
 disposable PostgreSQL 16 and mocked native acquisition.
 
+The 34 focused reconciliation cases and both targeted operational decision
+barrier tests passed on disposable PostgreSQL 16. The deployment tests
+exercise the reviewed 0019 inventory separately from the 0020 rehearsal.
 Local Ruff and mypy checks passed. The pinned real MPML runtime suite had
 five passes and one expected failure, with 22 binding tests passing.
 The separate frozen replay test passed using its historical MPML revision

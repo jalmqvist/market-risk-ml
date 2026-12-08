@@ -139,9 +139,9 @@ def stored_evidence(owner):
 
 
 @pytest.fixture
-def native_db(isolated_db, tmp_path):  # noqa: F811
+def native_db(isolated_db, tmp_path, request):  # noqa: F811
     owner, url, migration = isolated_db
-    command.upgrade(migration, "head")
+    command.upgrade(migration, getattr(request, "param", "head"))
     provision(owner)
     provision(owner)
     journal = ExecutionJournal(owner)
