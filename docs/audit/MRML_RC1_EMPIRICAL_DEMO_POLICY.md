@@ -72,18 +72,40 @@ All upper bounds are exclusive. Apparent ages allow zero.
 | Local wall/monotonic disagreement | 100 ms |
 | Continuous session elapsed / original approval lifetime | 60 s / 120 s |
 
-The evaluator requires separate bound quote and FX projections, exact
-scope/session and unique receipt IDs for all required observations, valid
-request/receipt brackets, ordered capture clocks and current dealing
-entitlement. Native v4 timestamps are checked with the existing strict
-epoch-millisecond decoder. Identical repeated quotes are admissible.
-Timestamp regression, changed quote values at the same timestamp and a
-broker timestamp later than receipt refuse. A broker timestamp between
-request start and receipt is permitted. The evaluator returns independent
-exclusive wall and elapsed deadlines, including original approval and
-database validity, anchored to the original capture. The protected worker
-must recheck both after lock waits, durable commits and before I/O, with
-no session substitution, account switching or reauthentication.
+The supported capture reads account, v2 market, v4 market, positions and
+orders in that order. Physical requests may be adjacent. Overlap or a change
+of order on either clock refuses. The protected native capture projects quote
+and USD base rate from the same v4 response. Those projections use one receipt
+ID and identical response evidence, with separate quote and FX age limits.
+If the market phase contains two distinct v4 responses, their IDs and
+non-overlapping brackets must identify separate requests. The older v4 must
+finish before the newer v4 starts on both clocks.
+
+Every relevant v4 timestamp is checked with the existing strict
+epoch-millisecond decoder. An optional previous quote must match the source,
+scope and session, start at or after authentication, and finish before the
+first current v4 starts. It must fit the sequential chronology and its
+bracket participates in the duration and wall/monotonic agreement checks.
+Timestamp regression, changed quote prices at the same timestamp and
+timestamps later than receipt refuse. A broker timestamp between request
+start and receipt is permitted.
+
+The last current v4 response in the verified sequence supplies the execution
+quote, including the BUY ask or SELL bid and the applicable spread test.
+A legitimate newer timestamp may carry different prices. A repeated
+unchanged timestamp cannot extend the apparent dispatch deadline on either
+clock. The designated FX response supplies the rate and FX receipt deadline
+even when another response supplies the selected quote. The quote timestamp
+never describes FX source age. The evaluator exposes independent exclusive
+wall and elapsed deadlines, including original approval and database
+validity. PR #65 must enforce this request identity, ordering, response
+projection and reference selection through the protected service and recheck
+the deadlines after lock waits, durable commits and before I/O, with no
+session substitution, account switching or reauthentication.
+
+These review corrections bring the offline evaluator into conformity with
+the approved observation contract. The canonical policy bytes, numerical
+limits, digest and `mini-empirical-eligibility-v1` identity remain unchanged.
 
 Receipt timing and apparent broker age remain distinct from true source
 age. Broker-relative UTC accuracy and source freshness remain unknown.
@@ -192,7 +214,7 @@ deployment, or actual empirical execution formed part of verification.
 ## Verification
 
 Run `ruff check .`, `ruff format --check .`, `mypy src` and `git diff --check`.
-The focused `pytest tests/test_ig_empirical_policy.py` run covers 52 cases.
+The focused `pytest tests/test_ig_empirical_policy.py` run covers 71 cases, including sequential and shared-response provenance, prior-quote chronology, and later v4 reference selection.
 The disposable PostgreSQL catalog test upgrades from 0021, preserves a
 diagnostic definition and approval, checks active empirical publication and
 exact approval, rejects altered bytes, verifies permanent retirement and

@@ -63,20 +63,32 @@ OPEN = replace(REQUEST_V2, request_reference="empirical-ref")
 
 def capture(*, quote=None, fx=None, account=None, acquisition=None):
     session = IGSessionObservation(uuid4(), BASE - 5 * SECOND, 95.0, True, False)
+    shared = quote is None or fx is None
+    if shared:
+        quote = fx = quote or fx or native_v4()
+    receipt_ids = {
+        kind: uuid4()
+        for kind in ("account", "market_v2", "quote", "fx", "positions", "orders")
+    }
+    if shared:
+        receipt_ids["fx"] = receipt_ids["quote"]
+    account = replace(account or exposure("2000"), account_timing=frame(0, 0.1))
     first = EmpiricalCapture(
         SCOPE,
         session,
         acquisition or frame(0, 4),
-        native_v2(),
-        quote or native_v4(),
-        fx or native_v4(start=2.0, end=2.4),
-        account or exposure("2000"),
+        retime(native_v2(), frame(0.1, 0.2)),
+        quote,
+        fx,
+        account,
         (),
     )
     return replace(
         first,
         observations=tuple(
-            ObservationBinding(kind, uuid4(), SCOPE, session.generation, bracket)
+            ObservationBinding(
+                kind, receipt_ids[kind], SCOPE, session.generation, bracket
+            )
             for kind, bracket in _readings(first).items()
             if bracket is not None
         ),
@@ -176,7 +188,7 @@ def test_quote_receipt_is_exclusive(offset, passes):
     ("duration", "passes"), [(1.999999, True), (2.0, False), (2.000001, False)]
 )
 def test_individual_request_limit(duration, passes):
-    c = capture(quote=native_v4(broker_second=1.0, start=0.0, end=duration))
+    c = capture(quote=native_v4(broker_second=1.0, start=0.25, end=0.25 + duration))
     assert evaluate(capture=c).eligible is passes
 
 
@@ -242,19 +254,22 @@ def test_timing_and_risk_ignore_caller_decimal_context():
     assert original.eligible and altered == original
 
 
-def test_quote_series_and_provenance_conflicts():
-    observed = native_v4(broker_second=2)
-    prior = native_v4(broker_second=2, start=1.5, end=2)
-    c = capture(quote=observed)
-    previous = ObservationBinding(
+def previous_quote(c, prior):
+    binding = ObservationBinding(
         "quote", uuid4(), SCOPE, c.session.generation, prior.timing
     )
-    assert evaluate(
-        capture=replace(c, previous_quote=prior, previous_binding=previous)
-    ).eligible
-    assert not evaluate(
-        capture=replace(c, previous_quote=native_v4(broker_second=2.1, end=2.1))
-    ).eligible
+    return replace(c, previous_quote=prior, previous_binding=binding)
+
+
+def test_quote_series_and_provenance_conflicts():
+    observed = native_v4(broker_second=-0.6)
+    prior = native_v4(broker_second=-0.6, start=-1.5, end=-0.5)
+    c = capture(quote=observed)
+    assert evaluate(capture=previous_quote(c, prior)).eligible
+    regressed = native_v4(broker_second=-0.7)
+    assert ("quote_series", "conflict") in evaluate(
+        capture=previous_quote(capture(quote=regressed), prior)
+    ).refusals
     assert not evaluate(capture=capture(quote=native_v4(broker_second=2.01))).eligible
     binding, *rest = c.observations
     assert not evaluate(
@@ -358,11 +373,16 @@ def test_close_uses_separate_spread_and_current_protection_without_open_risk():
     assert result.eligible, result.refusals
     assert result.economics is None and result.required_sek is None
     assert not evaluate(capture=capture(quote=wider_quote("2.001"))).eligible
-    assert not evaluate(
-        action=binding,
-        predecessor=prior,
-        capture=capture(quote=wider_quote("5.001"), account=account),
-    ).eligible
+    later = native_v4(broker_second=2, start=2, end=2.4)
+    for spread, permitted in (("5", True), ("5.001", False)):
+        updated = update_quote(later, "10813.1", str(D("10813.1") + D(spread)))
+        result = evaluate(
+            action=binding,
+            predecessor=prior,
+            capture=capture(quote=native_v4(), fx=updated, account=account),
+        )
+        assert result.eligible is permitted
+        assert (("spread_limit", "policy") in result.refusals) is not permitted
     assert not evaluate(action=binding, capture=capture(account=account)).eligible
     assert not evaluate(
         action=replace(binding, authorization=prior.authorization),
@@ -480,8 +500,7 @@ def test_apparent_receipt_age_boundary(age, passes):
     end = age - 3
     timestamp = replace(quote.v4_quote.timestamp, apparent_age=age * SECOND)
     quote = replace(
-        quote,
-        timing=frame(1.5, end),
+        retime(quote, frame(1.5, end)),
         v4_quote=replace(quote.v4_quote, timestamp=timestamp),
     )
     result = evaluate(capture=capture(quote=quote))
@@ -492,7 +511,7 @@ def test_apparent_receipt_age_boundary(age, passes):
     ("age", "passes"), [(7.999999, True), (8, False), (8.000001, False)]
 )
 def test_apparent_dispatch_age_boundary(age, passes):
-    c = capture(quote=native_v4(broker_second=-3.5, start=0, end=0.5))
+    c = capture(quote=native_v4(broker_second=-3.5, start=0.25, end=0.5))
     result = evaluate(capture=c, now=BASE + (age - 3.5) * SECOND, tick=100 + age - 3.5)
     assert result.eligible is passes, result.refusals
 
@@ -520,8 +539,7 @@ def rebind(c, **changes):
     ("age", "passes"), [(5.999999, True), (6, False), (6.000001, False)]
 )
 def test_fx_receipt_has_its_own_boundary(age, passes):
-    c = capture(fx=native_v4(broker_second=0, start=0, end=0.4))
-    c = rebind(c, market_v2=retime(c.market_v2, frame(1, 1.75)))
+    c = capture(quote=native_v4(), fx=native_v4(broker_second=0, start=0.2, end=0.4))
     result = evaluate(capture=c, now=BASE + (age + 0.4) * SECOND, tick=100 + age + 0.4)
     assert result.eligible is passes, result.refusals
     assert (("fx_receipt_age", "policy") in result.refusals) is not passes
@@ -549,7 +567,7 @@ def test_session_elapsed_boundary(age, passes):
 )
 def test_capture_ttl_boundary(age, passes):
     c = capture(quote=native_v4(broker_second=2, start=2.5, end=3))
-    c = rebind(c, market_v2=retime(c.market_v2, frame(1.5, 2.5)))
+    c = rebind(c, market_v2=retime(c.market_v2, frame(1.0, 2.5)))
     result = evaluate(capture=c, now=BASE + (4 + age) * SECOND, tick=104 + age)
     assert result.eligible is passes, result.refusals
 
@@ -574,3 +592,150 @@ def test_nominal_ceiling_uses_unrounded_value(rate, refused):
 def test_stressed_loss_ceiling_inclusive(rate, refused):
     result = evaluate(capture=capture(fx=native_v4(rate=rate)))
     assert (("stressed_loss_limit", "policy") in result.refusals) is refused
+
+
+@pytest.mark.parametrize("adjacent", [False, True])
+def test_sequential_distinct_v4_requests(adjacent):
+    q = native_v4()
+    fx = native_v4(broker_second=1, start=2 if adjacent else 2.1, end=2.4)
+    result = evaluate(capture=capture(quote=q, fx=fx))
+    assert result.eligible, result.refusals
+
+
+def test_shared_response_requires_same_identity_and_full_projection():
+    c = capture()
+    assert c.quote is c.fx and evaluate(capture=c).eligible
+    bindings = tuple(
+        replace(binding, receipt_id=uuid4()) if binding.kind == "fx" else binding
+        for binding in c.observations
+    )
+    assert ("observation_identity", "conflict") in evaluate(
+        capture=replace(c, observations=bindings)
+    ).refusals
+    fx = native_v4(rate="0.09")
+    assert ("observation_identity", "conflict") in evaluate(
+        capture=replace(c, fx=fx)
+    ).refusals
+
+
+@pytest.mark.parametrize("clock", ["wall", "monotonic", "both"])
+def test_overlapping_distinct_requests_refuse(clock):
+    q = native_v4()
+    fx = native_v4(start=1.96, end=2.4)
+    if clock == "wall":
+        fx = retime(fx, replace(fx.timing, started_tick=102.01))
+    elif clock == "monotonic":
+        fx = retime(fx, replace(fx.timing, started_at=BASE + 2.01 * SECOND))
+    assert ("sequential_read_order", "conflict") in evaluate(
+        capture=capture(quote=q, fx=fx)
+    ).refusals
+
+
+def test_account_must_precede_market_reads():
+    c = capture()
+    assert ("sequential_read_order", "conflict") in evaluate(
+        capture=rebind(c, exposure=replace(c.exposure, account_timing=frame(0.21, 0.3)))
+    ).refusals
+
+
+@pytest.mark.parametrize("case", ["before_session", "overlap", "elapsed", "source"])
+def test_previous_quote_is_in_same_session_and_consistent(case):
+    c = capture()
+    prior = native_v4(broker_second=-1, start=-1, end=-0.5)
+    if case == "before_session":
+        prior = native_v4(broker_second=-6, start=-6, end=-5.5)
+    elif case == "overlap":
+        prior = native_v4(broker_second=1, start=1.4, end=1.6)
+    elif case == "elapsed":
+        prior = retime(prior, replace(prior.timing, started_tick=98.8))
+    else:
+        prior = replace(prior, epic="OTHER")
+    result = evaluate(capture=previous_quote(c, prior))
+    label = (
+        "local_elapsed_disagreement"
+        if case == "elapsed"
+        else "previous_quote_provenance"
+    )
+    kind = "policy" if case == "elapsed" else "conflict"
+    assert (label, kind) in result.refusals
+
+
+def test_later_fx_updates_rate_without_renewing_apparent_quote_age():
+    earlier = native_v4(broker_second=-3, start=0.25, end=1.0)
+    later = native_v4(broker_second=-3, start=1.0, end=1.5, rate="0.09")
+    later = retime(later, replace(later.timing, received_tick=101.55))
+    c = capture(quote=earlier, fx=later)
+    result = evaluate(capture=c)
+    assert result.eligible and result.conversion.usd_base_exchange_rate == D(".09")
+    assert result.valid_before == BASE + 5 * SECOND
+    assert result.monotonic_before == D("105")
+    assert not result.source_freshness_verified
+    assert ("apparent_age_at_dispatch", "policy") in evaluate(
+        capture=c, now=BASE + 5 * SECOND, tick=105.0
+    ).refusals
+
+
+@pytest.mark.parametrize(("side", "price"), [("BUY", "10901.3"), ("SELL", "10900")])
+def test_latest_valid_updated_quote_selects_reference_side(side, price):
+    later = update_quote(
+        native_v4(broker_second=2, start=2, end=2.4), "10900", "10901.3"
+    )
+    result = evaluate(
+        capture=capture(quote=native_v4(), fx=later),
+        action=action(replace(OPEN, side=side)),
+    )
+    assert result.eligible, result.refusals
+    assert result.economics.native_reference == D(price)
+
+
+def update_quote(market, bid, ask):
+    native = market.v4_quote
+    top, *rest = native.price_ladder
+    return replace(
+        market,
+        v4_quote=replace(
+            native, price_ladder=(replace(top, bid=D(bid), ask=D(ask)), *rest)
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("case", "label"),
+    [
+        ("spread", "spread_limit"),
+        ("regression", "quote_series"),
+        ("malformed", "broker_quote_timestamp"),
+        ("same_age_changed_price", "quote_series"),
+    ],
+)
+def test_later_fx_quote_cannot_hide_invalid_evidence(case, label):
+    quote = native_v4()
+    fx = native_v4(broker_second=2, start=2, end=2.4)
+    if case == "spread":
+        fx = update_quote(fx, "10813.1", "10816")
+    elif case == "regression":
+        fx = native_v4(broker_second=0.5, start=2, end=2.4)
+    elif case == "malformed":
+        fx = replace(
+            fx,
+            v4_quote=replace(
+                fx.v4_quote,
+                timestamp=replace(fx.v4_quote.timestamp, native_milliseconds=7),
+            ),
+        )
+    else:
+        fx = update_quote(
+            native_v4(broker_second=1, start=2, end=2.4), "10813.1", "10814.3"
+        )
+    result = evaluate(capture=capture(quote=quote, fx=fx))
+    assert not result.eligible and label in dict(result.refusals)
+
+
+def test_selected_quote_receipt_can_expire_while_fx_receipt_remains_valid():
+    c = capture(
+        quote=native_v4(broker_second=0, start=0.25, end=0.5),
+        fx=native_v4(broker_second=0, start=0.2, end=0.25),
+    )
+    result = evaluate(capture=c, now=BASE + 5.5 * SECOND, tick=105.5)
+    assert ("quote_receipt_age", "policy") in result.refusals
+    assert ("fx_receipt_age", "policy") not in result.refusals

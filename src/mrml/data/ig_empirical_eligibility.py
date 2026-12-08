@@ -1,6 +1,7 @@
 """Pure rc1 eligibility for synthetic inputs. Protected execution is separate."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
@@ -30,6 +31,7 @@ from mrml.data.ig_mini_risk import (
     _utc,
 )
 from mrml.data.ig_native_market import (
+    IGMarketV4Quote,
     IGNativeAccountScope,
     IGNativeMarket,
     IGReadTiming,
@@ -123,6 +125,13 @@ def _ordered(frame: IGReadTiming) -> bool:
     )
 
 
+def _precedes(first: IGReadTiming, second: IGReadTiming) -> bool:
+    return (
+        first.received_at <= second.started_at
+        and first.received_tick <= second.started_tick
+    )
+
+
 def _readings(capture: EmpiricalCapture) -> dict[str, IGReadTiming | None]:
     exposure = capture.exposure
     return {
@@ -142,7 +151,7 @@ def _timing(
     tick: float,
     database_before: datetime,
     issues: Issues,
-) -> tuple[datetime, Decimal] | None:
+) -> tuple[datetime, Decimal, IGNativeMarket] | None:
     limits = APPROVED.timing
     session = capture.session
     frame = capture.acquisition
@@ -211,19 +220,29 @@ def _timing(
     )
     readings = _readings(capture)
     by_kind = {item.kind: item for item in capture.observations}
-    if (
-        len(by_kind) != len(capture.observations)
-        or len({item.receipt_id for item in capture.observations}) != len(by_kind)
-        or set(by_kind) - readings.keys()
+    if len(by_kind) != len(capture.observations) or set(by_kind) - readings.keys():
+        issues.append(("observation_identity", "conflict"))
+    quote_binding, fx_binding = by_kind.get("quote"), by_kind.get("fx")
+    shared = (
+        quote_binding is not None
+        and fx_binding is not None
+        and quote_binding.receipt_id == fx_binding.receipt_id
+    )
+    receipt_ids = {item.receipt_id for item in capture.observations}
+    if len(receipt_ids) != len(by_kind) - int(shared) or (
+        shared and capture.quote != capture.fx
     ):
         issues.append(("observation_identity", "conflict"))
+
+    valid: dict[str, IGReadTiming] = {}
     for kind, observed in readings.items():
         binding = by_kind.get(kind)
         if observed is None or binding is None:
             issues.append((f"{kind}_receipt", "missing"))
             continue
         if (
-            binding.scope != capture.scope
+            not isinstance(binding.receipt_id, UUID)
+            or binding.scope != capture.scope
             or binding.session != session.generation
             or binding.timing != observed
         ):
@@ -244,19 +263,78 @@ def _timing(
         ):
             issues.append((f"{kind}_chronology", "conflict"))
             continue
-        bracket(observed, limits.request, f"{kind}_request_duration")
-        # Acquisition span and TTL also bound the age of the v2 metadata read.
-        if kind != "market_v2":
-            age = (
-                limits.quote_receipt
-                if kind == "quote"
-                else limits.fx_receipt
-                if kind == "fx"
-                else limits.account_exposure_receipt
+        valid[kind] = observed
+        if not (shared and kind == "fx"):
+            bracket(observed, limits.request, f"{kind}_request_duration")
+
+    if len(valid) != len(readings) or capture.quote is None or capture.fx is None:
+        return None
+
+    # Native capture reads account, v2, v4, positions and orders. A second
+    # v4 request, if present, must fit in the same market-read phase.
+    series = [capture.quote]
+    reference_kind = "quote"
+    if not shared:
+        if valid["quote"] == valid["fx"]:
+            issues.append(("observation_identity", "conflict"))
+        if _precedes(valid["fx"], valid["quote"]):
+            series.insert(0, capture.fx)
+        else:
+            series.append(capture.fx)
+            reference_kind = "fx"
+    reference = series[-1]
+    physical = [
+        valid["account"],
+        valid["market_v2"],
+        *(item.timing for item in series),
+        valid["positions"],
+        valid["orders"],
+    ]
+    if any(not _precedes(a, b) for a, b in zip(physical, physical[1:], strict=False)):
+        issues.append(("sequential_read_order", "conflict"))
+
+    previous, binding = capture.previous_quote, capture.previous_binding
+    if previous is None and binding is not None:
+        issues.append(("previous_quote", "missing"))
+    if previous is not None:
+        timing = previous.timing
+        if (
+            binding is None
+            or not isinstance(binding.receipt_id, UUID)
+            or binding.scope != capture.scope
+            or binding.session != session.generation
+            or binding.kind != "quote"
+            or binding.timing != timing
+            or binding.receipt_id in receipt_ids
+            or previous.account_scope != reference.account_scope
+            or previous.epic != reference.epic
+            or previous.version != reference.version
+            or previous.v4_quote is None
+            or not _ordered(timing)
+            or timing.started_at < session.authenticated_at
+            or timing.started_tick < session.authenticated_tick
+            or not _precedes(timing, series[0].timing)
+            or any(
+                not (_precedes(timing, item) or _precedes(item, timing))
+                for item in physical
             )
-            deadline(
-                f"{kind}_receipt_age", observed.received_at, observed.received_tick, age
-            )
+        ):
+            issues.append(("previous_quote_provenance", "conflict"))
+        else:
+            bracket(timing, limits.request, "previous_quote_request_duration")
+            series.insert(0, previous)
+
+    for label, timing, age in (
+        ("quote_receipt_age", valid[reference_kind], limits.quote_receipt),
+        ("fx_receipt_age", valid["fx"], limits.fx_receipt),
+        *(
+            (f"{kind}_receipt_age", valid[kind], limits.account_exposure_receipt)
+            for kind in ("account", "positions", "orders")
+        ),
+    ):
+        deadline(label, timing.received_at, timing.received_tick, age)
+    _quote_series(series, reference, deadline, issues)
+
     ordered_clocks = sorted(clocks)
     if any(
         left[1] > right[1]
@@ -270,53 +348,55 @@ def _timing(
     if max(offsets) - min(offsets) >= _seconds(limits.elapsed_disagreement):
         issues.append(("local_elapsed_disagreement", "policy"))
 
-    quote = capture.quote
-    if quote is not None and quote.v4_quote is not None:
-        apparent = _quote_age(quote, issues)
-        if apparent is not None:
-            if apparent >= limits.apparent_receipt:
-                issues.append(("apparent_age_at_receipt", "policy"))
-            deadline(
-                "apparent_age_at_dispatch",
-                quote.timing.received_at,
-                quote.timing.received_tick,
-                limits.apparent_dispatch - apparent,
-            )
-        previous, binding = capture.previous_quote, capture.previous_binding
-        if previous is None and binding is not None:
-            issues.append(("previous_quote", "missing"))
-        if previous is not None:
-            if (
-                binding is None
-                or binding.scope != capture.scope
-                or binding.session != session.generation
-                or binding.kind != "quote"
-                or binding.timing != previous.timing
-                or binding.receipt_id
-                in {item.receipt_id for item in capture.observations}
-                or previous.account_scope != quote.account_scope
-                or previous.epic != quote.epic
-                or previous.version != quote.version
-                or previous.v4_quote is None
-                or not _ordered(previous.timing)
-                or previous.timing.received_at > quote.timing.received_at
-                or previous.timing.received_tick > quote.timing.received_tick
-            ):
-                issues.append(("previous_quote_provenance", "conflict"))
-            elif _quote_age(previous, issues) is not None:
-                old, new = previous.v4_quote, quote.v4_quote
-                if old.timestamp.utc > new.timestamp.utc or (
-                    old.timestamp.utc == new.timestamp.utc
-                    and old.price_ladder != new.price_ladder
-                ):
-                    issues.append(("quote_series", "conflict"))
-
     for label, wall, ticks in deadlines:
         if now >= wall or Decimal(str(tick)) >= ticks:
             issues.append((label, "policy"))
-    return min(wall for _, wall, _ in deadlines), min(
-        ticks for _, _, ticks in deadlines
+    return (
+        min(wall for _, wall, _ in deadlines),
+        min(ticks for _, _, ticks in deadlines),
+        reference,
     )
+
+
+def _quote_series(
+    series: list[IGNativeMarket],
+    reference: IGNativeMarket,
+    deadline: Callable[[str, datetime, float, timedelta], None],
+    issues: Issues,
+) -> None:
+    limits = APPROVED.timing
+    prior: IGMarketV4Quote | None = None
+    for market in series:
+        quote = market.v4_quote
+        if quote is None:
+            issues.append(("market_v4_quote", "missing"))
+            continue
+        apparent = _quote_age(market, issues)
+        if apparent is None:
+            continue
+        if apparent >= limits.apparent_receipt:
+            issues.append(("apparent_age_at_receipt", "policy"))
+        if prior is not None and (
+            prior.timestamp.utc > quote.timestamp.utc
+            or (
+                prior.timestamp.utc == quote.timestamp.utc
+                and prior.price_ladder != quote.price_ladder
+            )
+        ):
+            issues.append(("quote_series", "conflict"))
+        prior = quote
+        if (
+            reference.v4_quote is not None
+            and quote.timestamp.utc == reference.v4_quote.timestamp.utc
+        ):
+            # Repeated timestamps may renew a receipt, but cannot extend the
+            # apparent deadline on either clock.
+            deadline(
+                "apparent_age_at_dispatch",
+                market.timing.received_at,
+                market.timing.received_tick,
+                limits.apparent_dispatch - apparent,
+            )
 
 
 def _closing_position(
@@ -455,7 +535,24 @@ def evaluate_empirical(
     required = headroom = None
     with localcontext(Context(prec=1024, rounding=ROUND_HALF_EVEN)):
         _prices(capture.market_v2, 2, native_scope, issues)
-        prices = _prices(capture.quote, 4, native_scope, issues)
+        quote_prices = _prices(capture.quote, 4, native_scope, issues)
+        fx_prices = (
+            quote_prices
+            if capture.fx == capture.quote
+            else _prices(capture.fx, 4, native_scope, issues)
+        )
+        if capture.previous_quote is not None:
+            _prices(capture.previous_quote, 4, native_scope, issues)
+        try:
+            validity = _timing(capture, action, now, tick, database_before, issues)
+        except OverflowError:
+            issues.append(("time_evidence_range", "malformed"))
+            validity = None
+        prices = (
+            (quote_prices if validity[2] is capture.quote else fx_prices)
+            if validity
+            else None
+        )
         available = _account_funds(
             capture.exposure,
             native_scope,
@@ -508,7 +605,7 @@ def evaluate_empirical(
         rate = None
         if capture.fx is None:
             issues.append(("usd_fx_observation", "missing"))
-        elif _prices(capture.fx, 4, native_scope, issues) is not None:
+        elif fx_prices is not None:
             rate = _usd_rate(capture.fx, issues, require_rate=True)
         if opening and capture.market_v2 is not None:
             details = capture.market_v2.v2_details
@@ -554,12 +651,9 @@ def evaluate_empirical(
                                         issues.append(
                                             ("insufficient_available_funds", "policy")
                                         )
-        try:
-            validity = _timing(capture, action, now, tick, database_before, issues)
-        except OverflowError:
-            issues.append(("time_evidence_range", "malformed"))
-            validity = None
-    valid_before, mono_before = validity if validity and not issues else (None, None)
+    valid_before, mono_before = (
+        validity[:2] if validity and not issues else (None, None)
+    )
     return Eligibility(
         tuple(issues),
         uncertainty,
