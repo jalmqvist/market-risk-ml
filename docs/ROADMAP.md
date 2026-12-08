@@ -884,11 +884,10 @@ refusal and two offline socket activation cycles with a distinct restart
 instance. Both units are stopped; history and operational barriers remain
 intact. [Deployment acceptance](audit/MRML_E2C_2C3C3B_DEPLOYMENT_ACCEPTANCE.md)
 
-**E2C-2C.3C.3C — Authenticated read-only acceptance (outstanding).**
-PR #58 documented accepted 3C.3B deployment. The maintainer accepted
-diagnostic health and preparation of the restricted diagnostic intent.
-The first acquisition was refused and its cause remains unknown.
-Independent inspection verified clean durable state and no native evidence.
+**E2C-2C.3C.3C — Authenticated read-only acceptance (accepted on komplett).**
+PR #58 documented accepted 3C.3B deployment. PR #59 upgrade and actual
+journal observability are accepted. Following a username-only correction,
+one authenticated native capture was acknowledged and independently verified.
 [3C.3C checkpoint](audit/MRML_E2C_2C3C3C_AUTHENTICATED_ACQUISITION_ACCEPTANCE.md)
 
 | Stage | Status |
@@ -897,16 +896,24 @@ Independent inspection verified clean durable state and no native evidence.
 | L1B restricted diagnostic intent | Accepted |
 | L1C.1 first authenticated acquisition | Refused, cause unknown |
 | L1D.1 independent clean state and evidence readback | Verified, evidence absent |
-| L1C.2 protected acquisition observability | Implemented, local deployment and offline acceptance pending |
-| L1C.3 separately authorized acquisition | Pending |
-| L1D.2 committed evidence verification | Pending |
-| L2A local and PostgreSQL clock investigation | Pending |
-| L2B broker timestamp and freshness investigation | Pending |
-| L2C empirical findings and assessment | Pending |
+| L1C.2A–F protected observability upgrade and acceptance | Accepted |
+| L1C.3 second acquisition | Authentication refusal localized |
+| L1D.2 independent readback | Verified, evidence absent |
+| L1C.4A–C credential diagnosis and correction | Accepted |
+| L1C.5 third acquisition | Accepted |
+| L1D.3 committed evidence verification | Accepted, one native record |
+| L2A local and PostgreSQL clock investigation | Accepted, local agreement only |
+| L2B broker timestamp and freshness investigation | Accepted, observational only |
+| L2C empirical findings and assessment | Documented; design decision outstanding |
 
-Verify the installed observability channel independently before another
-explicitly authorized acquisition. Production clock quality remains unset
-and all seven empirical blockers remain active.
+Production clock quality remains unset and all seven empirical blockers
+remain active. Before operational enablement, review source freshness versus
+local monotonic observation freshness, broker clock/session guarantees and a
+separately reviewed empirical demo protocol for execution-specific blockers.
+Do not replace missing clock quality with receipt timing. No alternative
+contract is adopted and no broker mutation or new acquisition is authorized.
+Offline reconciliation and continuity implementation may proceed under the
+unchanged authority barriers. Both units remain stopped.
 
 **E2C-2C.4 — Protected reconciliation (planned).** Establish accepted and
 attributed predecessor evidence, reviewed hold clearance and full CLOSE

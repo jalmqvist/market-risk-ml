@@ -20,10 +20,12 @@ disabled. **Zero IG orders have been opened or closed through MRML.**
 3C.3A provides the diagnostic Unix socket service architecture and offline
 acceptance tooling. Local deployment and offline acceptance (3C.3B) are accepted on `komplett`.
 Both units are stopped. Diagnostic health and the restricted diagnostic intent
-are accepted. The first acquisition was refused at an unknown stage and
-independent readback found no native evidence. Deployment of the protected
-failure diagnostics and separately authorized authenticated acceptance remain
-pending.
+are accepted. PR #59 upgrade and protected failure diagnostics are accepted. After a
+username-only credential correction, the third authorized acquisition and
+independent readback verified one committed native evidence record. L2A/L2B
+local and broker timing investigations are complete; production clock quality
+remains unset and all seven empirical blockers remain active. Operational
+execution is not authorized.
 [3C.3C checkpoint](docs/audit/MRML_E2C_2C3C3C_AUTHENTICATED_ACQUISITION_ACCEPTANCE.md)
 [Protected service audit](docs/audit/MRML_E2C_2C3C3A_PROTECTED_SERVICE_DEPLOYMENT.md) ·
 [3C.3B deployment acceptance](docs/audit/MRML_E2C_2C3C3B_DEPLOYMENT_ACCEPTANCE.md)
