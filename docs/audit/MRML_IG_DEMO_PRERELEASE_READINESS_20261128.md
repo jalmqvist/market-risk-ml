@@ -349,3 +349,35 @@ acquisition. Authenticated acquisition remains unaccepted. Production clock
 quality remains unset, all seven empirical blockers remain active, and
 operational authority remains disabled.
 [Detailed 3C.3C checkpoint](MRML_E2C_2C3C3C_AUTHENTICATED_ACQUISITION_ACCEPTANCE.md)
+
+## E2C-2C.3C.3C maintainer checkpoint (2026-12-08)
+
+Supersedes the outstanding authenticated acceptance status in the December 7
+checkpoint without changing its historical findings. PR #59 installation
+upgrade, offline/diagnostic acceptance and actual journal observability
+passed on komplett at 0019. The second acquisition refused during broker
+authentication; independent readback verified absence of evidence and clear
+state. Automated comparison/correction against the operator dotenv reference
+changed only the username and independently verified all four reference
+values. The third separately authorized acquisition succeeded; independent
+readback verified one canonical native evidence record and exact receipt
+binding. The diagnostic result correctly refused on missing clock quality;
+no operational approval was created.
+
+L2A obtained 61 valid PostgreSQL/host brackets in approximately 120 s.
+L2B obtained 20 sequential v2/v4 pairs in one demo session, with all 41
+observed HTTP attempts successful. Apparent v4 quote age at receipt ranged
+42.711–1404.709 ms (median 119.254 ms). FX source timestamp remains
+unestablished. NTP status reads within each study repeated one underlying
+measurement. Neither study establishes a quantitative broker-relative UTC
+error bound. L2C documents the remaining freshness-contract design decision
+and all seven active empirical blockers.
+
+The read-only authenticated checkpoint is accepted, not operational
+execution. Both units remain inactive, protected sessions zero, private
+state empty and history preserved including the single committed evidence.
+No additional acquisition or broker mutation is authorized. Production
+clock quality remains unset. 2C.4, 2C.5, B3 and B4 remain pending;
+no MRML REST order has been opened or closed. The secondary workstation
+and historical database remain at their previously accepted revisions.
+[Detailed 3C.3C and L2C findings](MRML_E2C_2C3C3C_AUTHENTICATED_ACQUISITION_ACCEPTANCE.md#l2c--empirical-assessment-and-remaining-authority-requirements)
