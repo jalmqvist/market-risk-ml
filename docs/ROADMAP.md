@@ -1,6 +1,24 @@
-# MRML Roadmap (v0.10, status reconciled 2026-12-07)
+# MRML Roadmap (v0.11, status reconciled 2026-12-08)
 
-> **Current status (2026-12-07).** The maintainer accepted `0019_protected_recovery` on `komplett/mrml`. Operational admission and broker dispatch remain disabled. Both operational decision barriers, all seven empirical blockers and the production clock-quality refusal remain active. **Zero IG orders have been opened or closed through MRML.** 3C.3A supplies the diagnostic service architecture. 3C.3B local deployment and offline acceptance are accepted on `komplett`; the restricted service login is enabled and both units are stopped. Next is separately authorized authenticated read-only acceptance (3C.3C). [3C.3B deployment acceptance](audit/MRML_E2C_2C3C3B_DEPLOYMENT_ACCEPTANCE.md) · [0019 deployment acceptance](audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md#maintainer-deployment-acceptance-2026-12-07) · [Pre-release readiness](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#e2c-2c3c3a-implementation-checkpoint)
+> **Current status (2026-12-08).** On `komplett/mrml` at `0019_protected_recovery`, 3C.3B and 3C.3C authenticated read-only acceptance are complete; one diagnostic native evidence record is independently verified. L2A/L2B timing studies and L2C documentation are accepted. Both units are stopped; operational admission and dispatch remain disabled, both decision barriers and all seven empirical blockers remain active, and production clock quality is unset. **Zero IG orders have been opened or closed through MRML.** Next: 2C.4 protected reconciliation and full CLOSE eligibility under the [approved rc1 design baseline](architecture/MRML_RC1_DEMO_LIFECYCLE_CONTRACT.md). [3C.3C acceptance](audit/MRML_E2C_2C3C3C_AUTHENTICATED_ACQUISITION_ACCEPTANCE.md) · [Pre-release readiness](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#e2c-2c3c3c-maintainer-checkpoint-2026-12-08).
+
+## rc1 implementation focus (decision 2026-12-08)
+
+Freeze the first release at one configured IG demo account, EUR/USD Mini,
+one exact 0.10-contract market OPEN and one separately approved full CLOSE.
+Prioritize the smallest trustworthy vertical lifecycle over generic
+infrastructure. The [rc1 lifecycle contract](architecture/MRML_RC1_DEMO_LIFECYCLE_CONTRACT.md) defines R1–R10,
+the distinct empirical demo authority and observation-freshness design,
+required reviews and explicit non-goals. Each implementation PR must
+justify its contribution to a named release invariant.
+
+Sequence: 2C.4 protected reconciliation/CLOSE eligibility; 2C.5 minimal
+IG adapter and same-session one-shot dispatch; empirical admission
+integration and synthetic full lifecycle; separate B3/B4 actual demo
+acceptance; rc1 packaging. These are dependency gates, not mandatory
+one-PR allocations. No broker access or authority is enabled by the
+design decision. Exact empirical policy limits and blocker dispositions
+require separate review before enablement.
 
 ## Scope baseline and guiding principle (v0)
 
@@ -904,30 +922,37 @@ one authenticated native capture was acknowledged and independently verified.
 | L1D.3 committed evidence verification | Accepted, one native record |
 | L2A local and PostgreSQL clock investigation | Accepted, local agreement only |
 | L2B broker timestamp and freshness investigation | Accepted, observational only |
-| L2C empirical findings and assessment | Documented; design decision outstanding |
+| L2C empirical findings and assessment | Accepted (PR #60); rc1 design baseline approved, exact empirical policy review pending |
 
 Production clock quality remains unset and all seven empirical blockers
-remain active. Before operational enablement, review source freshness versus
-local monotonic observation freshness, broker clock/session guarantees and a
-separately reviewed empirical demo protocol for execution-specific blockers.
-Do not replace missing clock quality with receipt timing. No alternative
-contract is adopted and no broker mutation or new acquisition is authorized.
-Offline reconciliation and continuity implementation may proceed under the
-unchanged authority barriers. Both units remain stopped.
+remain active. The rc1 design separates empirical demo authority and local
+monotonic observation freshness from normal operational source freshness.
+The exact empirical policy, residual uncertainty and blocker dispositions
+require separate review before enablement; receipt timing never satisfies
+the stronger clock contract. No broker mutation or new acquisition is
+authorized. Both units remain stopped.
 
-**E2C-2C.4 — Protected reconciliation (planned).** Establish accepted and
-attributed predecessor evidence, reviewed hold clearance and full CLOSE
-eligibility.
+**E2C-2C.4 — Protected reconciliation (next; offline).** Establish protected
+submission/confirmation/readback attribution, replayed accepted OPEN
+resolution at a successor revision, reviewed hold clearance and exact
+full CLOSE eligibility (R6–R9). Reject preparatory, rejected and unattributed
+predecessors. Keep all existing operational barriers.
 
-**E2C-2C.5 — Session continuity and dispatch safeguards (planned).** Establish
-session continuity through the send, conservative dispatch bounds and
-durable uncertainty handling.
+**E2C-2C.5 — Minimal IG adapter, session continuity and dispatch (planned).**
+Establish exact reviewed wire parameters, same-session continuity,
+durable pre-send marker, conservative deadlines, one-shot transport and
+uncertainty handling (R1–R6); synthetic transport only until authorization.
+
+**Empirical admission integration (planned).** Reuse protected authority to
+implement the distinct reviewed demo contract, complete the synthetic
+OPEN/CLOSE lifecycle on disposable PostgreSQL and review exact policy and
+operator runbook (R1–R10) before B3. No ordinary operational bypass.
 
 A dedicated continuously available PostgreSQL server is planned as
 post-pre-release infrastructure work.
 
 **B3 — First controlled IG demo opening (planned; not authorized).**
-After B2-S4 readiness passes, implement and separately authorize one bounded,
+After the preceding rc1 integration and acceptance gates pass, separately authorize one bounded,
 small demo opening via an explicit terminal command. Commit the intent and
 claim before the single broker mutation, record acknowledgement/confirmation
 separately, perform fresh independent readback, reconcile the exact affected
@@ -958,8 +983,8 @@ Scope:
   do not enable autonomous order submission at this stage.
 - Confirm acceptance/rejection, fills, deal confirmation and resulting
   broker exposure using fresh reads; distinguish requests from confirmed fills.
-- Close and, where needed, modify positions and protective instructions,
-  consistent with IG's instrument, account and order semantics.
+- Close the exact attributed residual position in full; position or stop
+  amendments and partial closes are outside rc1.
 - Reconcile IG deal references/identifiers with MRML's internal journal and
   establish duplicate-submission protection under ambiguous responses.
 - Test rejections, timeouts, partial/uncertain outcomes, retries, restarts,
