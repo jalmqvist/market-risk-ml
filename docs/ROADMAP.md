@@ -942,10 +942,14 @@ the reviewed CLOSE policy and final-flat verification remain separate gates.
 Maintainer deployment and operational acceptance are pending.
 [Implementation audit](audit/MRML_E2C_2C4_PROTECTED_RECONCILIATION.md)
 
-**E2C-2C.5 — Minimal IG adapter, session continuity and dispatch (planned).**
-Establish exact reviewed wire parameters, same-session continuity,
-durable pre-send marker, conservative deadlines, one-shot transport and
-uncertainty handling (R1–R6); synthetic transport only until authorization.
+**E2C-2C.5 — Minimal IG adapter, session continuity and dispatch (offline).**
+Revision `0021_dispatch_attempt` adds private wire-bound attempt fences and
+pre-send markers. The original-worker OPEN rehearsal exercises one mocked
+invocation with both operational decision barriers active. The CLOSE
+serializer remains a candidate pending atomic CLOSE authority. Production
+session continuity, approved wire and empirical policy, protected actual
+submission and reconciliation remain integration gates.
+[Implementation audit](audit/MRML_E2C_2C5_ONE_SHOT_DISPATCH.md)
 
 **Empirical admission integration (planned).** Reuse protected authority to
 implement the distinct reviewed demo contract, complete the synthetic

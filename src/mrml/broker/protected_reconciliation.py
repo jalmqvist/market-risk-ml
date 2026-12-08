@@ -190,8 +190,10 @@ def _classify(
         or not confirmation.stop_level.is_finite()
         or confirmation.stop_level <= 0
         or confirmation.limit_level is not None
-        or (side == "BUY" and confirmation.stop_level >= confirmation.level)
-        or (side == "SELL" and confirmation.stop_level <= confirmation.level)
+        # Synthetic observations use the exact candidate native-point distance.
+        # The production REST conversion remains unverified.
+        or confirmation.stop_level - confirmation.level
+        != (Decimal("-100") if side == "BUY" else Decimal("100"))
     ):
         return OpeningOutcome.CONFLICTING_EVIDENCE
     if not exposure.positions.positions:
