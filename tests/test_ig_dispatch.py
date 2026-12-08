@@ -118,11 +118,21 @@ def test_wrong_scope_and_fingerprint_refuse():
 
 @pytest.fixture
 def prepared(native_db, monkeypatch):
-    owner, url, _, _, _, _, _ = native_db
+    owner, url, _, _, _, scope_id, config = native_db
+    directory = config.state_directory
+    info = directory.stat()
     opening = commit(GateJournal(owner), replace(OPEN, stop_distance_unit=None))
     policy = publish(owner, SCOPE)
     with owner.begin() as conn:
         approve(conn, policy)
+        conn.execute(
+            text("""
+                INSERT INTO mrml_authority.dispatch_rehearsal_contexts
+                    (scope_id, state_device, state_inode)
+                VALUES (:scope, :device, :inode)
+            """),
+            {"scope": scope_id, "device": info.st_dev, "inode": info.st_ino},
+        )
         conn.exec_driver_sql("ALTER ROLE mrml_issuer LOGIN")
     issuer = create_engine(url.set(username="mrml_issuer"))
     try:
@@ -153,12 +163,25 @@ def prepared(native_db, monkeypatch):
         wire = dispatch._freeze_request(
             SCOPE, SCOPE.account_id, opening.canonical_request, opening.fingerprint
         )
-        yield owner, url, opening, mocked, client, capture, deadline, tick, wire
+        yield (
+            owner,
+            url,
+            opening,
+            mocked,
+            client,
+            capture,
+            deadline,
+            tick,
+            directory,
+            wire,
+        )
 
 
 def worker(prepared):
-    owner, _, _, _, client, capture, deadline, tick, _ = prepared
-    return dispatch._Rehearsal(owner, client, capture, SCOPE, deadline, tick)
+    owner, _, _, _, client, capture, deadline, tick, directory, _ = prepared
+    return dispatch._Rehearsal(
+        owner, client, capture, SCOPE, deadline, tick, state_directory=directory
+    )
 
 
 def counts(owner):
@@ -251,6 +274,45 @@ def test_precondition_refusals_do_not_record_or_invoke(prepared, fault):
 
 
 @pytest.mark.parametrize("actually_committed", [True, False])
+def test_uncertain_first_fence_commit_never_confers_send(prepared, actually_committed):
+    owner, _, opening, *_, directory, wire = prepared
+
+    def lost(conn):
+        driver = conn.connection.driver_connection
+        if actually_committed:
+            driver.commit()
+        else:
+            driver.rollback()
+        raise OperationalError(None, None, OSError("synthetic fence commit loss"))
+
+    event.listen(owner, "commit", lost, once=True)
+    fixture = Mock()
+    result = worker(prepared).invoke(opening.id, wire, fixture)
+    assert result.state == dispatch.DispatchState.COMMIT_UNCERTAIN
+    assert counts(owner) == (int(actually_committed), 0)
+    assert worker(prepared).inspect(result.attempt_id) == (
+        dispatch.DurableState.HELD
+        if actually_committed
+        else dispatch.DurableState.ABSENT
+    )
+    pending = directory / f"dispatch-{opening.id}.json"
+    assert str(result.attempt_id) in pending.read_text(encoding="ascii")
+    assert worker(prepared).invoke(opening.id, wire, fixture).state == (
+        dispatch.DispatchState.REFUSED
+    )
+
+    alternate = directory / "alternate"
+    alternate.mkdir(mode=0o700)
+    new_worker = worker(prepared)
+    new_worker._state_directory = alternate
+    assert new_worker.invoke(opening.id, wire, fixture).state == (
+        dispatch.DispatchState.REFUSED
+    )
+    assert counts(owner) == (int(actually_committed), 0)
+    fixture.assert_not_called()
+
+
+@pytest.mark.parametrize("actually_committed", [True, False])
 def test_uncertain_marker_commit_never_confers_send(prepared, actually_committed):
     owner, _, opening, *_, wire = prepared
     commits = 0
@@ -319,7 +381,11 @@ def test_runtime_issuer_and_service_have_no_dispatch_provenance_grants(prepared)
     for role in ("mrml_runtime", "mrml_issuer", "mrml_admission_service"):
         engine = create_engine(url.set(username=role))
         try:
-            for table in ("dispatch_attempts", "dispatch_markers"):
+            for table in (
+                "dispatch_rehearsal_contexts",
+                "dispatch_attempts",
+                "dispatch_markers",
+            ):
                 assert_denied(
                     engine, f"INSERT INTO mrml_authority.{table} DEFAULT VALUES"
                 )

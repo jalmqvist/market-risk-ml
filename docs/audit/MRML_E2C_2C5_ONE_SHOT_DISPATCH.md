@@ -48,13 +48,22 @@ call. The diagnostic freshness ceiling measures observation freshness.
 Production session lifetime, broker source freshness and empirical timing
 limits are still prerequisites.
 
-The first synchronous commit makes the attempt identity durable. A second
-synchronous commit writes the pre-send marker. Only the original worker
-that received both positive acknowledgements can proceed. A rolled-back
-marker, lost commit acknowledgement, expired deadline, changed request or
-session, or a worker ending after the marker leaves no send authority.
-Persisted state is available for reconciliation and the original action
-cannot acquire a replacement fence. The callback has one invocation.
+Before inserting the first database fence, the worker takes the existing
+account lock and uses the 0019 recovery file primitive to create, fsync and
+retain an exclusive per-intent ownership file. The database owner provisions
+an immutable rehearsal context that pins the private directory's device and
+inode to the account scope before any attempt. A worker pointed at another
+directory refuses. This offline boundary trusts the private filesystem and
+requires its durable contents to survive worker restart.
+
+The first synchronous database commit records the attempt fence. A second
+commit writes the pre-send marker. Only the original worker that created
+the ownership file and received both positive acknowledgements can proceed.
+Either outcome of a lost first-fence acknowledgement leaves the exclusive
+ownership file in place, including a conclusively rolled-back fence. A
+rolled-back marker, expired deadline, changed request or session, or worker
+exit also leaves no send authority. Database readback reports committed rows
+for reconciliation. An absent row confers zero authority. The callback has one invocation.
 Redirects, throttling, malformed responses and transport failures yield
 unknown outcomes. A matching response reference is an acknowledgement.
 Definitive rejection and accepted execution require separately protected
@@ -65,7 +74,10 @@ confirmation and independent readback.
 The mocked suite exercises exact frozen bytes and SHA separation, request
 and authority refusals, session substitution, account-lock and commit
 deadline exhaustion, concurrent workers, rollback, ambiguous commit,
-restart, one-shot invocation and transport responses. It uses disposable
+restart, one-shot invocation and transport responses. First-fence fault
+injection covers both commit and rollback before acknowledgement loss.
+Each case refuses a replacement worker, including one pointed at an alternate
+directory, with zero mocked transport calls. It uses disposable
 PostgreSQL and the existing fake IG client. The reviewed 0019 deployment
 inventory stays pinned. GitHub CI records the repository suites for the
 exact pull request head.
@@ -75,9 +87,13 @@ and explicit prerequisites. The durable fence, committed marker and original
 worker checks strengthen R4–R6 for the OPEN rehearsal. CLOSE currently has
 a deterministic candidate serializer. A mocked or actual CLOSE invocation
 requires a protected atomic CLOSE decision, claim and policy binding.
-Production still requires service-owned session continuity and preflight,
-reviewed empirical policy and wire semantics, a credentialed transport
-integration, actual protected response provenance and independent final-flat
-reconciliation. Implementation verification, maintainer deployment and
+Production integration must replace the preparatory claim with the protected
+native decision and verified admission commit used by 2C.4. Immutable
+empirical policy must bind FILL_OR_KILL and the exact stop-unit and wire
+transformations to the approved action. Review the duration and consequences
+of holding the account lock across actual external transport and enforce
+bounded I/O. The protected service must supply actual same-session broker
+preflight and submission provenance. Synthetic records remain in their own
+evidence lane. Independent final-flat reconciliation remains pending. Implementation verification, maintainer deployment and
 operational acceptance are separate checkpoints. Both operational decision
 barriers remain active.

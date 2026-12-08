@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
+from pathlib import Path
 from threading import current_thread
 from time import monotonic
 from uuid import UUID, uuid4
@@ -21,6 +22,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from mrml.broker.evidence import Position, Scope
 from mrml.broker.gate import MAX_AGE
 from mrml.broker.journal import _request_from_canonical
+from mrml.data._admission_recovery import (
+    AdmissionRecoveryPending,
+    _locked_directory,
+    establish_pending,
+)
 from mrml.data.ig import (
     DEMO_GATEWAY,
     IGClient,
@@ -209,8 +215,11 @@ class _Rehearsal:
         scope: Scope,
         deadline: datetime,
         elapsed_deadline: float,
+        *,
+        state_directory: Path,
     ) -> None:
         self._engine = engine
+        self._state_directory = state_directory
         self._client = client
         self._capture = capture
         self._scope = scope
@@ -391,6 +400,42 @@ class _Rehearsal:
             )
         return dict(row)
 
+    def _establish_ownership(
+        self,
+        db: Connection,
+        scope_id: UUID,
+        intent_id: UUID,
+        attempt: UUID,
+        digest: str,
+    ) -> None:
+        # Burn this immutable intent before the first database write. The
+        # directory was pinned independently and no worker can reopen this file
+        # as authority, even after a confirmed rollback of the database fence.
+        directory = self._state_directory
+        with _locked_directory(directory):
+            info = directory.lstat()
+            if not db.scalar(
+                text("""
+                    SELECT EXISTS (
+                        SELECT FROM mrml_authority.dispatch_rehearsal_contexts
+                        WHERE scope_id = :scope AND state_device = :device
+                            AND state_inode = :inode
+                    )
+                """),
+                {"scope": scope_id, "device": info.st_dev, "inode": info.st_ino},
+            ):
+                raise DispatchRefused("Pinned rehearsal recovery directory unavailable")
+            establish_pending(
+                directory / f"dispatch-{intent_id}.json",
+                {
+                    "scope": str(scope_id),
+                    "intent": str(intent_id),
+                    "attempt": str(attempt),
+                    "wire_sha256": digest,
+                    "worker": str(self._worker),
+                },
+            )
+
     def invoke(
         self,
         intent_id: UUID,
@@ -410,6 +455,7 @@ class _Rehearsal:
         try:
             with self._locked() as (db, scope_id):
                 authority = self._authority(db, scope_id, intent_id, wire)
+                self._establish_ownership(db, scope_id, intent_id, attempt, digest)
                 db.execute(
                     text("""
                     INSERT INTO mrml_authority.dispatch_attempts (
@@ -476,7 +522,7 @@ class _Rehearsal:
             reference = _acknowledgement(response, wire)
             if reference is not None:
                 return DispatchResult(DispatchState.ACKNOWLEDGED, attempt, reference)
-        except (ValueError, SQLAlchemyError, OSError):
+        except (AdmissionRecoveryPending, ValueError, SQLAlchemyError, OSError):
             pass
         return DispatchResult(phase, attempt)
 

@@ -10,6 +10,17 @@ def upgrade() -> None:
     if op.get_context().dialect.name != "postgresql":
         return
     op.execute("""
+        CREATE TABLE mrml_authority.dispatch_rehearsal_contexts (
+            scope_id uuid PRIMARY KEY REFERENCES public.execution_accounts(id),
+            state_device bigint NOT NULL,
+            state_inode bigint NOT NULL,
+            UNIQUE (state_device, state_inode)
+        );
+        CREATE TRIGGER rehearsal_context_immutable BEFORE UPDATE OR DELETE OR TRUNCATE
+        ON mrml_authority.dispatch_rehearsal_contexts FOR EACH STATEMENT
+        EXECUTE FUNCTION public.mrml_execution_immutable();
+        REVOKE ALL ON mrml_authority.dispatch_rehearsal_contexts FROM PUBLIC;
+
         CREATE TABLE mrml_authority.dispatch_attempts (
             id uuid PRIMARY KEY,
             scope_id uuid NOT NULL,
@@ -90,9 +101,12 @@ def downgrade() -> None:
         return
     op.execute("""
         DO $$ BEGIN
-            IF EXISTS (SELECT FROM mrml_authority.dispatch_attempts) THEN
+            IF EXISTS (SELECT FROM mrml_authority.dispatch_attempts)
+                OR EXISTS (SELECT FROM mrml_authority.dispatch_rehearsal_contexts)
+            THEN
                 RAISE EXCEPTION 'Cannot discard protected dispatch attempt history';
             END IF;
         END $$;
-        DROP TABLE mrml_authority.dispatch_markers, mrml_authority.dispatch_attempts;
+        DROP TABLE mrml_authority.dispatch_markers, mrml_authority.dispatch_attempts,
+            mrml_authority.dispatch_rehearsal_contexts;
     """)

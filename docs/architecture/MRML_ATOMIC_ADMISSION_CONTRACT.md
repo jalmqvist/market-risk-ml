@@ -253,9 +253,10 @@ mutation authority.
 A private attempt fence pins the exact wire digest, scoped approval,
 reservation and claim, policy and principal identities, worker/session
 generation and fixed deadline. The separately committed marker is required
-before the original worker can call the mock. A committed fence prevents a
-replacement after a failed or uncertain marker commit. Readback supplies
-recovery facts only. Both operational decision barriers are active, and
+before the original worker can call the mock. Before the first fence insert, the worker fsyncs a nonreplaceable ownership
+file in the independently pinned private rehearsal directory. It stays in
+place even if an uncertain fence commit later proves aborted. Readback
+supplies recovery facts only. Both operational decision barriers are active, and
 the database restricts the new tables to offline rehearsal provenance.
 Actual OPEN and CLOSE integration requires reviewed policy and service-owned
 transport and reconciliation. [2C.5 audit](../audit/MRML_E2C_2C5_ONE_SHOT_DISPATCH.md)
