@@ -361,6 +361,7 @@ class _Rehearsal:
                 AND a.operation = 'OPEN' AND a.confirmation = 'CONFIRMED'
                 AND a.account_id = :account AND p.active
                 AND p.issuer_operator = a.operator
+                AND policy.profile = 'ig-demo-sek-eurusd-mini-open-v2'
                 AND policy.retired_at IS NULL AND policy.approved_at <= a.issued_at
                 AND i.operation = a.operation
                 AND i.authorization_id = a.authorization_id::text

@@ -428,6 +428,17 @@ def _funds(
     policy: MiniRiskPolicy,
     issues: Issues,
 ) -> Decimal | None:
+    return _account_funds(exposure, scope, policy.balance_tolerance_sek, issues)
+
+
+def _account_funds(
+    exposure: IGNativeExposure | None,
+    scope: IGNativeAccountScope,
+    tolerance: Decimal,
+    issues: Issues,
+    *,
+    require_flat: bool = True,
+) -> Decimal | None:
     if exposure is None:
         issues.append(("account_exposure", "missing"))
         return None
@@ -446,7 +457,7 @@ def _funds(
     ):
         if not isinstance(rows, tuple):
             issues.append((label + "_coverage", "missing"))
-        elif rows:
+        elif require_flat and rows:
             issues.append((label + "_not_empty", "policy"))
     if account.balances is None:
         issues.append(("account_balances", "missing"))
@@ -463,9 +474,9 @@ def _funds(
     if not all(map(_decimal, (balance, pnl, deposit, available))) or deposit < 0:
         issues.append(("account_balance_field", "malformed"))
         return None
-    if abs(available - (balance + pnl - deposit)) > policy.balance_tolerance_sek:
+    if abs(available - (balance + pnl - deposit)) > tolerance:
         issues.append(("available_funds_identity", "conflict"))
-    if deposit or pnl:
+    if require_flat and (deposit or pnl):
         issues.append(("account_not_financially_flat", "policy"))
     return available
 
@@ -691,18 +702,26 @@ def _conversion(
     rate: Decimal,
     policy: MiniRiskPolicy,
 ) -> MiniCandidateConversion:
-    stress = 1 + policy.fx_stress_fraction
+    return _convert_candidate(
+        e, rate, policy.price_stress_points, policy.fx_stress_fraction
+    )
+
+
+def _convert_candidate(
+    e: MiniCandidateEconomics,
+    rate: Decimal,
+    price_stress: Decimal,
+    fx_stress: Decimal,
+) -> MiniCandidateConversion:
+    stress = 1 + fx_stress
     stressed_usd = (
-        e.nominal_stop_usd
-        + (e.spread_points + policy.price_stress_points) * e.pip_value_usd
+        e.nominal_stop_usd + (e.spread_points + price_stress) * e.pip_value_usd
     )
     with localcontext(Context(prec=1024, rounding=ROUND_CEILING)):
         stop = (stressed_usd * stress / rate).quantize(_CENT)
         margin = (
             (
-                (e.margin_usd + policy.price_stress_points * e.pip_value_usd * _RATE)
-                * stress
-                / rate
+                (e.margin_usd + price_stress * e.pip_value_usd * _RATE) * stress / rate
             ).quantize(_CENT)
             if e.margin_usd is not None
             else None
