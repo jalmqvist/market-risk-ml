@@ -192,6 +192,12 @@ must stop and preserve a hold, never resend (even if no broker position is
 immediately visible). Distinguish acknowledgement, confirmation and
 independent attribution. No automatic retries of uncertain authority writes.
 
+Revision `0021_dispatch_attempt` rehearses the commit and original-worker
+checks with an offline OPEN and mocked transport. Candidate OPEN and CLOSE
+bytes carry a digest distinct from canonical intent. CLOSE dispatch and
+actual submission remain gated on reviewed wire semantics and protected
+empirical admission. [2C.5 audit](../audit/MRML_E2C_2C5_ONE_SHOT_DISPATCH.md)
+
 Before any actual mutation, review the complete synthetic OPEN/CLOSE
 sequence, including concurrent claims, wrong account/deal, stale or
 conflicting evidence, commit ambiguity, crash before/after transport,

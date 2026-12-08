@@ -222,6 +222,7 @@ def test_separate_approval_after_protected_attribution(setup_open):
         ("wrong_digest", OpeningOutcome.CONFLICTING_EVIDENCE),
         ("wrong_transition", OpeningOutcome.CONFLICTING_EVIDENCE),
         ("wrong_confirmation", OpeningOutcome.CONFLICTING_EVIDENCE),
+        ("wrong_stop_conversion", OpeningOutcome.CONFLICTING_EVIDENCE),
         ("different_observation", OpeningOutcome.CONFLICTING_EVIDENCE),
         ("wrong_account", OpeningOutcome.CONFLICTING_EVIDENCE),
         ("absent_position", OpeningOutcome.STOPPED_OR_CHANGED),
@@ -251,6 +252,11 @@ def test_inexact_outcome_leaves_durable_unresolved_attempt(setup_open, case, exp
         digest = "0" * 64
     elif case == "wrong_transition":
         transition = uuid4()
+    elif case == "wrong_stop_conversion":
+        evidence = replace(
+            evidence,
+            confirmation=replace(evidence.confirmation, stop_level=Decimal("10950")),
+        )
     elif case in {"wrong_confirmation", "different_observation", "wrong_account"}:
         confirmation = evidence.confirmation
         if case == "wrong_confirmation":
