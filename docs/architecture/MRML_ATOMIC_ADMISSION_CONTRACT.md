@@ -21,7 +21,8 @@ remain unchanged. The empirical design must reuse protected transaction,
 principal, provenance, claim, dispatch and recovery safeguards; any narrowly
 reviewed difference in empirical eligibility must be explicit, versioned
 and purpose-bound. No generic override, policy approval or operational
-enablement follows from this design. 2C.4 reconciliation is next.
+enablement follows from this design. Revision 0020 implements the offline
+2C.4 rehearsal contract.
 
 ## Implementation increments
 
@@ -216,6 +217,36 @@ unresolved claims across revisions or verify full close. Keep the constraint
 and apply the lifecycle checks under the account lock. A legacy reservation
 at a required revision blocks consumption; no synthetic gate transition
 is permitted to clear the collision.
+
+### Revision 0020 offline predecessor and CLOSE check
+
+The existing account lock serializes two append-only private records: one
+synthetic OPEN attempt per scope and one attested terminal resolution per
+attempt. The attempt references the native decision and exact claim, pins
+the canonical intent digest as the synthetic request digest, and requires
+the matching committed 0019 admission recovery. That recovery establishes
+database commit only. The unresolved broker outcome remains held until the
+independently witnessed response and full inventory agree with the exact
+journal inputs and the successor transition replays. A confirmed rejection
+can establish a terminal rehearsal result and cannot support CLOSE.
+
+The database owner is the trust boundary for this offline code. The module
+requires the configured IG demo scope and reuses the journal normalizers,
+replay and account-lock transaction. Runtime, issuer and the parked service
+receive zero grants on the new ledgers. Later empirical integration must
+provide protected collection, actual wire-digest and transport provenance
+through the reviewed service path. The current service deployment verifier
+continues to target 0019.
+
+The structural check requires fresh independent positions and working orders,
+the same full Mini position, a later replayed accepted resolution, and a
+separate exact-action approval from the issuer with active scoped principal
+binding. It verifies the E1 reservation and claim consumption preconditions.
+The immutable OPEN policy identity remains historical context. A reviewed
+CLOSE policy must explicitly address both risk and funds, and a future atomic
+transaction must recheck the inputs and consume the approval at the successor
+revision. The rehearsal result carries an exclusive deadline with zero
+mutation authority.
 
 ## Transaction protocol
 

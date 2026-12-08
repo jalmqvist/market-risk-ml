@@ -162,8 +162,8 @@ blind CLOSE, second OPEN or automatic repair order.
 | B4 | One separately approved full CLOSE | R8–R9: fresh exact deal/residual, independently reconciled close and final flat state |
 | rc1 | Package and document the supported lifecycle | R10 and all preceding acceptance gates; disclose unresolved general operational limitations |
 
-Stages are dependency gates, not mandatory one-PR allocations. Implement
-2C.4 next under unchanged operational barriers, using synthetic evidence.
+Stages are dependency gates. The 2C.4 implementation uses synthetic evidence
+with both operational decision barriers active.
 2C.5 and integration may share focused PRs where justified by the invariant.
 Do not enable broker transport merely because offline checks pass.
 
@@ -174,6 +174,15 @@ OPEN resolution at a later revision may permit a new separate CLOSE
 consumption; rejection, restriction changes and legacy reservations cannot
 manufacture a predecessor. Require explicit close applicability of risk
 and funds rules, without treating reduce-only as permission for blind close.
+
+Revision `0020_open_reconciliation` implements this check for disposable
+PostgreSQL rehearsal. It binds a native decision and its exact verified
+admission commit to a synthetic attempt, then attests a replayed gate
+resolution against separately supplied confirmation and complete inventory
+evidence. The full CLOSE result carries the current exposure and approval
+identities and an exclusive validity deadline. It leaves CLOSE policy, risk
+and funds applicability, and atomic consumption as explicit prerequisites.
+[Implementation audit](../audit/MRML_E2C_2C4_PROTECTED_RECONCILIATION.md)
 
 For 2C.5, durable attempt marker commit precedes mutation I/O. Only the
 original uninterrupted worker with a positively acknowledged marker commit
@@ -198,5 +207,5 @@ accepted on komplett at 0019, with one diagnostic native record, no
 operational authorization, both units inactive and all seven blockers active.
 No actual MRML OPEN or CLOSE has occurred. The secondary workstation and
 historical database remain unchanged. Preserve all prior evidence and
-private deployment artifacts. No code, schema, credentials, deployment,
-broker access or operational enablement is changed by this PR.
+private deployment artifacts. Revision 0020 adds repository code and schema for offline rehearsal. The
+maintainer deployment checkpoint remains at 0019.

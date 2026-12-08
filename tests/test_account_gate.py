@@ -472,14 +472,16 @@ def test_postgres_database_guards_bypass(gate_pg):
                 insert(GateTransitionRow).values({**current, **patch, "id": uuid4()})
             )
         assert invalid.value.orig.sqlstate == "23514"
-    for sql in (
-        "UPDATE broker_gate_transitions SET actor = 'replacement'",
-        "DELETE FROM broker_gate_transitions",
-        "TRUNCATE broker_gate_transitions",
+    for sql, sqlstate in (
+        ("UPDATE broker_gate_transitions SET actor = 'replacement'", "55000"),
+        ("DELETE FROM broker_gate_transitions", "55000"),
+        # The protected resolution FK now refuses truncation before the trigger.
+        ("TRUNCATE broker_gate_transitions", "0A000"),
+        ("TRUNCATE broker_gate_transitions CASCADE", "55000"),
     ):
         with pytest.raises(DBAPIError) as denied, engine.begin() as connection:
             connection.exec_driver_sql(sql)
-        assert denied.value.orig.sqlstate == "55000"
+        assert denied.value.orig.sqlstate == sqlstate
     assert gate.recover_gate(ACCOUNT, at=at).claim is None
 
 
