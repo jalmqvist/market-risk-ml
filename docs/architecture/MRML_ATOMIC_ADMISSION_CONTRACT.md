@@ -3,13 +3,25 @@
 Version 1.0 of the contract was proposed against `bb1194c` (PR #41) at
 PostgreSQL revision `0010_execution_reservations`. On December 7, 2026 the
 maintainer accepted deployment of `0019_protected_recovery` on `komplett/mrml`.
-The admission roles remain staged as `NOLOGIN`. Both operational decision
+The function-owner role remains `NOLOGIN`; 3C.3B accepted the restricted
+service LOGIN on komplett. Both operational decision
 barriers, all seven empirical blockers and the production clock-quality refusal
 remain active. [0019 deployment acceptance](../audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md#maintainer-deployment-acceptance-2026-12-07)
 
 Scope remains `IG/demo`, the configured SEK CFD account, and EUR/USD Mini
 `CS.D.EURUSD.CEEM.IP`. The planned lifecycle is one controlled OPEN and one
 independently approved full CLOSE. Trading remains disabled.
+
+## rc1 design boundary (2026-12-08)
+
+The [rc1 lifecycle contract](MRML_RC1_DEMO_LIFECYCLE_CONTRACT.md) freezes
+scope and defines a separate empirical demo authority purpose with an
+observation-freshness contract. The normal operational requirements below
+remain unchanged. The empirical design must reuse protected transaction,
+principal, provenance, claim, dispatch and recovery safeguards; any narrowly
+reviewed difference in empirical eligibility must be explicit, versioned
+and purpose-bound. No generic override, policy approval or operational
+enablement follows from this design. 2C.4 reconciliation is next.
 
 ## Implementation increments
 
@@ -323,8 +335,8 @@ binding or disagreement. No automatic replacement, second consumption or
 broker retry. Reconciliation may establish durable state; it cannot extend an
 expiry or manufacture resolution. The disposable rehearsal verifies the original
 identity and deadline with exact readback. A successful match leaves the
-persistent recovery hold in place across restart. Service deployment and
-operational admission remain deferred.
+persistent recovery hold in place across restart. Diagnostic service deployment is accepted; operational admission remains
+deferred.
 
 | Condition | Required result |
 | --- | --- |

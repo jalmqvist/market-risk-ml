@@ -310,7 +310,13 @@ and recovery rules continue to apply. L2A/L2B characterized local timing,
 apparent broker quote age and separate conversion receipt provenance; they
 did not establish a broker-relative clock error bound. L2C records all seven
 active blockers and a proposed review of source versus observation freshness.
-No alternative freshness contract or operational authority is adopted.
+The [rc1 lifecycle design](architecture/MRML_RC1_DEMO_LIFECYCLE_CONTRACT.md) now separates empirical demo authority
+and observation freshness from normal operational source freshness.
+This is a design baseline only; exact policy and residual-risk review
+remain prerequisites to enablement. Operational authority remains disabled.
+Implement protected reconciliation and exact full CLOSE eligibility next,
+then the minimal same-session one-shot execution adapter. Defer generic
+infrastructure unless it strengthens a named rc1 release invariant.
 [3C.3C checkpoint](audit/MRML_E2C_2C3C3C_AUTHENTICATED_ACQUISITION_ACCEPTANCE.md)
 [3C.3B deployment acceptance](audit/MRML_E2C_2C3C3B_DEPLOYMENT_ACCEPTANCE.md) · [0019 deployment acceptance](audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md#maintainer-deployment-acceptance-2026-12-07) ·
 [Protected service audit](audit/MRML_E2C_2C3C3A_PROTECTED_SERVICE_DEPLOYMENT.md)
