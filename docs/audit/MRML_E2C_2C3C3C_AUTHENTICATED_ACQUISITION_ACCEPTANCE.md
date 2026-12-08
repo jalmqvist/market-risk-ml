@@ -132,27 +132,230 @@ contract. Access, schema, stage and recording classifications and sink
 limitations are documented in the runbook.
 [Protected service diagnostic runbook](MRML_E2C_2C3C3A_PROTECTED_SERVICE_DEPLOYMENT.md#protected-acquisition-diagnostics)
 
-Deployment and authenticated acceptance remain pending.
-Build and rehearse a reviewed bundle update, preserve local records and
-authority boundaries, deploy and repeat offline and health-only acceptance,
-and verify journal delivery with a pre-broker refusal. Independently reverify
-the accepted intent and clean acquisition state. L1C.3 requires explicit
-authorization for one additional demo acquisition under a distinct attempt
-identity, preserving the original one-shot checkpoint. L1D.2 independently
-checks durable evidence and sanitized diagnostic events.
+At the December 7 checkpoint deployment and authenticated acceptance were
+pending. The following dated continuation records the December 8 results;
+the first-attempt record above remains historical.
 
-L2A local and PostgreSQL clock investigation, L2B broker timestamp and quote
-freshness investigation, L2C empirical assessment, 2C.4 reconciliation and
-CLOSE eligibility, 2C.5 session continuity and dispatch, B3 controlled demo
-OPEN and B4 separately approved full CLOSE are pending.
+## Maintainer acceptance continuation (2026-12-08)
 
-Production clock quality remains unset. The seven empirical blockers remain
-active.
+### Provenance and deployment upgrade (L1C.2A–F)
 
-- `broker_session_expiry_unknown`
-- `mini_size_increment_unsupported`
-- `mini_rest_size_acceptance_unverified`
-- `native_quote_scaling_unverified`
-- `broker_quote_update_freshness_unverified`
-- `rest_protective_stop_conversion_unverified`
-- `sek_execution_margin_unverified`
+PR #59 reviewed merge: `dbaa4efa0015c6c5a73d553a22ad18cf38df52d1`.
+Accepted upgrade bundle:
+`50758281d32d1bb4c5ccaa12c28d5d403d2681e75f3da355332a8d38f5643af4`.
+The original PR #57 installation and its historical acceptance remain distinct.
+The December 8 maintainer reports and external combined harnesses were supplied
+for review; they are not repository fixtures or independently repeated broker
+experiments. Report names identify external retained artifacts, not tracked
+files. Times below are report timestamps in UTC, not necessarily completion
+times. Private inventories, credentials, receipts, markers, canonical account
+evidence and raw broker payloads must remain outside Git.
+
+| Stage | Harness | Acceptance finding |
+| --- | --- | --- |
+| L1C.2A | 0.10.0 | Reviewed bundle preparation; 24 artifacts, 22 retained from baseline |
+| L1C.2B | 0.10.1 | Disposable installation rehearsal, 70 application files verified; temporary tree removed |
+| L1C.2C | 0.10.2 | Protected upgrade; 70 application files, revision-only configuration update, rollback tree and original configuration retained |
+| L1C.2D | 0.10.3 | Two offline service cycles, distinct instances, effective filesystem and authentication checks |
+| L1C.2E/F | 0.10.4 | Actual diagnostic health, peer refusal, effective loopback fence and attributed journal delivery |
+
+L1C.2E/F report `mrml_3c3c_l1c2ef_health_journal.json` (09:52:02.975492)
+verified 26 before/after database checks and eight authentication checks.
+Health produced no acquisition events. A single nonexistent-intent request
+under an owner-held intent fence produced one attributed event:
+`stage=intent_resolution failure=database_error recording=not_started retry_authorized=false`
+(version 1). Same-UID local UDP probes outside the service cgroup reached
+IPv4 loopback, local nonloopback IPv4 and IPv6 loopback; inside the service
+cgroup only IPv4 loopback was permitted. No broker requests were requested.
+This is effective local packet enforcement evidence, not a full network trace.
+The temporary diagnostic override was removed and both units stopped. History,
+intent, credentials and prior attempt were preserved; no native evidence existed.
+
+### Authentication diagnosis and credential maintenance (L1C.3–4)
+
+Harness 0.10.5 reported `mrml_3c3c_l1c3_acquisition.json` (10:04:55.072218):
+one separately authorized request, exit 1, generic refusal, one attributed
+version-1 event `stage=broker_authentication failure=authentication recording=not_started retry_authorized=false`.
+Independent `mrml_3c3c_l1d2_evidence_inspection.json` (10:06:03.945309)
+retrieved the same event and verified zero native evidence, empty private
+state, clear account hold, unchanged history, zero protected sessions and
+both units stopped. The precise HTTP rejection or response-validation cause
+was not exposed.
+
+Harness 0.10.6 manual comparison
+(`mrml_3c3c_l1c4a_credential_comparison.json`, 10:24:52.997583)
+found username mismatch but matching password and API key. Manual input
+could itself be erroneous. Harness 0.10.8 instead used the explicit operator
+dotenv reference. `MRML_IG_USERNAME` is the login identifier;
+`MRML_IG_EXECUTION_ACCOUNT_ID` is the separate execution-account identity.
+The correction report `mrml_3c3c_l1c4b_username_correction.json`
+(10:36:22.374646) verifies username-only replacement, matching execution
+account, unchanged other credentials and protected files, root/service-group
+0640 metadata, root-private original backup and preserved attempt checkpoints.
+Independent `mrml_3c3c_l1c4c_credential_verification.json`
+(10:37:28.740769) verifies all four reference values match. Neither operation
+accessed the database, started the service or contacted IG. Prefer explicit
+operator-owned dotenv parsing without shell execution or credential export,
+and retain explicit authorization for consequential operations.
+
+### First successful protected native acquisition (L1C.5/L1D.3)
+
+Harness 0.10.9 `mrml_3c3c_l1c5_acquisition.json` (10:42:59.770923)
+records one authorized request, exit 0 and private acknowledgment receipt.
+`mrml_3c3c_l1d3_evidence_inspection.json` (10:43:37.506821) independently
+verifies exactly one committed native evidence record, canonical digest,
+identity/scope, policy binding, recording transaction tag, recording window
+and exact receipt binding. The accepted version-2 diagnostic intent is unchanged.
+Both reports verify 26 database checks each; the acquisition verifies eight
+authentication checks. The username-only correction followed by successful
+authentication strongly supports the username discrepancy as the second
+failure's cause; it does not retrospectively diagnose the first failure.
+
+| Observation | Result |
+| --- | --- |
+| Authentication to recording | 1.072507 s |
+| Capture span | 1.013433 s |
+| Coverage | ACCOUNT_WIDE_SEQUENTIAL (not atomic) |
+| Dealing enabled field, market v2/v4, positions, working orders | All available |
+| Diagnostic outcome | Refused |
+| Diagnostic refusal | clock_quality / missing |
+| Operational authorization | None |
+| Empirical blockers | 7 |
+| Failure journal event | None observed |
+
+Availability does not imply a particular field value or flat exposure.
+No-event observation is not proof of success; durable evidence and receipt
+binding establish acceptance. Broker traffic was not independently traced.
+History was preserved except the one authorized native evidence insert.
+Both earlier attempt checkpoints and credential backup remain preserved,
+private state empty, account hold clear, zero protected sessions, both units
+inactive/socket absent and offline configuration restored. No further
+acquisition is authorized.
+
+## L2A — Local and PostgreSQL clock observations
+
+Harness 0.11.0 `mrml_3c3c_l2a_clock_quality.json` (12:34:43.298824)
+obtained 61/61 valid read-only brackets over 119.901084 s, nominal 2 s
+interval. PostgreSQL clock_timestamp() was bracketed by host wall-clock
+readings; the interval is server timestamp minus local after/before times,
+widened for microsecond resolution. All intervals include zero.
+
+| Quantity (ms) | Min | Median | P95 (nearest rank) | Max |
+| --- | ---: | ---: | ---: | ---: |
+| Query outer elapsed | 0.317110 | 1.047456 | 1.186258 | 2.882591 |
+| PG-minus-host midpoint | -0.208283 | 0.044439 | 0.076812 | 0.953831 |
+
+Observed interval envelope [-0.878582, +2.394936] ms; not a confidence
+interval or future bound. Maximum absolute wall/monotonic elapsed difference
+was 0.003390 ms within queries and 0.000488 ms between samples; no wall
+regressions observed. Reported clock resolution 1 ns is not accuracy.
+PostgreSQL in local Docker shares the host clock; this measures agreement and
+query overhead, not independent UTC accuracy. Linux monotonic time can also
+be frequency-adjusted. Nine NTP status reads were synchronized but all reused
+packet count 12 (one underlying status measurement).
+
+## L2B — Broker timestamp, latency and conversion observations
+
+Harness 0.11.1 `mrml_3c3c_l2b_broker_freshness.json` (13:26:43.783909)
+completed 20 sequential v2/v4 observation pairs at nominal 15 s cadence,
+one login and 40 market requests (41 observed HTTP attempts, all 200),
+login account matched, no retries. This external research mode was separate
+from protected acquisition; no protected service startup or evidence insert.
+The request budget is harness-observed, not packet-traced. Local session
+cleanup does not establish server-side session expiry or logout.
+
+| Quantity (ms) | Min | Median | P95 (nearest rank) | Max |
+| --- | ---: | ---: | ---: | ---: |
+| v2 request duration | 57.685603 | 62.724084 | 90.988417 | 123.761092 |
+| v4 request duration | 58.608956 | 62.729885 | 92.735223 | 95.848260 |
+| Apparent v4 age at start | -17.856118 | 44.705839 | 601.211662 | 1342.527542 |
+| Apparent v4 age at receipt | 42.711027 | 119.254108 | 664.493842 | 1404.709299 |
+
+All 20 v4 timestamps distinct, no regression or future-at-receipt observation.
+Three timestamps later than request start are consistent with an update
+during flight given aligned clocks, but alignment is unproven. One timestamp
+advance with unchanged best bid/ask does not prove a price change or define
+the update semantics. Same-timestamp change counts of zero are uninformative
+in this sample because no timestamps repeat. Sequential v2/v4 quote matches
+19/20, FX matches 18/20. Pair 3 had equal best bid/ask but different USD base
+exchange rates; the conversion timestamp cannot inherit the quote timestamp.
+FX source timestamp is not established. Receipt brackets establish receipt
+timing, not age of underlying source data.
+
+Earlier C1-S3B observations (11/20 before refusal) included apparent ages
+approximately 52–6488 ms, median 506 ms. Retain the earlier tail and quota
+interruption; the newer maximum below 1.5 s does not establish a bound or
+invalidate the earlier observation above the candidate 5 s threshold.
+See [Mini execution empirical verification](MRML_E2C_2C1_MINI_EXECUTION_EMPIRICAL_VERIFICATION.md).
+
+| NTP status metric | L2A | L2B |
+| --- | ---: | ---: |
+| Status reads | 9 | 22 |
+| Packet count | 12 | 14 |
+| Offset estimate (ms) | -2.715 | +1.543 |
+| Network delay (ms) | 29.134 | 29.312 |
+| Jitter (ms) | 5.301 | 5.133 |
+| Root distance (ms) | 4.463 | 4.462 |
+| Frequency (ppm) | -14.228 | -13.942 |
+| Stratum | 2 | 2 |
+
+All sampled statuses synchronized. Packet count advanced between studies,
+not within either: repeated status reads are not independent NTP exchanges.
+Both L2A and L2B reverified the single committed evidence, exact receipt
+binding, 26 database checks each, preserved history, empty private state,
+zero protected sessions and inactive units. Operational authority disabled.
+
+## L2C — Empirical assessment and remaining authority requirements
+
+The read-only authenticated deployment and timing investigations are accepted
+on komplett only. Operational acceptance is not established. The observed
+local timing environment is encouraging but the sample is short, on one
+instrument/account and one session per broker experiment. No future upper
+latency bound, continuous synchronization or broker-relative clock accuracy
+follows. With host-minus-broker clock offset delta, apparent age at receipt
+equals source age at delivery plus delivery latency plus delta (under the
+assumed timestamp semantics). Neither local NTP status nor minimum apparent
+age identifies a two-sided bound on delta. Production clock quality remains
+unset; broker_relative_utc_error_bound_ms remains null.
+
+| Active blocker | Evidence and remaining requirement |
+| --- | --- |
+| broker_session_expiry_unknown | One session lasted the approximately 285 s observation sequence; expiry and continuity through dispatch remain unverified. Require explicit session contract and conservative continuity/expiry handling. |
+| mini_size_increment_unsupported | Manual web previews support candidate sizes including 0.10/0.11; REST increment semantics need broker contract or separately authorized bounded validation. |
+| mini_rest_size_acceptance_unverified | No MRML REST order submission. Require controlled demo acceptance and exact reconciliation. |
+| native_quote_scaling_unverified | Cross-source candidate scaling supported; verify native quote units against execution and confirmation. |
+| broker_quote_update_freshness_unverified | Apparent-age and timestamp observations improved; source timestamp semantics and quantitative clock bound remain unresolved. |
+| rest_protective_stop_conversion_unverified | Manual web stop evidence does not establish REST stop units/level; require separately authorized verification and reconciliation. |
+| sek_execution_margin_unverified | Manual preview supports candidate margin scaling; REST execution-specific margin and conversion provenance unverified. |
+
+All seven remain active. Missing clock quality independently refuses the
+diagnostic assessment. Do not treat these empirical results as an approved
+policy, authority record or broker mutation authorization.
+
+### Proposed design decision before operational enablement
+
+Distinguish source freshness (age of underlying broker value) from observation
+freshness (local monotonic age since verified receipt). Investigate whether a
+documented broker contract can establish the former and its relative clock
+bound. If not, review whether a distinct, explicitly limited demo research
+contract can safely bound observation freshness and exposure without claiming
+source freshness. Such a contract requires separate architectural review,
+policy/authority changes as appropriate, fail-closed tests, explicit residual
+risk assessment and maintainer acceptance. It is not adopted here; never
+silently substitute receipt time or invent clock quality.
+
+Execution-specific blockers create a bootstrapping issue: they cannot all
+be resolved by read-only tests. A separately reviewed, narrow empirical
+demo protocol must resolve this without simply bypassing operational
+barriers. No order is authorized by this document.
+
+Next review the freshness contract and remaining blocker-resolution plan
+before operational enablement. Protected reconciliation and full CLOSE
+eligibility (2C.4), session continuity and dispatch safeguards (2C.5),
+separately approved controlled demo OPEN (B3) and full CLOSE (B4) remain
+pending. Reconciliation and continuity work may proceed offline without
+changing the existing authority contract. Retain the three acquisition
+attempt records, research checkpoint, immutable evidence and rollback
+installation. Secondary workstation ryzzie remains deferred at 0012;
+historical database remains at 0004. No new broker requests, deployment
+changes or operational authority are authorized by L2C documentation.
