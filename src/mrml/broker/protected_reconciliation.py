@@ -601,6 +601,7 @@ class ProtectedOpenReconciliation:
             attribution_document,
             digest(attribution_document),
             derived.outcome,
+            str(snapshot["transport_outcome"]),
         )
         if recovered is not None:
             return recovered
@@ -890,6 +891,7 @@ class ProtectedOpenReconciliation:
                 attribution_document,
                 attribution_digest,
                 str(outcome),
+                str(snapshot["transport_outcome"]),
             )
             if recovered is not None:
                 return recovered
@@ -906,6 +908,7 @@ class ProtectedOpenReconciliation:
         attribution: str,
         attribution_sha256: str,
         outcome: str,
+        transport_outcome: str,
     ) -> str | None:
         try:
             with self._gate._transaction() as session:
@@ -929,6 +932,7 @@ class ProtectedOpenReconciliation:
                     or row["attribution"] != attribution
                     or row["attribution_sha256"] != attribution_sha256
                     or row["outcome"] != outcome
+                    or row["transport_outcome"] != transport_outcome
                     or (row["transition_id"] is not None) != resolved
                     or (resolved and row["transition_present"] is not True)
                     or row["hold_state"]

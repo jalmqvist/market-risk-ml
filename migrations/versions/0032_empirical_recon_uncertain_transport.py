@@ -2,7 +2,7 @@
 
 from alembic import op
 
-revision = "0032_empirical_recon_uncertain_transport"
+revision = "0032_empirical_recon_uncertain"
 down_revision = "0031_empirical_recon_readback"
 
 
@@ -62,6 +62,31 @@ def upgrade() -> None:
                         OR (ack.id = acknowledgement_id
                             AND ack.kind = 'ACKNOWLEDGEMENT')
                     )$after$
+            );
+            EXECUTE definition;
+        END;
+        $migration$;
+
+        DO $migration$
+        DECLARE definition text;
+        BEGIN
+            SELECT pg_get_functiondef(
+                'mrml_acquisition_api.read_empirical_open_reconciliation(
+                    uuid,uuid,text
+                )'::regprocedure
+            ) INTO STRICT definition;
+            IF strpos(definition, $before$'outcome', r.outcome,$before$) = 0 THEN
+                RAISE EXCEPTION 'Unexpected empirical reconciliation readback';
+            END IF;
+            definition := replace(
+                definition,
+                $before$'outcome', r.outcome,$before$,
+                $after$'outcome', r.outcome,
+                'transport_outcome', (
+                    SELECT dispatch.outcome
+                    FROM mrml_authority.empirical_dispatch_outcomes dispatch
+                    WHERE dispatch.attempt_id = r.attempt_id
+                ),$after$
             );
             EXECUTE definition;
         END;
@@ -251,6 +276,7 @@ def upgrade() -> None:
             IF session_user <> 'mrml_admission_service' THEN
                 RAISE EXCEPTION 'Protected empirical reconciliation service required';
             END IF;
+            PERFORM mrml_authority.require_recovery_transaction(true);
             evidence := mrml_acquisition_api.empirical_reconciliation_context(
                 wanted_attempt, wanted_principal, wanted_account
             );
@@ -279,6 +305,40 @@ def upgrade() -> None:
             IF attribution->>'outcome' IS NULL
                 OR attribution->>'outcome' NOT IN ('abnormal', 'rejected') THEN
                 RAISE EXCEPTION 'Non-success empirical attribution required';
+            END IF;
+            IF attribution->>'outcome' = 'rejected' AND NOT (
+                EXISTS (
+                    SELECT FROM jsonb_array_elements(evidence->'observations') item
+                    WHERE (item->>'canonical')::jsonb->'value'->>'deal_status'
+                            = 'REJECTED'
+                        AND (item->>'canonical')::jsonb
+                            ->'value'->>'definitive_rejection'
+                            = 'true'
+                )
+                AND EXISTS (
+                    SELECT FROM jsonb_array_elements(evidence->'observations') item
+                    WHERE (item->>'canonical')::jsonb->'value'->'positions'
+                            = '[]'::jsonb
+                        AND (item->>'canonical')::jsonb
+                            ->'value'->'working_orders' = '[]'::jsonb
+                )
+            ) THEN
+                RAISE EXCEPTION
+                    'Independent definitive rejection evidence is required';
+            END IF;
+            IF attribution->>'outcome' = 'abnormal'
+                AND attribution->>'deal_id' IS NOT NULL
+                AND NOT EXISTS (
+                    SELECT FROM jsonb_array_elements(evidence->'observations') item
+                    CROSS JOIN LATERAL jsonb_array_elements(
+                        (item->>'canonical')::jsonb->'value'->'positions'
+                    ) position
+                    WHERE position->>'deal_id' = attribution->>'deal_id'
+                        AND (position->>'size')::numeric =
+                            (attribution->>'quantity')::numeric
+                ) THEN
+                RAISE EXCEPTION
+                    'Abnormal attribution differs from independent inventory';
             END IF;
             intent := (evidence->>'intent')::uuid;
             decision := (evidence->>'decision')::uuid;
@@ -377,7 +437,7 @@ def downgrade() -> None:
         );
         ALTER TABLE mrml_authority.empirical_open_reconciliation_results
             DROP CONSTRAINT empirical_open_reconciliation_evidence_shape,
-            ADD CONSTRAINT empirical_open_reconciliation_results_check
+            ADD CONSTRAINT empirical_open_reconciliation_evidence_shape_legacy
             CHECK (
                 (
                     transition_id IS NULL AND successor_revision IS NULL

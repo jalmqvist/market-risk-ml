@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from time import monotonic, sleep
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import psycopg
 from sqlalchemy.orm import Session
@@ -280,9 +280,21 @@ def replay_empirical_gate_evidence(
         exposure_readback,
     )
     intent_id = UUID(snapshot["intent"])
-    confirmation_id = uuid4()
+    attempt_id = str(snapshot["attempt"])
+    confirmation_id = uuid5(
+        NAMESPACE_URL,
+        f"mrml:empirical-open:{attempt_id}:confirmation:{confirmation_read.receipt_id}",
+    )
     acknowledgement_row = (
-        gate.record_transaction(uuid4(), intent_id, acknowledgement, session=session)
+        gate.record_transaction(
+            uuid5(
+                NAMESPACE_URL,
+                f"mrml:empirical-open:{attempt_id}:acknowledgement",
+            ),
+            intent_id,
+            acknowledgement,
+            session=session,
+        )
         if acknowledgement is not None
         else None
     )
@@ -290,19 +302,25 @@ def replay_empirical_gate_evidence(
         confirmation_id, intent_id, confirmation, session=session
     )
     positions_row = gate.record_collection(
-        uuid4(),
+        uuid5(
+            NAMESPACE_URL,
+            f"mrml:empirical-open:{attempt_id}:positions:{position_read.receipt_id}",
+        ),
         positions,
         exposure_readback.positions_collection,
         session=session,
     )
     orders_row = gate.record_collection(
-        uuid4(),
+        uuid5(
+            NAMESPACE_URL,
+            f"mrml:empirical-open:{attempt_id}:orders:{order_read.receipt_id}",
+        ),
         orders,
         exposure_readback.orders_collection,
         session=session,
     )
     assessment = gate.assess_opening(
-        uuid4(),
+        uuid5(NAMESPACE_URL, f"mrml:empirical-open:{attempt_id}:assessment"),
         scope,
         intent_id,
         AssessmentInputs(
@@ -314,7 +332,11 @@ def replay_empirical_gate_evidence(
                 if row is not None
             ),
         ),
-        evaluated_at=datetime.now(UTC),
+        evaluated_at=max(
+            confirmation_read.timing.received_at,
+            position_read.timing.received_at,
+            order_read.timing.received_at,
+        ),
         max_age=timedelta(seconds=30),
         session=session,
     )

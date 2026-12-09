@@ -5,7 +5,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from itertools import chain
@@ -978,17 +978,21 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
         "outcome",
         "commit_mode",
         "transport_outcome",
+        "rejected",
     ),
     [
-        ("0.10", False, "0.00", "0.10", "10711", "expected", None, "acknowledged"),
-        ("0.10", False, "0.01", "0.10", "10711", "expected", "committed", "acknowledged"),
-        ("0.10", False, "0.00", "0.10", "10711", "expected", "aborted", "acknowledged"),
-        ("0.10", False, "0.02", "0.10", "10711", "abnormal", None, "acknowledged"),
-        ("0.05", False, "0.00", "0.05", "10711", "abnormal", None, "acknowledged"),
-        ("0.05", False, "0.00", "0.10", "10711", "abnormal", None, "acknowledged"),
-        ("0.10", True, "0.00", "0.10", "10711", "abnormal", None, "acknowledged"),
-        ("0.10", False, "0.00", "0.10", "10712", "abnormal", None, "acknowledged"),
-        ("0.10", False, "0.00", "0.10", "10711", "expected", None, "lost_response"),
+        ("0.10", False, "0.00", "0.10", "10711", "expected", None, "acknowledged", False),
+        ("0.10", False, "0.01", "0.10", "10711", "expected", "committed", "acknowledged", False),
+        ("0.10", False, "0.00", "0.10", "10711", "expected", "aborted", "acknowledged", False),
+        ("0.10", False, "0.00", "0.10", "10711", "expected", "interrupted", "acknowledged", False),
+        ("0.10", False, "0.00", "0.10", "10711", "expected", "competing", "acknowledged", False),
+        ("0.10", False, "0.02", "0.10", "10711", "abnormal", None, "acknowledged", False),
+        ("0.05", False, "0.00", "0.05", "10711", "abnormal", None, "acknowledged", False),
+        ("0.05", False, "0.00", "0.10", "10711", "abnormal", None, "acknowledged", False),
+        ("0.10", True, "0.00", "0.10", "10711", "abnormal", None, "acknowledged", False),
+        ("0.10", False, "0.00", "0.10", "10712", "abnormal", None, "acknowledged", False),
+        ("0.10", False, "0.00", "0.10", "10711", "expected", None, "lost_response", False),
+        ("0.10", False, "0.00", "0.10", "10711", "rejected", None, "acknowledged", True),
     ],
 )
 def test_empirical_postdispatch_reads_are_durable(
@@ -1003,23 +1007,32 @@ def test_empirical_postdispatch_reads_are_durable(
     outcome,
     commit_mode,
     transport_outcome,
+    rejected,
 ):
     owner, _, config, opening, _, _ = prepared
     principal = next(iter(config.operators.values()))
     presentation = issue(prepared, valid_for=20)
     broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
-    confirmation = {
-        "dealReference": "empirical-open",
-        "dealStatus": "ACCEPTED",
-        "status": "OPEN",
-        "dealId": "booked-mini",
-        "affectedDeals": [{"dealId": "booked-mini", "status": "OPENED"}],
-        "epic": REQUEST_V2.instrument,
-        "direction": "BUY",
-        "size": confirmation_quantity,
-        "level": "10811",
-        "stopLevel": confirmation_stop,
-    }
+    confirmation = (
+        {
+            "dealReference": "empirical-open",
+            "dealStatus": "REJECTED",
+            "reason": "MARKET_CLOSED",
+        }
+        if rejected
+        else {
+            "dealReference": "empirical-open",
+            "dealStatus": "ACCEPTED",
+            "status": "OPEN",
+            "dealId": "booked-mini",
+            "affectedDeals": [{"dealId": "booked-mini", "status": "OPENED"}],
+            "epic": REQUEST_V2.instrument,
+            "direction": "BUY",
+            "size": confirmation_quantity,
+            "level": "10811",
+            "stopLevel": confirmation_stop,
+        }
+    )
     position = {
         "market": {"epic": REQUEST_V2.instrument, "marketStatus": "TRADEABLE"},
         "position": {
@@ -1053,7 +1066,7 @@ def test_empirical_postdispatch_reads_are_durable(
                 confirmation,
                 SESSION_INFO,
                 {"accounts": [account]},
-                {"positions": [position]},
+                {"positions": [] if rejected else [position]},
                 {"workingOrders": []},
                 SESSION_INFO,
             ),
@@ -1091,8 +1104,12 @@ def test_empirical_postdispatch_reads_are_durable(
             ORDER BY recorded_at
         """)
         ).all()
-        assert observations[0]["value"]["deal_id"] == "booked-mini"
-        assert observations[1]["value"]["positions"][0]["deal_id"] == "booked-mini"
+        if rejected:
+            assert observations[0]["value"]["deal_status"] == "REJECTED"
+            assert observations[1]["value"]["positions"] == []
+        else:
+            assert observations[0]["value"]["deal_id"] == "booked-mini"
+            assert observations[1]["value"]["positions"][0]["deal_id"] == "booked-mini"
         attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
     with owner.begin() as db:
         db.execute(
@@ -1117,19 +1134,22 @@ def test_empirical_postdispatch_reads_are_durable(
     assert historical["exposure_pending"] is True
     attributed = historical["attribution"]
     assert attributed.outcome == outcome, attributed.findings
-    assert (attributed.deal_id, attributed.quantity) == (
-        "booked-mini",
-        Decimal(quantity),
-    )
-    assert attributed.account_margin_sek == Decimal("125")
-    assert attributed.reference_level is not None
-    assert (
-        attributed.adverse_deviation
-        == attributed.execution_level - attributed.reference_level
-    )
+    if rejected:
+        assert (attributed.deal_id, attributed.quantity) == (None, None)
+    else:
+        assert (attributed.deal_id, attributed.quantity) == (
+            "booked-mini",
+            Decimal(quantity),
+        )
+        assert attributed.account_margin_sek == Decimal("125")
+        assert attributed.reference_level is not None
+        assert (
+            attributed.adverse_deviation
+            == attributed.execution_level - attributed.reference_level
+        )
     snapshot = replay_inputs["snapshot"]
     action, eligibility = replay_inputs["action"], replay_inputs["eligibility"]
-    if outcome in {"expected", "abnormal"}:
+    if outcome in {"expected", "abnormal", "rejected"}:
         with owner.connect() as db:
             expiry = db.scalar(
                 text("""
@@ -1156,7 +1176,67 @@ def test_empirical_postdispatch_reads_are_durable(
             "INSERT INTO mrml_authority.empirical_open_reconciliation_results "
             "DEFAULT VALUES",
         )
-        if commit_mode is not None:
+        attribution_document = json.dumps(
+            asdict(attributed),
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        if outcome == "expected":
+            with pytest.raises(DBAPIError):
+                with service.begin() as db:
+                    db.execute(
+                        text("""
+                        SELECT mrml_acquisition_api
+                            .record_empirical_open_reconciliation(
+                                :attempt, :principal, :account, :source,
+                                :attribution, :transition, 1, :assessment, :ack,
+                                :confirmation, :positions, :orders, :decided,
+                                :recorded, CAST('[]' AS jsonb), CAST('[]' AS jsonb)
+                            )
+                    """),
+                        {
+                            "attempt": attempt,
+                            "principal": principal,
+                            "account": config.account_id,
+                            "source": snapshot["digest"],
+                            "attribution": attribution_document,
+                            "transition": uuid4(),
+                            "assessment": uuid4(),
+                            "ack": uuid4(),
+                            "confirmation": uuid4(),
+                            "positions": uuid4(),
+                            "orders": uuid4(),
+                            "decided": datetime.now(UTC),
+                            "recorded": datetime.now(UTC),
+                        },
+                    )
+        elif outcome == "abnormal":
+            substituted = asdict(attributed) | {"deal_id": "unrelated-deal"}
+            with pytest.raises(DBAPIError):
+                with service.begin() as db:
+                    db.execute(
+                        text("""
+                        SELECT mrml_acquisition_api
+                            .record_empirical_open_attribution(
+                                :attempt, :principal, :account, :source,
+                                :attribution
+                            )
+                    """),
+                        {
+                            "attempt": attempt,
+                            "principal": principal,
+                            "account": config.account_id,
+                            "source": snapshot["digest"],
+                            "attribution": json.dumps(
+                                substituted,
+                                sort_keys=True,
+                                separators=(",", ":"),
+                                default=str,
+                            ),
+                        },
+                    )
+        if commit_mode in {"committed", "aborted"}:
 
             def identify_reconciliation_write(
                 connection, cursor, statement, parameters, context, executemany
@@ -1177,14 +1257,77 @@ def test_empirical_postdispatch_reads_are_durable(
                 service, "before_cursor_execute", identify_reconciliation_write
             )
             event.listen(service, "commit", lose_commit_acknowledgement)
+        interrupted_counts = None
         try:
-            if commit_mode == "aborted":
+            if commit_mode == "interrupted":
+                with owner.connect() as db:
+                    before_counts = (
+                        db.scalar(text("SELECT count(*) FROM public.broker_observations")),
+                        db.scalar(text("SELECT count(*) FROM public.broker_assessments")),
+                    )
+                original_reconcile = protected._reconcile_empirical_open_replayed
+
+                def interrupt_before_result(*args, **kwargs):
+                    raise ReconciliationRefused("synthetic interruption")
+
+                protected._reconcile_empirical_open_replayed = interrupt_before_result
+                with pytest.raises(
+                    ReconciliationRefused, match="synthetic interruption"
+                ):
+                    protected.reconcile_empirical_open(attempt, peer)
+                protected._reconcile_empirical_open_replayed = original_reconcile
+                with owner.connect() as db:
+                    interrupted_counts = (
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_observations")
+                        ),
+                        db.scalar(text("SELECT count(*) FROM public.broker_assessments")),
+                    )
+                assert interrupted_counts[0] > before_counts[0]
+                assert interrupted_counts[1] == before_counts[1] + 1
+            if commit_mode == "competing":
+                readback_barrier = Barrier(2)
+                peers = [
+                    protected,
+                    ProtectedOpenReconciliation(
+                        service, action.scope, config.operators
+                    ),
+                ]
+                for worker in peers:
+                    original_readback = worker._read_empirical_reconciliation
+
+                    def synchronized_readback(*args, _read=original_readback):
+                        result = _read(*args)
+                        if result is None:
+                            readback_barrier.wait(timeout=10)
+                        return result
+
+                    worker._read_empirical_reconciliation = synchronized_readback
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    results = list(
+                        pool.map(
+                            lambda worker: worker.reconcile_empirical_open(
+                                attempt, peer
+                            ),
+                            peers,
+                        )
+                    )
+                assert results == ["expected", "expected"]
+            elif commit_mode == "aborted":
                 with pytest.raises(
                     ReconciliationRefused, match="could not be verified"
                 ):
                     protected.reconcile_empirical_open(attempt, peer)
             else:
                 assert protected.reconcile_empirical_open(attempt, peer) == outcome
+            if interrupted_counts is not None:
+                with owner.connect() as db:
+                    assert (
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_observations")
+                        ),
+                        db.scalar(text("SELECT count(*) FROM public.broker_assessments")),
+                    ) == interrupted_counts
             with owner.connect() as db:
                 if commit_mode == "aborted":
                     assert (
@@ -1219,7 +1362,8 @@ def test_empirical_postdispatch_reads_are_durable(
                     result = db.execute(
                         text("""
                         SELECT r.outcome, r.deal_id, r.quantity, r.successor_revision,
-                            r.transition_id,
+                            r.transition_id, r.acknowledgement_id,
+                            r.assessment_id,
                             mrml_authority.native_hold_state(r.hold_id) AS hold_state
                         FROM mrml_authority.empirical_open_reconciliation_results r
                         WHERE r.attempt_id = :attempt
@@ -1227,9 +1371,7 @@ def test_empirical_postdispatch_reads_are_durable(
                         {"attempt": attempt},
                     ).one()
                     assert result.outcome == outcome
-                    assert (result.transition_id is not None) == (
-                        outcome == "expected"
-                    )
+                    assert (result.transition_id is not None) == (outcome == "expected")
                     if outcome == "expected":
                         assert tuple(result)[:4] == (
                             "expected",
@@ -1237,15 +1379,31 @@ def test_empirical_postdispatch_reads_are_durable(
                             Decimal("0.10"),
                             1,
                         )
-                    else:
+                    elif outcome == "abnormal":
                         assert tuple(result)[:3] == (
                             "abnormal",
                             "booked-mini",
                             Decimal(quantity),
                         )
+                    else:
+                        assert result.outcome == "rejected"
+                        assert result.deal_id is None and result.quantity is None
                     assert result.hold_state == (
                         "committed" if outcome == "expected" else "pending"
                     )
+                    if outcome == "expected" and transport_outcome != "acknowledged":
+                        assert result.acknowledgement_id is None
+                        assert (
+                            db.scalar(
+                                text("""
+                                SELECT transaction_count
+                                FROM public.broker_assessments
+                                WHERE id = :assessment
+                            """),
+                                {"assessment": result.assessment_id},
+                            )
+                            == 1
+                        )
                     assert (
                         db.scalar(
                             text("SELECT count(*) FROM public.broker_gate_transitions")
