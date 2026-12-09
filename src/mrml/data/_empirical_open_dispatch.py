@@ -66,8 +66,13 @@ class _Continuity:
             not self.wall <= now < self.wall_before
             or not Decimal(str(self.tick)) <= Decimal(str(tick)) < self.tick_before
             or any(
-                abs((now - wall) - timedelta(seconds=tick - earlier))
-                >= APPROVED.timing.elapsed_disagreement
+                abs(
+                    Decimal((now - wall) // timedelta(microseconds=1)).scaleb(-6)
+                    - (Decimal(str(tick)) - Decimal(str(earlier)))
+                )
+                >= Decimal(
+                    APPROVED.timing.elapsed_disagreement // timedelta(microseconds=1)
+                ).scaleb(-6)
                 for wall, earlier in (*self.anchors, (self.wall, self.tick))
             )
         ):
@@ -228,6 +233,8 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
                 verify_worker()
                 self._commit_phase(db, "fence")
             verify_worker()
+            if len(reads) > APPROVED.reconciliation.rolling_reads:
+                raise AcquisitionRefused("Empirical preflight read budget exhausted")
             with self._transaction() as db:
                 self._phase(db, binding, "verify")
                 verify_worker()
@@ -239,8 +246,6 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
             # An additional authenticated session read independently confirms
             # current broker identity and entitlement. Original flat inventory
             # and market evidence keep their original, tighter deadlines.
-            if len(reads) > APPROVED.reconciliation.rolling_reads:
-                raise AcquisitionRefused("Empirical preflight read budget exhausted")
             preflight_started_wall, preflight_started_tick = (
                 datetime.now(UTC),
                 monotonic(),

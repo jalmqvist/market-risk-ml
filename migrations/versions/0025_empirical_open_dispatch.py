@@ -10,6 +10,11 @@ def upgrade() -> None:
     if op.get_context().dialect.name != "postgresql":
         return
     op.execute("""
+        ALTER TABLE mrml_authority.empirical_open_decisions
+            ADD CONSTRAINT uq_empirical_dispatch_decision UNIQUE (
+                scope_id, intent_id, claim_id, id, reservation_id, authorization_id,
+                principal_id, hold_id, original_xid
+            );
         ALTER TABLE mrml_authority.dispatch_attempts
             DROP CONSTRAINT dispatch_actual_authority_disabled,
             DROP CONSTRAINT
@@ -46,9 +51,14 @@ def upgrade() -> None:
                 REFERENCES mrml_authority.approval_principals
                     (scope_id, authorization_id, principal_id),
             ADD CONSTRAINT fk_dispatch_empirical_decision
-                FOREIGN KEY (scope_id, intent_id, claim_id, empirical_decision_id)
-                REFERENCES mrml_authority.empirical_open_decisions
-                    (scope_id, intent_id, claim_id, id);
+                FOREIGN KEY (
+                    scope_id, intent_id, claim_id, empirical_decision_id,
+                    reservation_id, authorization_id, principal_id,
+                    admission_hold_id, admission_xid
+                ) REFERENCES mrml_authority.empirical_open_decisions (
+                    scope_id, intent_id, claim_id, id, reservation_id,
+                    authorization_id, principal_id, hold_id, original_xid
+                );
         ALTER TABLE mrml_authority.dispatch_markers ADD COLUMN
             reserved_reads integer NOT NULL DEFAULT 0 CHECK (reserved_reads IN (0, 1));
         CREATE TABLE mrml_authority.empirical_dispatch_outcomes (
@@ -274,4 +284,6 @@ def downgrade() -> None:
             ADD FOREIGN KEY (scope_id, authorization_id, principal_id)
                 REFERENCES mrml_authority.approval_principals
                     (scope_id, authorization_id, principal_id);
+        ALTER TABLE mrml_authority.empirical_open_decisions
+            DROP CONSTRAINT uq_empirical_dispatch_decision;
     """)

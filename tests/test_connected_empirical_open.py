@@ -401,7 +401,10 @@ def test_gate_change_during_empirical_acquisition(prepared, peer, monkeypatch):
     assert all("/positions/otc" not in call["url"] for call in broker.calls)
 
 
-def test_competing_empirical_workers_create_one_claim(prepared, peer, monkeypatch):
+@pytest.mark.parametrize("connected", [False, True])
+def test_competing_empirical_workers_create_one_claim(
+    prepared, peer, monkeypatch, connected
+):
     owner, _, config, opening, _, _ = prepared
     issue(prepared)
     other_directory = config.state_directory / "competitor"
@@ -412,8 +415,19 @@ def test_competing_empirical_workers_create_one_claim(prepared, peer, monkeypatc
         for _ in configurations
     ]
     ready = Barrier(2)
+    fixture = SyntheticOpenFixture("lost_response", [])
+    base = (
+        ProtectedSyntheticEmpiricalDispatch
+        if connected
+        else ProtectedSyntheticEmpiricalAdmission
+    )
+    if connected:
+        for broker in brokers:
+            broker.responses = chain(
+                broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True})]
+            )
 
-    class Worker(ProtectedSyntheticEmpiricalAdmission):
+    class Worker(base):
         def _commit(self, *args):
             ready.wait(timeout=3)
             return super()._commit(*args)
@@ -430,12 +444,13 @@ def test_competing_empirical_workers_create_one_claim(prepared, peer, monkeypatc
             pool.map(
                 try_admission,
                 [
-                    Worker(settings, source)
+                    Worker(settings, source, *((fixture,) if connected else ()))
                     for settings, source in zip(configurations, brokers, strict=True)
                 ],
             )
         )
     assert sorted(results) == [False, True]
+    assert len(fixture.calls) == int(connected)
     with owner.connect() as db:
         for table in (
             "mrml_authority.native_recovery_holds",
@@ -821,6 +836,63 @@ def test_dispatch_refuses_failed_same_session_preflight(
         assert (
             db.scalar(
                 text("SELECT count(*) FROM mrml_authority.empirical_dispatch_outcomes")
+            )
+            == 0
+        )
+
+
+def test_dispatch_replays_the_readback_document(prepared, peer, monkeypatch):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    fixture = SyntheticOpenFixture("lost_response", [])
+
+    class AlteredReadback(ProtectedSyntheticEmpiricalDispatch):
+        def _phase(self, db, binding, stage, payload=None):
+            value = super()._phase(db, binding, stage, payload)
+            if stage != "verify":
+                return value
+            document = json.loads(value)
+            document["eligibility"]["economics"]["native_reference"] = "1"
+            altered = empirical._canonical(document)
+            binding["admission_marker"]["sha256"] = empirical.digest(altered)
+            return altered
+
+    with pytest.raises(AcquisitionRefused, match="replay refused"):
+        AlteredReadback(config, broker, fixture)._admit(opening.id, peer)
+    with owner.connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM public.execution_claims")) == 1
+        assert (
+            db.scalar(text("SELECT count(*) FROM mrml_authority.dispatch_attempts"))
+            == 0
+        )
+    assert fixture.calls == []
+
+
+def test_dispatch_refuses_exhausted_preflight_budget(prepared, peer, monkeypatch):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    fixture = SyntheticOpenFixture("lost_response", [])
+    # Fault injection models a lifecycle with only seven read slots left.
+    policy = dispatch.APPROVED
+    monkeypatch.setattr(
+        dispatch,
+        "APPROVED",
+        replace(policy, reconciliation=replace(policy.reconciliation, rolling_reads=7)),
+    )
+    with pytest.raises(AcquisitionRefused, match="read budget exhausted"):
+        ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)._admit(
+            opening.id, peer
+        )
+    assert fixture.calls == []
+    assert len(broker.calls) == 8
+    with owner.connect() as db:
+        assert (
+            db.scalar(
+                text(
+                    "SELECT count(*) FROM mrml_authority.empirical_dispatch_preflights"
+                )
             )
             == 0
         )
