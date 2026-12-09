@@ -1002,6 +1002,7 @@ def test_empirical_postdispatch_reads_are_durable(
     commit_mode,
 ):
     owner, _, config, opening, _, _ = prepared
+    principal = next(iter(config.operators.values()))
     presentation = issue(prepared, valid_for=20)
     broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
     confirmation = {
@@ -1234,6 +1235,39 @@ def test_empirical_postdispatch_reads_are_durable(
                         == 1
                     )
             if commit_mode != "aborted":
+                with service.begin() as db:
+                    assert (
+                        db.scalar(
+                            text("""
+                            SELECT mrml_acquisition_api
+                                .read_empirical_open_reconciliation(
+                                    :attempt, :principal, :account
+                                )
+                        """),
+                            {
+                                "attempt": attempt,
+                                "principal": uuid4(),
+                                "account": config.account_id,
+                            },
+                        )
+                        is None
+                    )
+                    assert (
+                        db.scalar(
+                            text("""
+                            SELECT mrml_acquisition_api
+                                .read_empirical_open_reconciliation(
+                                    :attempt, :principal, :account
+                                )
+                        """),
+                            {
+                                "attempt": attempt,
+                                "principal": principal,
+                                "account": "wrong-account",
+                            },
+                        )
+                        is None
+                    )
                 with pytest.raises(
                     ReconciliationRefused,
                     match="Independent protected empirical CLOSE acquisition required",

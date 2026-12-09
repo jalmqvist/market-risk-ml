@@ -41,7 +41,11 @@ from mrml.broker.gate import (
     _full,
 )
 from mrml.broker.gate_models import GateTransitionRow
-from mrml.broker.journal import JournalStorageError, _validate_scope
+from mrml.broker.journal import (
+    _PROTECTED_ACCOUNT_LOCK_SCOPE,
+    JournalStorageError,
+    _validate_scope,
+)
 from mrml.broker.observations import (
     Collection,
     ReplayUnavailable,
@@ -301,6 +305,7 @@ class ProtectedOpenReconciliation:
             account = self._gate._account(session, self._scope)
             if account is None or account.id != scope_id:
                 raise ReconciliationRefused("Protected IG demo scope unavailable")
+            session.info[_PROTECTED_ACCOUNT_LOCK_SCOPE] = scope_id
             yield session, scope_id
 
     def _predecessor(
@@ -599,7 +604,10 @@ class ProtectedOpenReconciliation:
         )
         if recovered is not None:
             return recovered
-        evidence, assessment_id = replay_empirical_gate_evidence(snapshot, self._gate)
+        with self._service_locked(attempt_id, principal_id) as (session, _):
+            evidence, assessment_id = replay_empirical_gate_evidence(
+                snapshot, self._gate, session=session
+            )
         return self._reconcile_empirical_open_replayed(
             attempt_id,
             principal_id,
@@ -905,7 +913,9 @@ class ProtectedOpenReconciliation:
                     )
                 return str(row["outcome"])
         except (JournalStorageError, SQLAlchemyError):
-            return None
+            raise ReconciliationRefused(
+                "Empirical reconciliation readback unavailable"
+            ) from None
 
     def _resolution(
         self,

@@ -377,3 +377,41 @@ with that evidence, CLOSE admission, and CLOSE dispatch are non-goals and
 remain PR #66 prerequisites. The frozen empirical policy, one-shot guarantee,
 rolling read budget, operational barriers, and permanent no-second-OPEN rule
 remain unchanged. No broker requests or deployment changes were made.
+
+### 65D.3 PostgreSQL integration corrections (in progress)
+
+Maintainer L6 verification confirms migration `0030` installs and both F16
+chronology regressions pass, but the first connected reconciliation attempt
+reported restricted-role privilege errors. Migration `0031` replaces protected
+readback with exact scope, account, principal, attempt, intent, decision,
+claim, hold, and source-digest binding, and keeps RLS scope enforcement in the
+read API. A wrong principal or account now returns no result; a database error
+during readback raises a distinct fail-closed refusal instead of being treated
+as an absent result. The admission owner receives only the additional
+column-level SELECT required for exact transition verification. Direct service
+INSERT on the immutable reconciliation-result table remains denied.
+
+F17 review found ambiguous writer comparisons for position and order IDs;
+migration `0031` makes those references positional and unambiguous. For F21,
+provider-neutral successor evidence is now persisted inside a transaction
+opened through the protected service lock API. The journal skips a redundant
+`SELECT FOR UPDATE` only when that same session carries the matching protected
+account-lock scope; ordinary journal callers retain their existing row locks.
+No broad UPDATE grant was added. These changes strengthen R6 and R7; acceptance
+evidence is the connected post-expiry synthetic OPEN reconciliation and exact
+readback under the restricted service role.
+
+Local regression results after these corrections: the focused readback and
+account-lock unit tests pass, with 5 passed and 77 PostgreSQL cases skipped
+across the focused files. The connected empirical OPEN suite remains
+database-dependent and is skipped because `MRML_TEST_ROLE_ADMIN_URL` is
+unavailable. The disposable PostgreSQL 16 maintainer command is:
+
+`MRML_TEST_ROLE_ADMIN_URL=postgresql+psycopg://<role-admin>@<host>:<port>/<database> pytest -q tests/test_connected_empirical_open.py -k empirical_postdispatch_reads_are_durable`
+
+The fixture applies `alembic upgrade head` and runs
+`scripts/postgres/provision_roles.sql` before exercising the test. Then run
+`MRML_TEST_ROLE_ADMIN_URL=postgresql+psycopg://<role-admin>@<host>:<port>/<database> pytest -q tests/test_postgres_roles.py tests/test_protected_reconciliation.py`.
+Migration installation, service-role reconciliation, exact readback, and the
+connected path remain unverified in this environment. No actual broker requests
+or deployment changes were made.
