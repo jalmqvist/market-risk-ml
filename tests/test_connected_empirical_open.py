@@ -977,16 +977,18 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
         "confirmation_stop",
         "outcome",
         "commit_mode",
+        "transport_outcome",
     ),
     [
-        ("0.10", False, "0.00", "0.10", "10711", "expected", None),
-        ("0.10", False, "0.01", "0.10", "10711", "expected", "committed"),
-        ("0.10", False, "0.00", "0.10", "10711", "expected", "aborted"),
-        ("0.10", False, "0.02", "0.10", "10711", "abnormal", None),
-        ("0.05", False, "0.00", "0.05", "10711", "abnormal", None),
-        ("0.05", False, "0.00", "0.10", "10711", "abnormal", None),
-        ("0.10", True, "0.00", "0.10", "10711", "abnormal", None),
-        ("0.10", False, "0.00", "0.10", "10712", "abnormal", None),
+        ("0.10", False, "0.00", "0.10", "10711", "expected", None, "acknowledged"),
+        ("0.10", False, "0.01", "0.10", "10711", "expected", "committed", "acknowledged"),
+        ("0.10", False, "0.00", "0.10", "10711", "expected", "aborted", "acknowledged"),
+        ("0.10", False, "0.02", "0.10", "10711", "abnormal", None, "acknowledged"),
+        ("0.05", False, "0.00", "0.05", "10711", "abnormal", None, "acknowledged"),
+        ("0.05", False, "0.00", "0.10", "10711", "abnormal", None, "acknowledged"),
+        ("0.10", True, "0.00", "0.10", "10711", "abnormal", None, "acknowledged"),
+        ("0.10", False, "0.00", "0.10", "10712", "abnormal", None, "acknowledged"),
+        ("0.10", False, "0.00", "0.10", "10711", "expected", None, "lost_response"),
     ],
 )
 def test_empirical_postdispatch_reads_are_durable(
@@ -1000,6 +1002,7 @@ def test_empirical_postdispatch_reads_are_durable(
     confirmation_stop,
     outcome,
     commit_mode,
+    transport_outcome,
 ):
     owner, _, config, opening, _, _ = prepared
     principal = next(iter(config.operators.values()))
@@ -1056,9 +1059,12 @@ def test_empirical_postdispatch_reads_are_durable(
             ),
         ),
     )
-    fixture = SyntheticOpenFixture(
-        _FixtureReply(200, b'{"dealReference":"empirical-open"}'), []
+    dispatch_reply = (
+        _FixtureReply(200, b'{"dealReference":"empirical-open"}')
+        if transport_outcome == "acknowledged"
+        else transport_outcome
     )
+    fixture = SyntheticOpenFixture(dispatch_reply, [])
     worker = ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)
     worker._admit(opening.id, peer)
     assert fixture.calls == [presentation.wire]
@@ -1123,7 +1129,7 @@ def test_empirical_postdispatch_reads_are_durable(
     )
     snapshot = replay_inputs["snapshot"]
     action, eligibility = replay_inputs["action"], replay_inputs["eligibility"]
-    if outcome == "expected":
+    if outcome in {"expected", "abnormal"}:
         with owner.connect() as db:
             expiry = db.scalar(
                 text("""
@@ -1221,19 +1227,30 @@ def test_empirical_postdispatch_reads_are_durable(
                         {"attempt": attempt},
                     ).one()
                     assert result.outcome == outcome
-                    assert result.transition_id is not None
-                    assert tuple(result)[:4] == (
-                        "expected",
-                        "booked-mini",
-                        Decimal("0.10"),
-                        1,
+                    assert (result.transition_id is not None) == (
+                        outcome == "expected"
                     )
-                    assert result.hold_state == "committed"
+                    if outcome == "expected":
+                        assert tuple(result)[:4] == (
+                            "expected",
+                            "booked-mini",
+                            Decimal("0.10"),
+                            1,
+                        )
+                    else:
+                        assert tuple(result)[:3] == (
+                            "abnormal",
+                            "booked-mini",
+                            Decimal(quantity),
+                        )
+                    assert result.hold_state == (
+                        "committed" if outcome == "expected" else "pending"
+                    )
                     assert (
                         db.scalar(
                             text("SELECT count(*) FROM public.broker_gate_transitions")
                         )
-                        == 1
+                        == (1 if outcome == "expected" else 0)
                     )
             if commit_mode != "aborted":
                 with service.begin() as db:

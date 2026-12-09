@@ -21,6 +21,10 @@ BEGIN
     acquisition_api := EXISTS (
         SELECT FROM public.alembic_version WHERE version_num IN ('0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission', '0018_native_authority', '0019_protected_recovery', '0020_open_reconciliation', '0021_dispatch_attempt', '0022_empirical_demo_policy', '0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
     );
+    acquisition_api := acquisition_api OR EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0032_empirical_recon_uncertain_transport'
+    );
     IF acquisition_api AND NOT EXISTS (
         SELECT FROM pg_namespace
         WHERE nspname = 'mrml_acquisition_api'
@@ -31,6 +35,10 @@ BEGIN
     authority_schema := EXISTS (
         SELECT FROM public.alembic_version
         WHERE version_num IN ('0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission', '0018_native_authority', '0019_protected_recovery', '0020_open_reconciliation', '0021_dispatch_attempt', '0022_empirical_demo_policy', '0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
+    );
+    authority_schema := authority_schema OR EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0032_empirical_recon_uncertain_transport'
     );
     IF authority_schema AND NOT EXISTS (
         SELECT FROM pg_namespace
@@ -50,6 +58,10 @@ BEGIN
     END IF;
     approval_schema := EXISTS (
         SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission', '0018_native_authority', '0019_protected_recovery', '0020_open_reconciliation', '0021_dispatch_attempt', '0022_empirical_demo_policy', '0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
+    );
+    approval_schema := approval_schema OR EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0032_empirical_recon_uncertain_transport'
     );
     IF (SELECT count(*) FROM public.alembic_version) <> 1
         OR (NOT approval_schema AND NOT EXISTS (
@@ -119,7 +131,8 @@ BEGIN
                             to_regprocedure('mrml_acquisition_api.lock_empirical_reconciliation_scope(uuid,uuid,text)'),
                             to_regprocedure('mrml_acquisition_api.empirical_reconciliation_context(uuid,uuid,text)'),
                             to_regprocedure('mrml_acquisition_api.record_empirical_open_reconciliation(uuid,uuid,text,text,text,uuid,integer,uuid,uuid,uuid,uuid,uuid,timestamptz,timestamptz,jsonb,jsonb)'),
-                            to_regprocedure('mrml_acquisition_api.read_empirical_open_reconciliation(uuid,uuid,text)')
+                            to_regprocedure('mrml_acquisition_api.read_empirical_open_reconciliation(uuid,uuid,text)'),
+                            to_regprocedure('mrml_acquisition_api.record_empirical_open_attribution(uuid,uuid,text,text,text)')
                         ), false)
                     )
             ) THEN
@@ -213,6 +226,9 @@ GRANT SELECT ON public.execution_accounts, public.execution_intents TO mrml_issu
 DO $$ BEGIN
     IF EXISTS (
         SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission', '0018_native_authority', '0019_protected_recovery', '0020_open_reconciliation', '0021_dispatch_attempt', '0022_empirical_demo_policy', '0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
+    ) OR EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0032_empirical_recon_uncertain_transport'
     ) THEN
         -- Read-only access supports existing full-close evidence verification.
         GRANT SELECT ON public.execution_approvals, public.execution_claims,
@@ -228,6 +244,9 @@ END $$;
 DO $$ BEGIN
     IF EXISTS (
         SELECT FROM public.alembic_version WHERE version_num IN ('0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission', '0018_native_authority', '0019_protected_recovery', '0020_open_reconciliation', '0021_dispatch_attempt', '0022_empirical_demo_policy', '0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
+    ) OR EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0032_empirical_recon_uncertain_transport'
     ) THEN
         REVOKE ALL ON SCHEMA mrml_acquisition_api
             FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
@@ -269,6 +288,9 @@ END $$;
 DO $$ BEGIN
     IF EXISTS (
         SELECT FROM public.alembic_version WHERE version_num IN ('0015_native_evidence', '0016_approval_policy', '0017_native_admission', '0018_native_authority', '0019_protected_recovery', '0020_open_reconciliation', '0021_dispatch_attempt', '0022_empirical_demo_policy', '0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
+    ) OR EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0032_empirical_recon_uncertain_transport'
     ) THEN
         REVOKE ALL ON mrml_authority.native_evidence
             FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
@@ -291,6 +313,9 @@ END $$;
 DO $$ BEGIN
     IF EXISTS (
         SELECT FROM public.alembic_version WHERE version_num IN ('0016_approval_policy', '0017_native_admission', '0018_native_authority', '0019_protected_recovery', '0020_open_reconciliation', '0021_dispatch_attempt', '0022_empirical_demo_policy', '0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
+    ) OR EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0032_empirical_recon_uncertain_transport'
     ) THEN
         GRANT EXECUTE ON FUNCTION public.mrml_present_approval_policy(text, text),
             public.mrml_issue_approval_v2(
@@ -303,6 +328,9 @@ END $$;
 DO $$ BEGIN
     IF EXISTS (
         SELECT FROM public.alembic_version WHERE version_num IN ('0018_native_authority', '0019_protected_recovery', '0020_open_reconciliation', '0021_dispatch_attempt', '0022_empirical_demo_policy', '0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
+    ) OR EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0032_empirical_recon_uncertain_transport'
     ) THEN
         GRANT UPDATE (id) ON public.execution_accounts TO mrml_admission_owner;
         GRANT EXECUTE ON FUNCTION mrml_authority.lock_account(uuid)
@@ -356,6 +384,9 @@ END $$;
 DO $$ BEGIN
     IF EXISTS (
         SELECT FROM public.alembic_version WHERE version_num IN ('0019_protected_recovery', '0020_open_reconciliation', '0021_dispatch_attempt', '0022_empirical_demo_policy', '0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
+    ) OR EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0032_empirical_recon_uncertain_transport'
     ) THEN
         GRANT SELECT ON mrml_authority.native_recovery_holds, mrml_authority.native_recovery_events
             TO mrml_admission_owner;
@@ -388,6 +419,9 @@ END $$;
 DO $$ BEGIN
     IF EXISTS (
         SELECT FROM public.alembic_version WHERE version_num IN ('0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
+    ) OR EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0032_empirical_recon_uncertain_transport'
     ) THEN
         GRANT EXECUTE ON FUNCTION public.mrml_present_empirical_open(uuid, text, text),
             public.mrml_issue_empirical_open(uuid, text, text, uuid, uuid, uuid, text,
@@ -400,6 +434,9 @@ END $$;
 DO $$ BEGIN
     IF EXISTS (
         SELECT FROM public.alembic_version WHERE version_num IN ('0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
+    ) OR EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0032_empirical_recon_uncertain_transport'
     ) THEN
         GRANT SELECT ON mrml_authority.empirical_open_approvals,
             mrml_authority.empirical_open_decisions,
@@ -429,6 +466,9 @@ END $$;
 DO $$ BEGIN
     IF EXISTS (
         SELECT FROM public.alembic_version WHERE version_num IN ('0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
+    ) OR EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0032_empirical_recon_uncertain_transport'
     ) THEN
         GRANT SELECT, INSERT ON mrml_authority.dispatch_attempts,
             mrml_authority.dispatch_markers, mrml_authority.empirical_dispatch_preflights,
@@ -445,6 +485,9 @@ DO $$ BEGIN
     IF EXISTS (
         SELECT FROM public.alembic_version
         WHERE version_num IN ('0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
+    ) OR EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0032_empirical_recon_uncertain_transport'
     ) THEN
         GRANT SELECT, INSERT ON mrml_authority.empirical_reconciliation_reads
             TO mrml_admission_owner;
@@ -478,6 +521,9 @@ DO $$ BEGIN
         WHERE version_num IN (
             '0030_empirical_recon_service', '0031_empirical_recon_readback'
         )
+    ) OR EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0032_empirical_recon_uncertain_transport'
     ) THEN
         DO $rls$
         DECLARE relation_name text; scope_column text;
@@ -592,6 +638,9 @@ DO $$ BEGIN
                 uuid,uuid,text,text,text,uuid,integer,uuid,uuid,uuid,uuid,uuid,
                 timestamptz,timestamptz,jsonb,jsonb
             ),
+            mrml_acquisition_api.record_empirical_open_attribution(
+                uuid,uuid,text,text,text
+            ),
             mrml_acquisition_api.read_empirical_open_reconciliation(uuid,uuid,text)
             TO mrml_admission_service;
         ALTER FUNCTION
@@ -611,6 +660,9 @@ DO $$ BEGIN
         ALTER FUNCTION mrml_acquisition_api.record_empirical_open_reconciliation(
             uuid,uuid,text,text,text,uuid,integer,uuid,uuid,uuid,uuid,uuid,
             timestamptz,timestamptz,jsonb,jsonb
+        ) OWNER TO mrml_admission_owner;
+        ALTER FUNCTION mrml_acquisition_api.record_empirical_open_attribution(
+            uuid,uuid,text,text,text
         ) OWNER TO mrml_admission_owner;
         ALTER FUNCTION mrml_acquisition_api.read_empirical_open_reconciliation(
             uuid,uuid,text

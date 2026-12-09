@@ -583,8 +583,8 @@ class ProtectedOpenReconciliation:
             snapshot["document"], snapshot["digest"], expected_action=action
         )
         derived = _replay_attribution(snapshot, action, eligibility)
-        if derived.outcome != "expected":
-            raise ReconciliationRefused("Expected empirical OPEN attribution required")
+        if derived.outcome == "unresolved":
+            raise ReconciliationRefused("Terminal empirical OPEN attribution required")
         attribution_document = json.dumps(
             asdict(derived),
             sort_keys=True,
@@ -684,10 +684,12 @@ class ProtectedOpenReconciliation:
                         raise ReconciliationRefused(
                             "Conflicting empirical reconciliation replay"
                         )
+                    resolved = outcome == "expected"
                     if (
-                        existing["transition_id"] is None
-                        or existing["transition_present"] is not True
-                        or existing["hold_state"] != "committed"
+                        (existing["transition_id"] is not None) != resolved
+                        or (resolved and existing["transition_present"] is not True)
+                        or existing["hold_state"]
+                        != ("committed" if resolved else "pending")
                     ):
                         raise ReconciliationRefused(
                             "Empirical reconciliation readback conflicts"
@@ -711,7 +713,10 @@ class ProtectedOpenReconciliation:
                     binding is None
                     or binding["digest"] != source_sha256
                     or binding["hold_state"] != "pending"
-                    or binding["transport_outcome"] != "acknowledged"
+                    or (
+                        binding["transport_outcome"] != "acknowledged"
+                        and evidence.acknowledgement is not None
+                    )
                     or binding["purpose"] != "connected-synthetic"
                     or binding["evidence_lane"] != "connected-synthetic"
                     or binding["unresolved_holds"] != 1
@@ -722,14 +727,28 @@ class ProtectedOpenReconciliation:
                     raise ReconciliationRefused(
                         "Exact empirical OPEN recovery hold unavailable"
                     )
-                if not (
-                    evidence.acknowledgement is not None
-                    and evidence.confirmation is not None
-                    and evidence.exposure is not None
-                ):
+                if evidence.confirmation is None or evidence.exposure is None:
                     raise ReconciliationRefused(
                         "Complete empirical terminal evidence required"
                     )
+                if outcome in {"abnormal", "rejected"}:
+                    session.execute(
+                        text("""
+                        SELECT mrml_acquisition_api
+                            .record_empirical_open_attribution(
+                                :attempt, :principal, :account, :source,
+                                :attribution
+                            )
+                    """),
+                        {
+                            "attempt": attempt_id,
+                            "principal": principal_id,
+                            "account": self._scope.account_id,
+                            "source": source_sha256,
+                            "attribution": attribution_document,
+                        },
+                    )
+                    return str(outcome)
                 if outcome in {"expected", "abnormal"} and deal_id is not None:
                     positions = evidence.exposure.positions.positions
                     matching = [row for row in positions if row.deal_id == deal_id]
@@ -789,9 +808,9 @@ class ProtectedOpenReconciliation:
                                     resolution.assessment.inputs.transaction_ids
                                 )
                             }
-                            if (
-                                evidence.acknowledgement not in facts
-                                or evidence.confirmation not in facts
+                            if evidence.confirmation not in facts or (
+                                evidence.acknowledgement is not None
+                                and evidence.acknowledgement not in facts
                             ):
                                 resolution = None
                         if (
@@ -840,7 +859,11 @@ class ProtectedOpenReconciliation:
                                     "transition": transition.id,
                                     "revision": transition.revision,
                                     "assessment": assessment_id,
-                                    "ack": facts[evidence.acknowledgement],
+                                    "ack": (
+                                        facts[evidence.acknowledgement]
+                                        if evidence.acknowledgement is not None
+                                        else None
+                                    ),
                                     "confirmation": facts[evidence.confirmation],
                                     "positions": transition.positions_id,
                                     "orders": transition.orders_id,
@@ -900,13 +923,16 @@ class ProtectedOpenReconciliation:
                 )
                 if row is None:
                     return None
+                resolved = outcome == "expected"
                 if (
                     row["source_sha256"] != source_sha256
                     or row["attribution"] != attribution
                     or row["attribution_sha256"] != attribution_sha256
                     or row["outcome"] != outcome
-                    or row["transition_present"] is not True
-                    or row["hold_state"] != "committed"
+                    or (row["transition_id"] is not None) != resolved
+                    or (resolved and row["transition_present"] is not True)
+                    or row["hold_state"]
+                    != ("committed" if resolved else "pending")
                 ):
                     raise ReconciliationRefused(
                         "Conflicting empirical reconciliation readback"

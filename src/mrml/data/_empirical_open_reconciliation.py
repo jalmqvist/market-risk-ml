@@ -208,16 +208,18 @@ def replay_empirical_gate_evidence(
     confirmation_value = _decode(confirmation_document["value"], IGConfirmation)
     exposure = _decode(inventory_document["value"], IGNativeExposure)
     scope = action.scope
-    acknowledgement_at = datetime.fromisoformat(snapshot["outcome_recorded_at"])
-    acknowledgement = Acknowledgement(
-        Provenance(
-            f"{snapshot['attempt']}-dispatch-ack",
-            scope,
-            acknowledgement_at,
-            "connected-synthetic-dispatch",
-        ),
-        snapshot["reference"],
-    )
+    acknowledgement = None
+    if snapshot["transport_outcome"] == "acknowledged":
+        acknowledgement_at = datetime.fromisoformat(snapshot["outcome_recorded_at"])
+        acknowledgement = Acknowledgement(
+            Provenance(
+                f"{snapshot['attempt']}-dispatch-ack",
+                scope,
+                acknowledgement_at,
+                "connected-synthetic-dispatch",
+            ),
+            snapshot["reference"],
+        )
     confirmation = confirmation_evidence(
         confirmation_value,
         Provenance(
@@ -278,9 +280,11 @@ def replay_empirical_gate_evidence(
         exposure_readback,
     )
     intent_id = UUID(snapshot["intent"])
-    acknowledgement_id, confirmation_id = uuid4(), uuid4()
-    acknowledgement_row = gate.record_transaction(
-        acknowledgement_id, intent_id, acknowledgement, session=session
+    confirmation_id = uuid4()
+    acknowledgement_row = (
+        gate.record_transaction(uuid4(), intent_id, acknowledgement, session=session)
+        if acknowledgement is not None
+        else None
     )
     confirmation_row = gate.record_transaction(
         confirmation_id, intent_id, confirmation, session=session
@@ -304,7 +308,11 @@ def replay_empirical_gate_evidence(
         AssessmentInputs(
             positions_row.id,
             orders_row.id,
-            (acknowledgement_row.id, confirmation_row.id),
+            tuple(
+                row.id
+                for row in (acknowledgement_row, confirmation_row)
+                if row is not None
+            ),
         ),
         evaluated_at=datetime.now(UTC),
         max_age=timedelta(seconds=30),
