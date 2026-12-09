@@ -284,6 +284,18 @@ eight cases because `MRML_TEST_ROLE_ADMIN_URL` is unavailable; no disposable
 PostgreSQL operation was attempted. Migration execution, connected test
 results, and final acceptance remain pending established CI on the pushed head.
 
+The push workflow for `fd0feab4958d2fd82655e269f85c1da0c872431a`
+(`48383993334`) ended `action_required` without jobs or logs, and the PR
+reported zero check runs at that head. It therefore supplies no PostgreSQL or
+test result. Maintainer-side verification must use the disposable PostgreSQL
+16 cluster and run:
+
+```text
+MRML_TEST_ROLE_ADMIN_URL=<disposable-admin-url> pytest -q tests/test_connected_empirical_open.py -k empirical_postdispatch_reads_are_durable
+MRML_TEST_ROLE_ADMIN_URL=<disposable-admin-url> pytest -q tests/test_protected_reconciliation.py tests/test_account_gate.py
+MRML_TEST_ROLE_ADMIN_URL=<disposable-admin-url> MRML_TEST_POSTGRES_URL=<disposable-test-url> pytest -q
+```
+
 This implementation strengthens R7 and establishes only the structural
 predecessor portion of R8. Implementation verification, maintainer deployment
 acceptance, and operational acceptance remain separate checkpoints. PR #65
