@@ -367,6 +367,9 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
             "establish_empirical_hold(uuid,uuid,uuid,uuid,xid8,integer,jsonb)",
             "inspect_empirical_hold(uuid,uuid,jsonb)",
             "empirical_dispatch_phase(jsonb,text,jsonb)",
+            "empirical_reconciliation_snapshot(uuid,uuid,text)",
+            "record_empirical_reconciliation_observation(uuid,uuid,text,uuid,text)",
+            "reserve_empirical_reconciliation_read(uuid,uuid,text,uuid,text)",
             "write_empirical_open(uuid,text,timestamp with time zone)",
         }
         assert not conn.scalar(

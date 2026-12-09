@@ -164,3 +164,44 @@ attribute exposure or resolve the account gate.
 successor replay and structural full CLOSE. Actual empirical execution
 requires separate authorization, real protected session provenance and review
 of bounded mutation I/O before B3.
+
+## 65D development checkpoint
+
+This checkpoint starts from `eadad0d2655ebabbf2b7940635d6ce93053a2709`.
+F4 now checks the complete original offset envelope across the authenticated
+session, acquisition and evaluation anchors, native observation brackets and
+the physical request transcript. The extrema extend over subsequent dispatch
+samples and preflight brackets. The regression rejects an exact 100 ms
+cumulative spread even when the successive and evaluation-relative differences
+stay under 100 ms. Original exclusive deadlines remain intact.
+
+Migration `0026_empirical_open_read_budget` adds restricted historical
+inspection and immutable read reservations and observations. Historical replay
+uses the exact consumed approval, protected decision and evidence, attempt,
+marker and preflight. It has no broker or mutation interface and can inspect
+a retired policy or a missing transport outcome. The normal synthetic path
+retires the mutation continuation before confirmation and separate
+account-wide readback. The positive collection test reads one confirmation
+and five independent inventory and session responses, for 14 lifecycle GETs
+plus one authentication. It invokes only the original synthetic OPEN mutation.
+
+The durable preflight timestamp is a conservative confirmation-window anchor.
+It precedes the earliest permitted mutation and cannot be changed by a
+replacement process. PostgreSQL reserves read credits before I/O, counts
+acquisition and preflight requests, and enforces the rolling 20-read budget,
+five confirmation credits and two-second confirmation spacing. The protected
+worker uses the original bounded window and checks whole confirmation read
+duration. Abandoned credits remain counted. This checkpoint limits the
+synthetic collection procedure to that original window and supplies no
+late-window broker recovery authorization.
+
+This work strengthens R5 and R6 and supplies protected source evidence for R7.
+Actual exposure attribution, execution deviation and booked-margin comparison,
+protected successor gate replay, supported hold resolution, and structural
+full CLOSE eligibility are still pending. Historical inspection of a
+committed attempt does not authorize dispatch or extend the polling window.
+The admission and dispatch markers remain in place. The complete synthetic
+OPEN lifecycle has not reached acceptance. The frozen policy and normal
+operational barriers remain in effect. Actual B3 requires separate
+authorization, verified broker provenance, and an approved mutation
+transport policy.

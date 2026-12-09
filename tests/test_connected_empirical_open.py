@@ -5,6 +5,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from itertools import chain
 from threading import Barrier, Event
 from uuid import uuid4
@@ -41,6 +42,10 @@ from mrml.data._empirical_open_capture import (
 from mrml.data._empirical_open_dispatch import (
     ProtectedSyntheticEmpiricalDispatch,
     SyntheticOpenFixture,
+)
+from mrml.data._empirical_open_reconciliation import (
+    HistoricalEmpiricalOpen,
+    ProtectedSyntheticEmpiricalOpenReads,
 )
 from mrml.data._ig_dispatch import _FixtureReply
 from mrml.data.ig_empirical_policy import CANONICAL, SHA256
@@ -896,3 +901,118 @@ def test_dispatch_refuses_exhausted_preflight_budget(prepared, peer, monkeypatch
             )
             == 0
         )
+
+
+def test_dispatch_clock_preserves_cumulative_offset_envelope():
+    origin = datetime(2026, 12, 9, tzinfo=UTC)
+    clock = dispatch._Continuity(
+        origin,
+        100.0,
+        origin + timedelta(seconds=3),
+        Decimal("103"),
+        ((origin - timedelta(milliseconds=60), 100.0),),
+    )
+    clock.observe(origin + timedelta(milliseconds=230), 100.2)
+    # This point is only 10ms from the previous check and 40ms from the
+    # evaluation anchor, but is exactly 100ms from the original low offset.
+    with pytest.raises(AcquisitionRefused, match="clock or deadline"):
+        clock.observe(origin + timedelta(milliseconds=440), 100.4)
+
+
+def test_empirical_postdispatch_reads_are_durable(prepared, peer, monkeypatch):
+    owner, _, config, opening, _, _ = prepared
+    presentation = issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    confirmation = {
+        "dealReference": "empirical-open",
+        "dealStatus": "ACCEPTED",
+        "status": "OPEN",
+        "dealId": "booked-mini",
+        "affectedDeals": [{"dealId": "booked-mini", "status": "OPENED"}],
+        "epic": REQUEST_V2.instrument,
+        "direction": "BUY",
+        "size": "0.10",
+        "level": "10811",
+        "stopLevel": "10711",
+    }
+    position = {
+        "market": {"epic": REQUEST_V2.instrument, "marketStatus": "TRADEABLE"},
+        "position": {
+            "dealId": "booked-mini",
+            "dealReference": "empirical-open",
+            "size": "0.10",
+            "direction": "BUY",
+            "level": "10811",
+            "stopLevel": "10711",
+            "controlledRisk": False,
+        },
+    }
+    account = {
+        "accountId": config.account_id,
+        "currency": "SEK",
+        "status": "ENABLED",
+        "accountType": "CFD",
+        "balance": {"balance": 2000, "available": 1875, "deposit": 125},
+    }
+    broker.responses = chain(
+        broker.responses,
+        map(
+            Stream,
+            (
+                {**SESSION_INFO, "dealingEnabled": True},
+                confirmation,
+                SESSION_INFO,
+                {"accounts": [account]},
+                {"positions": [position]},
+                {"workingOrders": []},
+                SESSION_INFO,
+            ),
+        ),
+    )
+    fixture = SyntheticOpenFixture(
+        _FixtureReply(200, b'{"dealReference":"empirical-open"}'), []
+    )
+    worker = ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)
+    worker._admit(opening.id, peer)
+    assert fixture.calls == [presentation.wire]
+    assert len(broker.calls) == 15
+    with owner.connect() as db:
+        receipts = db.scalars(
+            text("""
+            SELECT kind FROM mrml_authority.empirical_reconciliation_reads
+            ORDER BY reserved_at
+        """)
+        ).all()
+        assert receipts == [
+            "confirmation",
+            "session",
+            "accounts",
+            "positions",
+            "working_orders",
+            "session",
+        ]
+        observations = db.scalars(
+            text("""
+            SELECT canonical::jsonb
+            FROM mrml_authority.empirical_reconciliation_observations
+            ORDER BY recorded_at
+        """)
+        ).all()
+        assert observations[0]["value"]["deal_id"] == "booked-mini"
+        assert observations[1]["value"]["positions"][0]["deal_id"] == "booked-mini"
+        attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
+    with owner.begin() as db:
+        db.execute(
+            text("""
+            UPDATE mrml_authority.mini_policy_approvals
+            SET retired_at = clock_timestamp() WHERE policy_id = :policy
+        """),
+            {"policy": presentation.policy_id},
+        )
+    historical = HistoricalEmpiricalOpen(config).inspect(attempt, peer)
+    assert historical["reference"] == "empirical-open"
+    assert historical["exposure_pending"] is True
+    replacement = ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        replacement._admit(opening.id, peer)
+    assert len(fixture.calls) == 1

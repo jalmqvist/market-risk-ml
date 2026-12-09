@@ -578,6 +578,10 @@ class IGClient:
     ) -> IGConfirmation:
         validate_deal_reference(deal_reference)
         self._verify_lookup_account(account_id)
+        return self._read_confirmation(deal_reference)
+
+    def _read_confirmation(self, deal_reference: str) -> IGConfirmation:
+        validate_deal_reference(deal_reference)
         payload = self._broker_request(
             f"/confirms/{deal_reference}", 1, not_found="error.confirms.deal-not-found"
         )

@@ -1,7 +1,7 @@
 """Protected read-only bridge from empirical approval to native eligibility."""
 
 import socket
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -240,10 +240,18 @@ class _ReadOnlySyntheticSession:
         self._source = source
         self.reads: list[_PhysicalRead] = []
         self.preflight_enabled = False
+        self.reserve_reconciliation: Callable[[str], tuple[str, UUID]] | None = None
 
     def request(self, method: str, url: str, **kwargs: Any) -> Any:
         index = len(self.reads)
-        if index == len(self._routes) and self.preflight_enabled:
+        request = uuid4()
+        if index > len(self._routes) and self.reserve_reconciliation is not None:
+            if method != "GET" or not url.startswith(DEMO_GATEWAY + "/"):
+                raise AcquisitionRefused("Empirical reconciliation is read-only")
+            path = url.removeprefix(DEMO_GATEWAY)
+            kind, request = self.reserve_reconciliation(path)
+            expected_method = "GET"
+        elif index == len(self._routes) and self.preflight_enabled:
             kind, expected_method, path = ("preflight", "GET", "/session")
         elif index < len(self._routes):
             kind, expected_method, path = self._routes[index]
@@ -256,7 +264,6 @@ class _ReadOnlySyntheticSession:
             kind == "quote" and version != "4"
         ):
             raise AcquisitionRefused("Synthetic market version refused")
-        request = uuid4()
         started_at, started_tick = datetime.now(UTC), monotonic()
         response = self._source.request(method, url, **kwargs)
         timing = IGReadTiming(started_at, datetime.now(UTC), started_tick, monotonic())

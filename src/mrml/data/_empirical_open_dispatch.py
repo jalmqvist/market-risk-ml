@@ -3,13 +3,13 @@
 import hashlib
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from threading import current_thread
 from time import monotonic
 from typing import Any, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -59,25 +59,46 @@ class _Continuity:
     wall_before: datetime
     tick_before: Decimal
     anchors: tuple[tuple[datetime, float], ...]
+    _origin: datetime = field(init=False)
+    _minimum: Decimal = field(init=False)
+    _maximum: Decimal = field(init=False)
 
-    def check(self) -> None:
-        now, tick = datetime.now(UTC), monotonic()
+    def __post_init__(self) -> None:
+        self._origin = self.wall
+        offsets = [
+            self._offset(wall, tick)
+            for wall, tick in (*self.anchors, (self.wall, self.tick))
+        ]
+        self._minimum, self._maximum = min(offsets), max(offsets)
+        self._check_width(self._minimum, self._maximum)
+
+    def _offset(self, wall: datetime, tick: float) -> Decimal:
+        return Decimal((wall - self._origin) // timedelta(microseconds=1)).scaleb(
+            -6
+        ) - Decimal(str(tick))
+
+    @staticmethod
+    def _check_width(minimum: Decimal, maximum: Decimal) -> None:
+        tolerance = Decimal(
+            APPROVED.timing.elapsed_disagreement // timedelta(microseconds=1)
+        ).scaleb(-6)
+        if maximum - minimum >= tolerance:
+            raise AcquisitionRefused("Original empirical clock or deadline refused")
+
+    def observe(self, wall: datetime, tick: float) -> None:
         if (
-            not self.wall <= now < self.wall_before
+            not self.wall <= wall < self.wall_before
             or not Decimal(str(self.tick)) <= Decimal(str(tick)) < self.tick_before
-            or any(
-                abs(
-                    Decimal((now - wall) // timedelta(microseconds=1)).scaleb(-6)
-                    - (Decimal(str(tick)) - Decimal(str(earlier)))
-                )
-                >= Decimal(
-                    APPROVED.timing.elapsed_disagreement // timedelta(microseconds=1)
-                ).scaleb(-6)
-                for wall, earlier in (*self.anchors, (self.wall, self.tick))
-            )
         ):
             raise AcquisitionRefused("Original empirical clock or deadline refused")
-        self.wall, self.tick = now, tick
+        offset = self._offset(wall, tick)
+        minimum, maximum = min(self._minimum, offset), max(self._maximum, offset)
+        self._check_width(minimum, maximum)
+        self._minimum, self._maximum = minimum, maximum
+        self.wall, self.tick = wall, tick
+
+    def check(self) -> None:
+        self.observe(datetime.now(UTC), monotonic())
 
 
 class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
@@ -142,6 +163,14 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
         if live is not assessment.capture.session:
             raise AcquisitionRefused("Original authenticated session required")
         process, thread = os.getpid(), current_thread()
+        transport = cast(_ReadOnlySyntheticSession, client._session)
+        reads = tuple(transport.reads)
+        capture = assessment.capture
+        brackets = (
+            capture.acquisition,
+            *(binding.timing for binding in capture.observations),
+            *(read.timing for read in reads),
+        )
         clock = _Continuity(
             now,
             tick,
@@ -149,11 +178,14 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
             receipt.monotonic_before,
             (
                 (live.authenticated_at, live.authenticated_tick),
-                (
-                    assessment.capture.acquisition.started_at,
-                    assessment.capture.acquisition.started_tick,
+                *(
+                    point
+                    for frame in brackets
+                    for point in (
+                        (frame.started_at, frame.started_tick),
+                        (frame.received_at, frame.received_tick),
+                    )
                 ),
-                (now, tick),
             ),
         )
 
@@ -176,8 +208,6 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
         )
         if wire.digest != receipt.action.wire_sha256:
             raise AcquisitionRefused("Exact approved wire unavailable")
-        transport = cast(_ReadOnlySyntheticSession, client._session)
-        reads = tuple(transport.reads)
         attempt, worker = uuid4(), uuid4()
         directory = self._config.state_directory
         info = directory.lstat()
@@ -257,8 +287,11 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
                 confirm_client=True,
                 require_dealing=True,
             )
-            verify_worker()
             preflight = transport.reads[-1]
+            clock.observe(preflight_started_wall, preflight_started_tick)
+            clock.observe(preflight.timing.started_at, preflight.timing.started_tick)
+            clock.observe(preflight.timing.received_at, preflight.timing.received_tick)
+            verify_worker()
             if currency != "SEK" or (
                 preflight.kind != "preflight"
                 or monotonic() - preflight_started_tick
@@ -307,6 +340,12 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
                 reply = self._mutation._invoke(wire)
                 self._phase(db, binding, "outcome", self._outcome(reply, wire))
                 self._commit_phase(db, "outcome")
+        # From this point the live session can only be used for reconciliation.
+        self._continuation = None
+        self._after_dispatch(attempt, UUID(marker["principal"]), client)
+
+    def _after_dispatch(self, attempt: UUID, principal: UUID, client: IGClient) -> None:
+        """End the default dispatch checkpoint without reading broker evidence."""
 
     def _commit_phase(self, db: psycopg.Connection, stage: str) -> None:
         try:
