@@ -1,10 +1,9 @@
 """Protected read-only bridge from empirical approval to native eligibility."""
 
-import json
 import socket
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from time import monotonic
@@ -23,6 +22,15 @@ from mrml.data._admission_recovery import (
     _locked_directory,
     _locked_marker,
     establish_pending,
+)
+from mrml.data._empirical_open_evidence import (
+    PhysicalRead as _PhysicalRead,
+)
+from mrml.data._empirical_open_evidence import (
+    canonical as _canonical,
+)
+from mrml.data._empirical_open_evidence import (
+    replay_empirical_open,
 )
 from mrml.data.ig import (
     DEMO_GATEWAY,
@@ -214,14 +222,6 @@ class _SyntheticResponses(Protocol):
     def request(self, method: str, url: str, **kwargs: Any) -> Any: ...
 
 
-@dataclass(frozen=True)
-class _PhysicalRead:
-    kind: str
-    request_id: UUID
-    receipt_id: UUID
-    timing: IGReadTiming
-
-
 class _ReadOnlySyntheticSession:
     """An ordered test response source with no default HTTP implementation."""
 
@@ -239,12 +239,16 @@ class _ReadOnlySyntheticSession:
     def __init__(self, source: _SyntheticResponses) -> None:
         self._source = source
         self.reads: list[_PhysicalRead] = []
+        self.preflight_enabled = False
 
     def request(self, method: str, url: str, **kwargs: Any) -> Any:
         index = len(self.reads)
-        if index >= len(self._routes):
+        if index == len(self._routes) and self.preflight_enabled:
+            kind, expected_method, path = ("preflight", "GET", "/session")
+        elif index < len(self._routes):
+            kind, expected_method, path = self._routes[index]
+        else:
             raise AcquisitionRefused("Unexpected repeat or excess synthetic read")
-        kind, expected_method, path = self._routes[index]
         if (method, url) != (expected_method, DEMO_GATEWAY + path):
             raise AcquisitionRefused("Synthetic acquisition route refused")
         version = kwargs["headers"]["VERSION"]
@@ -276,21 +280,6 @@ class _ReadOnlySyntheticSession:
         return {read.kind: read.receipt_id for read in self.reads}
 
 
-def _canonical(value: Any) -> str:
-    def encode(item: Any) -> Any:
-        if is_dataclass(item):
-            return {field.name: getattr(item, field.name) for field in fields(item)}
-        if isinstance(item, (datetime, Decimal, UUID)):
-            return str(item)
-        if isinstance(item, timedelta):
-            return item // timedelta(microseconds=1)
-        raise TypeError("Unsupported empirical evidence")
-
-    return json.dumps(
-        value, default=encode, sort_keys=True, separators=(",", ":"), allow_nan=False
-    )
-
-
 @dataclass(frozen=True, repr=False)
 class _AcknowledgedEmpiricalAdmission:
     decision: UUID
@@ -317,6 +306,16 @@ class ProtectedSyntheticEmpiricalAdmission(ProtectedEmpiricalOpenCapture):
     ) -> None:
         super().__init__(config)
         self._responses = responses
+        self._continuation: (
+            tuple[
+                _AcknowledgedEmpiricalAdmission,
+                IGClient,
+                EmpiricalOpenAssessment,
+                datetime,
+                float,
+            ]
+            | None
+        ) = None
 
     def _capture_receipts(self, client: IGClient) -> dict[str, UUID]:
         transport = cast(_ReadOnlySyntheticSession, client._session)
@@ -364,7 +363,11 @@ class ProtectedSyntheticEmpiricalAdmission(ProtectedEmpiricalOpenCapture):
                         raise AcquisitionRefused(
                             "Empirical admission expired after commit"
                         )
-                    self._after_admission(receipt, client)
+                    self._continuation = (receipt, client, assessment, now, tick)
+                    try:
+                        self._after_admission(receipt, client)
+                    finally:
+                        self._continuation = None
         except (OSError, psycopg.Error, IGError, RequestException):
             raise AcquisitionRefused(
                 "Protected empirical admission unavailable"
@@ -454,7 +457,10 @@ class ProtectedSyntheticEmpiricalAdmission(ProtectedEmpiricalOpenCapture):
                     "acquisition",
                 )
             }
+            info = self._config.state_directory.lstat()
             manifest = {
+                "state_device": info.st_dev,
+                "state_inode": info.st_ino,
                 **{k: str(v) for k, v in ids.items()},
                 "scope": str(assessment.scope_id),
                 "intent": str(assessment.intent_id),
@@ -468,6 +474,7 @@ class ProtectedSyntheticEmpiricalAdmission(ProtectedEmpiricalOpenCapture):
             document = _canonical(
                 {
                     "manifest": manifest,
+                    "contract": "protected-empirical-open-v1",
                     "purpose": "BOUNDED_DEMO_LIFECYCLE",
                     "lane": "connected-synthetic",
                     "evaluator": "mini-empirical-eligibility-v1",
@@ -485,6 +492,13 @@ class ProtectedSyntheticEmpiricalAdmission(ProtectedEmpiricalOpenCapture):
                     "database_before": assessment.action.expires_at,
                     "eligibility": result,
                 }
+            )
+            replay_empirical_open(
+                document,
+                digest(document),
+                expected_action=assessment.action,
+                capture=assessment.capture,
+                reads=physical_reads,
             )
             hold_context = manifest | {"sha256": digest(document)}
             establish_pending(self._pending, hold_context)

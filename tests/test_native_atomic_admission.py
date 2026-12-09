@@ -753,6 +753,7 @@ def test_scoped_api_denials_and_backing_privileges(rehearsal):
                     "establish_empirical_hold",
                     "write_empirical_open",
                     "inspect_empirical_hold",
+                    "empirical_dispatch_phase",
                 )
             )
             assert not conn.scalar(

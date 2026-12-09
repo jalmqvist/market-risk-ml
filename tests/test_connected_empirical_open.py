@@ -5,12 +5,15 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from itertools import chain
 from threading import Barrier, Event
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
+from test_ig_demo_execution_evidence import SESSION_INFO
+from test_ig_h1_range import Stream
 from test_ig_mini_risk import native_v2_payload
 from test_operational_admission import commit
 from test_postgres_roles import assert_denied, isolated_db  # noqa: F401
@@ -29,11 +32,17 @@ from mrml.broker.mini_policy_admin import (
     publish_empirical_policy,
 )
 from mrml.data import _empirical_open_capture as empirical
+from mrml.data import _empirical_open_dispatch as dispatch
 from mrml.data._admission_recovery import AdmissionRecoveryPending
 from mrml.data._empirical_open_capture import (
     ProtectedEmpiricalOpenCapture,
     ProtectedSyntheticEmpiricalAdmission,
 )
+from mrml.data._empirical_open_dispatch import (
+    ProtectedSyntheticEmpiricalDispatch,
+    SyntheticOpenFixture,
+)
+from mrml.data._ig_dispatch import _FixtureReply
 from mrml.data.ig_empirical_policy import CANONICAL, SHA256
 from mrml.data.protected_acquisition import (
     AcquisitionRefused,
@@ -42,10 +51,15 @@ from mrml.data.protected_acquisition import (
 
 
 @pytest.fixture
-def prepared(native_db):
+def prepared(native_db, request):
     owner, url, _, _, _, _, config = native_db
     opening = commit(
-        GateJournal(owner), replace(REQUEST_V2, request_reference="empirical-open")
+        GateJournal(owner),
+        replace(
+            REQUEST_V2,
+            request_reference="empirical-open",
+            side=getattr(request, "param", "BUY"),
+        ),
     )
     scope = Scope("IG", "demo", config.account_id)
     with owner.begin() as conn:
@@ -338,6 +352,9 @@ def test_empirical_writer_refuses_mismatched_evidence(
         return encode(serialized)
 
     monkeypatch.setattr(empirical, "_canonical", substitute)
+    # This regression exercises the database guard in isolation. Separate
+    # connected tests exercise the earlier deterministic replay boundary.
+    monkeypatch.setattr(empirical, "replay_empirical_open", lambda *a, **kw: None)
     worker = ProtectedSyntheticEmpiricalAdmission(config, broker)
     with pytest.raises(AcquisitionRefused, match="admission unavailable"):
         worker._admit(opening.id, peer)
@@ -510,3 +527,300 @@ def test_consumed_open_has_no_replacement_approval(prepared, peer, monkeypatch):
                 db, presentation, presentation.started_at + timedelta(seconds=90)
             )
     assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+@pytest.mark.parametrize("prepared", ["BUY", "SELL"], indirect=True)
+def test_connected_open_dispatch(prepared, peer, monkeypatch):
+    owner, _, config, opening, _, _ = prepared
+    presentation = issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True})]
+    )
+    mutation = SyntheticOpenFixture(
+        _FixtureReply(200, b'{"dealReference":"empirical-open"}'), []
+    )
+
+    ProtectedSyntheticEmpiricalDispatch(config, broker, mutation)._admit(
+        opening.id, peer
+    )
+    assert mutation.calls == [presentation.wire]
+    assert len(broker.calls) == 9
+    assert (config.state_directory / f"dispatch-{opening.id}.json").exists()
+    with owner.connect() as db:
+        row = db.execute(
+            text("""
+            SELECT a.wire_sha256, a.purpose, m.reserved_reads, o.outcome,
+                o.acknowledgement
+            FROM mrml_authority.dispatch_attempts a
+            JOIN mrml_authority.dispatch_markers m ON m.attempt_id = a.id
+            JOIN mrml_authority.empirical_dispatch_outcomes o ON o.attempt_id = a.id
+            JOIN mrml_authority.empirical_open_decisions d
+                ON d.id = a.empirical_decision_id AND d.original_xid = a.admission_xid
+        """)
+        ).one()
+        assert tuple(row) == (
+            presentation.wire.digest,
+            "connected-synthetic",
+            1,
+            "acknowledged",
+            "empirical-open",
+        )
+        assert (
+            db.scalar(text("SELECT count(*) FROM public.broker_gate_transitions")) == 0
+        )
+
+
+@pytest.mark.parametrize("stage", ["fence", "marker"])
+@pytest.mark.parametrize("committed", [True, False])
+def test_empirical_dispatch_write_acknowledgement_loss(
+    prepared, peer, monkeypatch, stage, committed
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    fixture = SyntheticOpenFixture("lost_response", [])
+
+    class Worker(ProtectedSyntheticEmpiricalDispatch):
+        def _dispatch_commit(self, db, current):
+            if current == stage:
+                db.execute("COMMIT" if committed else "ROLLBACK")
+                raise OSError("synthetic commit acknowledgement loss")
+            super()._dispatch_commit(db, current)
+
+    with pytest.raises(AdmissionRecoveryPending, match=stage):
+        Worker(config, broker, fixture)._admit(opening.id, peer)
+    with owner.connect() as db:
+        scope = db.scalar(text("SELECT id FROM public.execution_accounts"))
+        assert db.scalar(
+            text("SELECT count(*) FROM mrml_authority.dispatch_attempts")
+        ) == (1 if stage == "marker" or committed else 0)
+        assert db.scalar(
+            text("SELECT count(*) FROM mrml_authority.dispatch_markers")
+        ) == (1 if stage == "marker" and committed else 0)
+    assert (config.state_directory / f"dispatch-{opening.id}.json").exists()
+    replacement = Worker(config, broker, fixture)
+    assert replacement._inspect_admission(scope, peer) == "committed"
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        replacement._admit(opening.id, peer)
+    alternate = config.state_directory / "alternate"
+    alternate.mkdir(mode=0o700)
+    with pytest.raises(AcquisitionRefused):
+        Worker(replace(config, state_directory=alternate), broker, fixture)._admit(
+            opening.id, peer
+        )
+    assert fixture.calls == []
+
+
+@pytest.mark.parametrize(
+    ("response", "outcome"),
+    [
+        ("refused", "refused"),
+        ("timeout", "timeout"),
+        ("lost_response", "lost_response"),
+        (_FixtureReply(200, b"not-json"), "malformed"),
+        (_FixtureReply(200, b'{"dealReference":"wrong"}'), "reference_mismatch"),
+    ],
+)
+def test_empirical_dispatch_records_one_transport_outcome(
+    prepared, peer, monkeypatch, response, outcome
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True})]
+    )
+    fixture = SyntheticOpenFixture(response, [])
+    worker = ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)
+    worker._admit(opening.id, peer)
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        worker._admit(opening.id, peer)
+    assert len(fixture.calls) == 1
+    with owner.connect() as db:
+        assert (
+            db.scalar(
+                text("SELECT outcome FROM mrml_authority.empirical_dispatch_outcomes")
+            )
+            == outcome
+        )
+
+
+@pytest.mark.parametrize(
+    ("path", "replacement"),
+    [
+        (("capture", "exposure", "account", "balances", "available"), "4000"),
+        (("capture", "quote", "v4_quote", "price_ladder", 0, "bid"), "1"),
+        (("capture", "observations", 2, "timing", "started_tick"), 1.0),
+        (("eligibility", "required_sek"), "9"),
+        (("eligibility", "monotonic_before"), "999999999"),
+        (("eligibility", "refusals"), [["different", "risk"]]),
+    ],
+)
+def test_empirical_replay_refuses_consistent_digests(
+    prepared, peer, monkeypatch, path, replacement
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    fixture = SyntheticOpenFixture("lost_response", [])
+    encode = empirical._canonical
+
+    def substitute(document):
+        serialized = json.loads(encode(document))
+        parent = serialized
+        for key in path[:-1]:
+            parent = parent[key]
+        parent[path[-1]] = replacement
+        return encode(serialized)
+
+    monkeypatch.setattr(empirical, "_canonical", substitute)
+    worker = ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)
+    with pytest.raises(AcquisitionRefused, match="replay refused"):
+        worker._admit(opening.id, peer)
+    assert fixture.calls == []
+    with owner.connect() as db:
+        assert (
+            db.scalar(text("SELECT count(*) FROM mrml_authority.dispatch_attempts"))
+            == 0
+        )
+
+
+@pytest.mark.parametrize(
+    ("stage", "fences", "markers", "invocations"),
+    [
+        ("fence", 0, 0, 0),
+        ("mark", 1, 0, 0),
+        ("preflight", 1, 1, 0),
+        ("outcome", 1, 1, 1),
+    ],
+)
+def test_empirical_dispatch_worker_interruption(
+    prepared, peer, monkeypatch, stage, fences, markers, invocations
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True})]
+    )
+    fixture = SyntheticOpenFixture("lost_response", [])
+
+    class Interrupted(ProtectedSyntheticEmpiricalDispatch):
+        def _phase(self, db, binding, current, payload=None):
+            if current == stage:
+                raise RuntimeError("synthetic process interruption")
+            return super()._phase(db, binding, current, payload)
+
+    with pytest.raises(RuntimeError, match="process interruption"):
+        Interrupted(config, broker, fixture)._admit(opening.id, peer)
+    with owner.connect() as db:
+        for table, count in (
+            ("dispatch_attempts", fences),
+            ("dispatch_markers", markers),
+            ("empirical_dispatch_outcomes", 0),
+        ):
+            assert (
+                db.scalar(text(f"SELECT count(*) FROM mrml_authority.{table}")) == count
+            )
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)._admit(
+            opening.id, peer
+        )
+    assert (config.state_directory / f"dispatch-{opening.id}.json").exists()
+    assert len(fixture.calls) == invocations
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "decision",
+        "admission_xid",
+        "claim",
+        "reservation",
+        "attestation",
+        "acquisition",
+        "hold",
+        "session",
+        "scope",
+        "principal",
+        "approval",
+        "policy",
+        "fingerprint",
+        "wire",
+    ],
+)
+def test_dispatch_refuses_inexact_durable_chain(prepared, peer, monkeypatch, invalid):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    fixture = SyntheticOpenFixture("lost_response", [])
+
+    class Substituted(ProtectedSyntheticEmpiricalDispatch):
+        def _phase(self, db, binding, stage, payload=None):
+            if stage == "verify":
+                binding = binding | {
+                    invalid: "0" if invalid == "admission_xid" else str(uuid4())
+                }
+            return super()._phase(db, binding, stage, payload)
+
+    with pytest.raises(AcquisitionRefused):
+        Substituted(config, broker, fixture)._admit(opening.id, peer)
+    assert fixture.calls == []
+    with owner.connect() as db:
+        assert (
+            db.scalar(text("SELECT count(*) FROM mrml_authority.dispatch_attempts"))
+            == 0
+        )
+
+
+@pytest.mark.parametrize("shift", [-1.0, 0.2])
+def test_dispatch_blocks_clock_regression_and_elapsed_disagreement(
+    prepared, peer, monkeypatch, shift
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    fixture = SyntheticOpenFixture("lost_response", [])
+    monkeypatch.setattr(dispatch, "monotonic", lambda: time.monotonic() + shift)
+    with pytest.raises(AcquisitionRefused, match="clock or deadline"):
+        ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)._admit(
+            opening.id, peer
+        )
+    with owner.connect() as db:
+        assert (
+            db.scalar(text("SELECT count(*) FROM mrml_authority.dispatch_attempts"))
+            == 0
+        )
+    assert fixture.calls == []
+
+
+@pytest.mark.parametrize("updates", [{"dealingEnabled": False}, {"accountId": "wrong"}])
+def test_dispatch_refuses_failed_same_session_preflight(
+    prepared, peer, monkeypatch, updates
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True, **updates})]
+    )
+    fixture = SyntheticOpenFixture("lost_response", [])
+    with pytest.raises(AcquisitionRefused):
+        ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)._admit(
+            opening.id, peer
+        )
+    assert fixture.calls == []
+    with owner.connect() as db:
+        assert (
+            db.scalar(
+                text("SELECT reserved_reads FROM mrml_authority.dispatch_markers")
+            )
+            == 1
+        )
+        assert (
+            db.scalar(
+                text("SELECT count(*) FROM mrml_authority.empirical_dispatch_outcomes")
+            )
+            == 0
+        )

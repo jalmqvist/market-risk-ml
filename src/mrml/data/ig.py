@@ -768,7 +768,12 @@ class IGClient:
         )
 
     def _check_execution_session(
-        self, account_id: str, session: IGSessionObservation, *, confirm_client: bool
+        self,
+        account_id: str,
+        session: IGSessionObservation,
+        *,
+        confirm_client: bool,
+        require_dealing: bool = False,
     ) -> str:
         payload = self._broker_request(
             "/session", 1, params={"fetchSessionTokens": "false"}
@@ -779,6 +784,7 @@ class IGClient:
             or self._active_account_id != account_id
             or payload.get("accountId") != account_id
             or (confirm_client and payload.get("clientId") != self._client_id)
+            or (require_dealing and payload.get("dealingEnabled") is not True)
             or not isinstance(currency, str)
             or re.fullmatch(r"[A-Z]{3}", currency) is None
         ):

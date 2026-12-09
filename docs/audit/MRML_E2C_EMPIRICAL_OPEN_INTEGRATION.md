@@ -100,3 +100,67 @@ budgets, independent reconciliation, successor gate replay and structural
 CLOSE eligibility. B3 still requires separate maintainer authorization and
 protected actual broker evidence. Maintainer deployment and normal operational
 acceptance remain separate from this synthetic verification.
+
+## 65C connected synthetic dispatch
+
+65C starts from `f7e1abbc9c79463df6e149ce7fea2d2140802942` and strengthens
+R1–R6. The versioned `protected-empirical-open-v1` decoder verifies canonical
+bytes, SHA-256, native types, complete physical request and receipt identities,
+sequential wall and monotonic brackets, and the shared v4 quote and FX response.
+The protected service replays the reviewed evaluator using the stored original
+anchors, compares the full result including economics, conversion, refusals
+and deadlines, and checks the physical transcript against the original live
+worker before admission and again during dispatch. PostgreSQL verifies the
+exact held decision, consumption, scoped claim and reservation, active policy
+and principal, evidence digest, session, gate and original wall deadline. The
+database does not duplicate the evaluator's quantitative calculations.
+Historical diagnostic canonical evidence uses its existing format. A 65B
+document without the new replay contract cannot authorize 65C dispatch.
+
+Migration `0025_empirical_open_dispatch` connects the shared attempt and marker
+tables to consumed empirical OPEN authority. It leaves the isolated rehearsal
+with its original approval bindings and keeps actual authority disabled. The
+protected service uses a scoped phase routine owned by the existing admission
+owner, with no direct authority-table grants to the login role. No deployment
+inventory or installation was activated.
+
+The sole continuation is scoped to the original synchronous post-COMMIT call
+and authenticated client. The private directory's device and inode are bound
+in the original admission hold. Under the account lock the worker verifies
+that hold and durably creates an exclusive ownership file with the shared
+file and directory fsync helper. It keeps both the ownership and admission
+markers through refusal, commit uncertainty, and success. Positive fence and
+separate marker acknowledgements are required. The server verifies their exact
+transaction identities on subsequent phases. Readback remains historical.
+The worker checks the same wall and monotonic deadlines and original elapsed
+agreement at each protected phase. These checks do not establish broker UTC
+accuracy.
+
+The final preflight uses one additional authenticated GET on the same
+synthetic session. It verifies broker-reported account, client, currency and
+dealing entitlement. The earlier market, enabled account and flat exposure
+evidence remain subject to the original evaluator deadlines. The client
+never reauthenticates, and the fresh session read cannot extend any deadline.
+Admission retains one authentication, seven acquisition GETs and their exact
+chronology. The pre-send marker reserves one further GET before the read, and
+the committed preflight records its exact receipt and scope. The successful
+path uses eight GETs in the rolling 60-second window, excluding authentication.
+Complete durable polling and budget reconstruction are deferred to 65D.
+
+The final account lock covers exact authority verification and the in-memory
+invocation. The bounded mutation fixture accepts a preloaded response and
+records the frozen method, URL, headers and body. It has no runnable HTTP
+callback or real transport. The database work uses finite statement, lock and
+idle-in-transaction timeouts. The additional read occurs outside the database
+lock and retains the original worker continuity and reviewed request deadline.
+No broker mutation timeout has been approved for B3. A transport response is
+recorded as acknowledgement, definitive synthetic refusal, timeout, lost
+response, malformed response, reference mismatch or unknown. Response status
+and digest exclude raw response secrets. A missing outcome after an invocation
+leaves the marker and hold as unresolved. A matching acknowledgement does not
+attribute exposure or resolve the account gate.
+
+65D must link this outcome to protected confirmation, independent attribution,
+successor replay and structural full CLOSE. Actual empirical execution
+requires separate authorization, real protected session provenance and review
+of bounded mutation I/O before B3.
