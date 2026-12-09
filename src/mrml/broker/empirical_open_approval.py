@@ -1,0 +1,85 @@
+"""Independent issuer projection for the protected empirical OPEN lane."""
+
+from dataclasses import dataclass
+from datetime import datetime
+from uuid import UUID
+
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
+
+from mrml.broker.approval import ApprovalRefused
+from mrml.broker.evidence import Scope
+from mrml.data._ig_dispatch import _freeze_request, _FrozenRequest
+
+
+@dataclass(frozen=True, repr=False)
+class EmpiricalOpenPresentation:
+    intent_id: UUID
+    scope_id: UUID
+    authorization_id: UUID
+    principal_id: UUID
+    policy_id: UUID
+    policy_digest: str
+    operator: str
+    wire: _FrozenRequest
+    started_at: datetime
+
+    @property
+    def effective_terms(self) -> str:
+        """Render the actual request body, including FILL_OR_KILL and stop units."""
+        return self.wire.body.decode("ascii")
+
+
+def present_empirical_open(
+    db: Connection, scope: Scope, intent: UUID, operator: str
+) -> EmpiricalOpenPresentation:
+    row = db.execute(
+        text("""
+            SELECT p.*, statement_timestamp() AS started_at
+            FROM public.mrml_present_empirical_open(:intent, :account, :operator) p
+        """),
+        {"intent": intent, "account": scope.account_id, "operator": operator},
+    ).one_or_none()
+    if row is None or row.approved_at > row.started_at:
+        raise ApprovalRefused("Empirical OPEN presentation unavailable")
+    wire = _freeze_request(scope, scope.account_id, row.canonical, row.fingerprint)
+    if wire.digest != row.wire_digest:
+        raise ApprovalRefused("Protected and rendered OPEN wire digests differ")
+    return EmpiricalOpenPresentation(
+        intent,
+        row.scope_id,
+        row.authorization_id,
+        row.principal_id,
+        row.policy_id,
+        row.policy_digest,
+        operator,
+        wire,
+        row.started_at,
+    )
+
+
+def issue_empirical_open(
+    db: Connection, presentation: EmpiricalOpenPresentation, expires_at: datetime
+) -> datetime:
+    """Issue after independent confirmation using a caller-owned transaction."""
+    issued: datetime = db.execute(
+        text("""
+            SELECT public.mrml_issue_empirical_open(
+                :intent, :account, :operator, :authorization, :principal,
+                :policy, :digest, :wire, :started, :expiry
+            )
+        """),
+        {
+            "intent": presentation.intent_id,
+            "account": presentation.wire.scope.account_id,
+            "operator": presentation.operator,
+            "authorization": presentation.authorization_id,
+            "principal": presentation.principal_id,
+            "policy": presentation.policy_id,
+            "digest": presentation.policy_digest,
+            "wire": presentation.wire.digest,
+            "started": presentation.started_at,
+            "expiry": expires_at,
+        },
+    ).scalar_one()
+    return issued
