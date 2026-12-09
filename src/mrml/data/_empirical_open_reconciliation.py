@@ -4,7 +4,7 @@ import json
 import socket
 from datetime import UTC, datetime, timedelta
 from time import monotonic, sleep
-from typing import Any, cast
+from typing import Any
 from uuid import UUID, uuid4
 
 import psycopg
@@ -82,7 +82,9 @@ class ProtectedSyntheticEmpiricalOpenReads(ProtectedSyntheticEmpiricalDispatch):
             "/positions": "positions",
             "/workingorders": "working_orders",
         }
-        transport = cast(_ReadOnlySyntheticSession, client._session)
+        transport = client._session
+        if type(transport) is not _ReadOnlySyntheticSession:
+            raise AcquisitionRefused("Synthetic reconciliation transport required")
         account = self._config.account_id
         rules = APPROVED.reconciliation
         before = (
