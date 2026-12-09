@@ -10,6 +10,7 @@ from itertools import chain
 from threading import Barrier, Event
 from uuid import uuid4
 
+import psycopg
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
@@ -1015,4 +1016,52 @@ def test_empirical_postdispatch_reads_are_durable(prepared, peer, monkeypatch):
     replacement = ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)
     with pytest.raises(AcquisitionWriteUnconfirmed):
         replacement._admit(opening.id, peer)
+    assert len(fixture.calls) == 1
+
+
+def test_empirical_read_budget_survives_new_service_connections(
+    prepared, peer, monkeypatch
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True})]
+    )
+    fixture = SyntheticOpenFixture("lost_response", [])
+    ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)._admit(
+        opening.id, peer
+    )
+    with owner.connect() as db:
+        attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
+    principal = next(iter(config.operators.values()))
+    reserve = (
+        "SELECT mrml_acquisition_api.reserve_empirical_reconciliation_read"
+        "(%s,%s,%s,%s,%s)"
+    )
+
+    def acquire(kind):
+        with psycopg.connect(config.database_dsn, autocommit=True) as db:
+            db.execute("SET synchronous_commit = on")
+            db.execute(reserve, (attempt, principal, config.account_id, uuid4(), kind))
+
+    acquire("confirmation")
+    with pytest.raises(psycopg.Error, match="read budget refused"):
+        acquire("confirmation")
+    # Credits committed without an observed response still consume the shared
+    # budget. Authentication is excluded, and the original eight GETs count.
+    for _ in range(11):
+        acquire("accounts")
+    with pytest.raises(psycopg.Error, match="read budget refused"):
+        acquire("accounts")
+    with owner.connect() as db:
+        assert (
+            db.scalar(
+                text("""
+            SELECT count(*) FROM mrml_authority.empirical_reconciliation_reads
+        """)
+            )
+            == 12
+        )
+    assert len(broker.calls) == 9
     assert len(fixture.calls) == 1
