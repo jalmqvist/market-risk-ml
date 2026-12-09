@@ -5,16 +5,18 @@ no broker client or service endpoint. All protected reads and writes require
 the database owner of the rehearsal database.
 """
 
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import text
 from sqlalchemy.engine import Engine, RowMapping
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from mrml.broker.approval import _clock, _verified_request
@@ -27,6 +29,7 @@ from mrml.broker.evidence import (
     WorkingOrderRead,
 )
 from mrml.broker.gate import (
+    POLICY,
     Blocker,
     GateEvidenceError,
     GateJournal,
@@ -36,11 +39,16 @@ from mrml.broker.gate import (
     _fresh,
     _full,
 )
-from mrml.broker.journal import _validate_scope
-from mrml.broker.observations import Collection, ReplayUnavailable, StoredObservation
+from mrml.broker.gate_models import GateTransitionRow
+from mrml.broker.journal import JournalStorageError, _validate_scope
+from mrml.broker.observations import (
+    Collection,
+    ReplayUnavailable,
+    StoredObservation,
+)
 from mrml.broker.operational_admission import _approval, _normalized_exposure_window
 from mrml.data.ig_eurusd_mini import MINI
-from mrml.data.protected_native_evidence import restricted_intent
+from mrml.data.protected_native_evidence import digest, restricted_intent
 
 
 class ReconciliationRefused(ValueError):
@@ -274,6 +282,19 @@ class ProtectedOpenReconciliation:
                 ON (c.scope_id, c.intent_id, c.id, c.native_decision_id)
                 = (d.scope_id, d.intent_id, d.claim_id, d.id)
             WHERE d.id = :decision AND d.scope_id = :scope AND c.claim_number = 1
+            UNION ALL
+            SELECT d.intent_id, d.claim_id, d.reservation_id, a.fingerprint,
+                d.gate_revision, d.decided_at, d.expires_at, a.policy_id,
+                a.policy_digest
+            FROM mrml_authority.empirical_open_decisions d
+            JOIN mrml_authority.dispatch_attempts a
+                ON (a.scope_id, a.empirical_decision_id, a.claim_id,
+                    a.reservation_id) =
+                   (d.scope_id, d.id, d.claim_id, d.reservation_id)
+            JOIN public.execution_claims c
+                ON (c.scope_id, c.intent_id, c.id, c.empirical_decision_id)
+                = (d.scope_id, d.intent_id, d.claim_id, d.id)
+            WHERE d.id = :decision AND d.scope_id = :scope AND c.claim_number = 1
         """),
                 {"scope": scope_id, "decision": decision_id},
             )
@@ -360,7 +381,14 @@ class ProtectedOpenReconciliation:
         row = (
             session.execute(
                 text("""
-            SELECT * FROM mrml_authority.synthetic_open_attempts
+            SELECT id, scope_id, intent_id, decision_id, claim_id,
+                request_sha256, request_reference, recorded_at
+            FROM mrml_authority.synthetic_open_attempts
+            WHERE scope_id = :scope AND id = :id
+            UNION ALL
+            SELECT id, scope_id, intent_id, empirical_decision_id, claim_id,
+                fingerprint, broker_reference, recorded_at
+            FROM mrml_authority.dispatch_attempts
             WHERE scope_id = :scope AND id = :id
         """),
                 {"scope": scope_id, "id": attempt_id},
@@ -469,6 +497,426 @@ class ProtectedOpenReconciliation:
             )
             return outcome
 
+    def reconcile_empirical_open(
+        self,
+        attempt_id: UUID,
+        source_sha256: str,
+        attribution: dict[str, object],
+        evidence: OpeningReadback,
+        assessment_id: UUID | None = None,
+    ) -> str:
+        """Persist replayed empirical attribution and its protected gate successor."""
+        outcome = attribution.get("outcome")
+        if outcome not in {"expected", "abnormal", "rejected"}:
+            raise ReconciliationRefused("Terminal empirical attribution required")
+        if len(source_sha256) != 64 or any(
+            character not in "0123456789abcdef" for character in source_sha256
+        ):
+            raise ReconciliationRefused("Empirical source digest refused")
+        attribution_document = json.dumps(
+            attribution,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+            default=str,
+        )
+        attribution_digest = digest(attribution_document)
+        deal_id = attribution.get("deal_id")
+        quantity_value = attribution.get("quantity")
+        quantity = Decimal(str(quantity_value)) if quantity_value is not None else None
+        if outcome == "expected" and (
+            not isinstance(deal_id, str)
+            or quantity != Decimal("0.10")
+            or attribution.get("findings") not in (None, [], ())
+            or assessment_id is None
+        ):
+            raise ReconciliationRefused(
+                "Expected empirical OPEN terms and gate assessment required"
+            )
+        if outcome == "abnormal" and (
+            deal_id is not None and not isinstance(deal_id, str)
+        ):
+            raise ReconciliationRefused("Abnormal empirical attribution refused")
+
+        try:
+            with self._locked() as (session, scope_id):
+                attempt = self._attempt(session, scope_id, attempt_id)
+                existing = (
+                    session.execute(
+                        text("""
+                    SELECT * FROM mrml_authority.empirical_open_reconciliation_results
+                    WHERE scope_id = :scope AND attempt_id = :attempt
+                """),
+                        {"scope": scope_id, "attempt": attempt_id},
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+                if existing is not None:
+                    if (
+                        existing.source_sha256 != source_sha256
+                        or existing.attribution != attribution_document
+                        or existing.attribution_sha256 != attribution_digest
+                        or existing.outcome != outcome
+                    ):
+                        raise ReconciliationRefused(
+                            "Conflicting empirical reconciliation replay"
+                        )
+                    if (
+                        existing.transition_id is not None
+                        and session.scalar(
+                            text("""
+                        SELECT EXISTS (
+                            SELECT FROM public.broker_gate_transitions g
+                            WHERE g.id = :transition AND g.scope_id = :scope
+                                AND g.revision = :revision
+                                AND g.reason = 'OPENING_RESOLVED'
+                                AND g.assessment_id = :assessment
+                                AND g.positions_id = :positions
+                                AND g.orders_id = :orders
+                        ) AND mrml_authority.native_hold_state(:hold) = 'committed'
+                    """),
+                            {
+                                "transition": existing.transition_id,
+                                "scope": scope_id,
+                                "revision": existing.successor_revision,
+                                "assessment": existing.assessment_id,
+                                "positions": existing.positions_id,
+                                "orders": existing.orders_id,
+                                "hold": existing.hold_id,
+                            },
+                        )
+                        is not True
+                    ):
+                        raise ReconciliationRefused(
+                            "Empirical reconciliation readback conflicts"
+                        )
+                    return str(existing.outcome)
+
+                at = _clock(session)
+                binding = (
+                    session.execute(
+                        text("""
+                    SELECT d.id AS decision_id, d.claim_id, d.hold_id,
+                        d.original_xid::text AS original_xid, d.gate_revision,
+                        d.decided_at, d.expires_at, d.principal_id,
+                        e.digest AS admission_digest, h.request_context,
+                        mrml_authority.native_hold_state(h.id) AS hold_state,
+                        outcome.outcome AS dispatch_outcome
+                    FROM mrml_authority.empirical_open_decisions d
+                    JOIN mrml_authority.dispatch_attempts a
+                        ON (a.scope_id, a.empirical_decision_id, a.id,
+                            a.intent_id, a.claim_id, a.admission_hold_id,
+                            a.admission_xid) =
+                           (d.scope_id, d.id, :attempt, d.intent_id, d.claim_id,
+                            d.hold_id, d.original_xid)
+                    JOIN mrml_authority.empirical_open_evidence e
+                        ON (e.scope_id, e.id, e.hold_id, e.original_xid) =
+                           (d.scope_id, d.acquisition_id, d.hold_id, d.original_xid)
+                    JOIN mrml_authority.native_recovery_holds h
+                        ON (h.scope_id, h.id, h.original_xid) =
+                           (d.scope_id, d.hold_id, d.original_xid)
+                    JOIN mrml_authority.empirical_dispatch_outcomes outcome
+                        ON outcome.attempt_id = a.id
+                    WHERE d.scope_id = :scope AND d.id = :decision
+                        AND a.purpose = 'connected-synthetic'
+                        AND d.evidence_lane = 'connected-synthetic'
+                        AND d.purpose = 'BOUNDED_DEMO_LIFECYCLE'
+                """),
+                        {
+                            "scope": scope_id,
+                            "attempt": attempt_id,
+                            "decision": attempt.decision_id,
+                        },
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+                if (
+                    binding is None
+                    or binding.admission_digest != source_sha256
+                    or binding.hold_state != "pending"
+                    or binding.dispatch_outcome != "acknowledged"
+                    or not binding.decided_at <= at < binding.expires_at
+                    or binding.request_context["decision"] != str(binding.decision_id)
+                    or binding.request_context["claim"] != str(binding.claim_id)
+                    or binding.request_context["intent"] != str(attempt.intent_id)
+                    or session.scalar(
+                        text("""
+                        SELECT count(*) FROM mrml_authority.native_recovery_holds h
+                        WHERE h.scope_id = :scope
+                            AND mrml_authority.native_hold_state(h.id) <> 'cleared'
+                    """),
+                        {"scope": scope_id},
+                    )
+                    != 1
+                ):
+                    raise ReconciliationRefused(
+                        "Exact empirical OPEN recovery hold unavailable"
+                    )
+                if not (
+                    evidence.acknowledgement is not None
+                    and evidence.confirmation is not None
+                    and evidence.exposure is not None
+                ):
+                    raise ReconciliationRefused(
+                        "Complete empirical terminal evidence required"
+                    )
+                if outcome in {"expected", "abnormal"} and deal_id is not None:
+                    positions = evidence.exposure.positions.positions
+                    matching = [row for row in positions if row.deal_id == deal_id]
+                    if (
+                        len(matching) != 1
+                        or quantity != matching[0].quantity
+                        or evidence.confirmation.transaction_deal_id != deal_id
+                        or evidence.confirmation.outcome != "ACCEPTED"
+                    ):
+                        raise ReconciliationRefused(
+                            "Empirical attribution and independent readback differ"
+                        )
+
+                transition = None
+                resolution = None
+                gate_state = None
+                if outcome in {"expected", "abnormal"} and assessment_id is not None:
+                    gate_state = self._gate._recover(session, self._scope, scope_id, at)
+                    claim = gate_state.latest_claim
+                    if (
+                        claim is not None
+                        and len(gate_state.claims) == 1
+                        and gate_state.outstanding_claims == gate_state.claims
+                        and claim.id == binding.claim_id
+                        and gate_state.revision == binding.gate_revision
+                        and gate_state.latest_assessment is not None
+                        and gate_state.latest_assessment.id == assessment_id
+                        and gate_state.positions is not None
+                        and gate_state.orders is not None
+                        and len(gate_state.latest_assessment.inputs.transaction_ids)
+                        == 2
+                        and evidence.exposure.matches(
+                            gate_state.positions, gate_state.orders
+                        )
+                    ):
+                        try:
+                            resolution = self._gate._verify(
+                                session,
+                                self._scope,
+                                scope_id,
+                                claim,
+                                assessment_id,
+                                at,
+                            )
+                        except (GateEvidenceError, ReplayUnavailable):
+                            resolution = None
+                        if (
+                            resolution is not None
+                            and resolution.reason == TransitionReason.OPENING_RESOLVED
+                            and resolution.position_deal_id == deal_id
+                        ):
+                            facts = {
+                                self._gate._load(
+                                    session, self._scope, scope_id, identity
+                                ).value: identity
+                                for identity in (
+                                    resolution.assessment.inputs.transaction_ids
+                                )
+                            }
+                            if (
+                                evidence.acknowledgement not in facts
+                                or evidence.confirmation not in facts
+                            ):
+                                resolution = None
+                        if (
+                            resolution is not None
+                            and resolution.reason == TransitionReason.OPENING_RESOLVED
+                            and resolution.position_deal_id == deal_id
+                        ):
+                            transition_id = uuid4()
+                            transition = GateTransitionRow(
+                                id=transition_id,
+                                scope_id=scope_id,
+                                revision=gate_state.revision + 1,
+                                previous_revision=gate_state.revision,
+                                reason=resolution.reason,
+                                actor="protected-empirical-open",
+                                policy=POLICY,
+                                claim_id=claim.id,
+                                intent_id=claim.intent_id,
+                                assessment_id=assessment_id,
+                                positions_id=resolution.assessment.inputs.positions_id,
+                                orders_id=resolution.assessment.inputs.orders_id,
+                                decided_at=at,
+                                recorded_at=datetime.now(UTC),
+                                before_blockers=list(gate_state.blockers),
+                                after_blockers=list(
+                                    self._gate._after(gate_state, resolution)
+                                ),
+                            )
+                            session.execute(
+                                text("""
+INSERT INTO
+mrml_authority.empirical_open_reconciliation_results (
+                                        attempt_id, scope_id, intent_id, decision_id,
+                                        claim_id, hold_id, original_xid, source_sha256,
+                                        attribution, attribution_sha256, outcome,
+                                        deal_id,
+                                        quantity, transition_id, successor_revision,
+                                        assessment_id, acknowledgement_id,
+                                        confirmation_id, positions_id, orders_id
+                                    ) VALUES (
+                                        :attempt, :scope, :intent, :decision, :claim,
+                                        :hold, CAST(:xid AS xid8), :source,
+                                        :attribution, :attribution_digest, :outcome,
+                                        :deal, :quantity, :transition, :revision,
+                                        :assessment, :ack, :confirmation, :positions,
+                                        :orders
+                                    )
+                            """),
+                                {
+                                    "attempt": attempt_id,
+                                    "scope": scope_id,
+                                    "intent": attempt.intent_id,
+                                    "decision": binding.decision_id,
+                                    "claim": binding.claim_id,
+                                    "hold": binding.hold_id,
+                                    "xid": binding.original_xid,
+                                    "source": source_sha256,
+                                    "attribution": attribution_document,
+                                    "attribution_digest": attribution_digest,
+                                    "outcome": outcome,
+                                    "deal": deal_id,
+                                    "quantity": quantity,
+                                    "transition": transition_id,
+                                    "revision": transition.revision,
+                                    "assessment": assessment_id,
+                                    "ack": facts[evidence.acknowledgement],
+                                    "confirmation": facts[evidence.confirmation],
+                                    "positions": transition.positions_id,
+                                    "orders": transition.orders_id,
+                                },
+                            )
+                            session.add(transition)
+                            session.flush()
+                            session.execute(
+                                text("""
+                                INSERT INTO mrml_authority.native_recovery_events (
+                                    hold_id, revision, state, original_xact_status,
+                                    primary_snapshot_sha256, marker_snapshot_sha256
+                                )
+                                SELECT :hold, coalesce(max(revision), 0) + 1,
+                                    'committed', 'committed', :digest, :digest
+                                FROM mrml_authority.native_recovery_events
+                                WHERE hold_id = :hold
+                            """),
+                                {
+                                    "hold": binding.hold_id,
+                                    "digest": source_sha256,
+                                },
+                            )
+                            return str(outcome)
+
+                if outcome == "expected":
+                    raise ReconciliationRefused(
+                        "Protected empirical OPEN successor gate required"
+                    )
+
+                session.execute(
+                    text("""
+                    INSERT INTO mrml_authority.empirical_open_reconciliation_results (
+                        attempt_id, scope_id, intent_id, decision_id, claim_id,
+                        hold_id, original_xid, source_sha256, attribution,
+                        attribution_sha256, outcome, deal_id, quantity
+                    ) VALUES (
+                        :attempt, :scope, :intent, :decision, :claim, :hold,
+                        CAST(:xid AS xid8), :source, :attribution,
+                        :attribution_digest, :outcome, :deal, :quantity
+                    )
+                """),
+                    {
+                        "attempt": attempt_id,
+                        "scope": scope_id,
+                        "intent": attempt.intent_id,
+                        "decision": binding.decision_id,
+                        "claim": binding.claim_id,
+                        "hold": binding.hold_id,
+                        "xid": binding.original_xid,
+                        "source": source_sha256,
+                        "attribution": attribution_document,
+                        "attribution_digest": attribution_digest,
+                        "outcome": outcome,
+                        "deal": deal_id,
+                        "quantity": quantity,
+                    },
+                )
+                return str(outcome)
+        except (JournalStorageError, SQLAlchemyError):
+            recovered = self._read_empirical_reconciliation(
+                attempt_id,
+                source_sha256,
+                attribution_document,
+                attribution_digest,
+                str(outcome),
+            )
+            if recovered is not None:
+                return recovered
+            raise ReconciliationRefused(
+                "Empirical reconciliation commit could not be verified"
+            ) from None
+
+    def _read_empirical_reconciliation(
+        self,
+        attempt_id: UUID,
+        source_sha256: str,
+        attribution: str,
+        attribution_sha256: str,
+        outcome: str,
+    ) -> str | None:
+        try:
+            with self._locked() as (session, scope_id):
+                row = (
+                    session.execute(
+                        text("""
+                    SELECT r.*,
+                        mrml_authority.native_hold_state(r.hold_id) AS hold_state
+                    FROM mrml_authority.empirical_open_reconciliation_results r
+                    WHERE r.scope_id = :scope AND r.attempt_id = :attempt
+                """),
+                        {"scope": scope_id, "attempt": attempt_id},
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+                if row is None:
+                    return None
+                if (
+                    row.source_sha256 != source_sha256
+                    or row.attribution != attribution
+                    or row.attribution_sha256 != attribution_sha256
+                    or row.outcome != outcome
+                ):
+                    raise ReconciliationRefused(
+                        "Conflicting empirical reconciliation readback"
+                    )
+                if row.transition_id is not None:
+                    transition = session.execute(
+                        text("""
+                        SELECT id FROM public.broker_gate_transitions
+                        WHERE scope_id = :scope AND id = :transition
+                            AND revision = :revision
+                    """),
+                        {
+                            "scope": scope_id,
+                            "transition": row.transition_id,
+                            "revision": row.successor_revision,
+                        },
+                    ).scalar_one_or_none()
+                    if transition is None or row.hold_state != "committed":
+                        return None
+                return str(row.outcome)
+        except (JournalStorageError, SQLAlchemyError, ValueError):
+            return None
+
     def _resolution(
         self,
         session: Session,
@@ -532,7 +980,18 @@ class ProtectedOpenReconciliation:
                 session.execute(
                     text("""
                 SELECT proof.*, gate.id AS transition_id
-                FROM mrml_authority.synthetic_open_resolutions proof
+                FROM (
+                    SELECT attempt_id, scope_id, intent_id, successor_revision,
+                        acknowledgement_id, confirmation_id, positions_id, orders_id,
+                        outcome, deal_id, recorded_at
+                    FROM mrml_authority.synthetic_open_resolutions
+                    UNION ALL
+                    SELECT attempt_id, scope_id, intent_id, successor_revision,
+                        acknowledgement_id, confirmation_id, positions_id, orders_id,
+                        'accepted' AS outcome, deal_id, recorded_at
+                    FROM mrml_authority.empirical_open_reconciliation_results
+                    WHERE outcome = 'expected' AND transition_id IS NOT NULL
+                ) proof
                 JOIN public.broker_gate_transitions gate
                     ON (gate.scope_id, gate.revision)
                     = (proof.scope_id, proof.successor_revision)
@@ -587,6 +1046,14 @@ class ProtectedOpenReconciliation:
                 or position.deal_id != proof.deal_id
                 or position.instrument != MINI.epic
                 or position.quantity != Decimal("0.10")
+                or position.open_level is None
+                or position.stop_level is None
+                or position.limit_level is not None
+                or not position.open_level.is_finite()
+                or not position.stop_level.is_finite()
+                or Decimal(1 if position.side == "BUY" else -1)
+                * (position.open_level - position.stop_level)
+                != Decimal("100")
                 or closing.request["order_type"] != "MARKET"
                 or closing.request["expiry"] != "-"
                 or closing.request["time_in_force"] is not None

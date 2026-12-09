@@ -241,3 +241,51 @@ tests have not run. It does not yet write a protected successor gate replay,
 resolve the original recovery hold, handle final reconciliation commit
 uncertainty, or establish structural CLOSE eligibility. PR #65 remains open
 and actual broker execution remains disabled.
+
+### 65D.2 protected reconciliation boundary (implementation in progress)
+
+The maintainer-verified pre-change baseline, reported for disposable PostgreSQL
+16 and Python 3.12.3, is 77 connected empirical OPEN tests and 231 protected
+architecture regression tests passing; the full suite reported 1,556 passed,
+7 skipped and no failures. The seven skips require the pinned MPML runtime
+checkout. Those results verify the corrected 0028 checkpoint and F8–F10; they
+are the maintainer's baseline, not a result reproduced against this follow-on.
+
+The current working tree adds migration `0029_empirical_open_recon`. Its
+immutable result binds the exact acknowledged attempt, consumed decision,
+admission evidence digest, original recovery hold and canonical attribution
+digest. It also exposes the dispatch outcome timestamp in the restricted
+historical snapshot. Deterministic attribution and independent confirmation
+and complete account inventory are converted into provider-neutral broker
+observations and a successor assessment. Under the protected account lock,
+the expected result, narrowly authorized successor transition and committed
+hold event are written atomically. The legacy trigger still rejects ordinary
+empirical claim resolution; it permits only the result-linked `OPENING_RESOLVED`
+transition. An expected attribution without a replayed successor refuses.
+
+If reconciliation commit acknowledgement is lost, the writer performs only
+exact read-only result, transition and hold-state verification. A verified
+commit returns the stored outcome; a missing or conflicting result refuses and
+leaves the hold pending. No second authority write or broker mutation is
+attempted. Abnormal attribution remains durable and cannot provide a full-CLOSE
+predecessor. Structural full CLOSE is limited to an expected attributed OPEN,
+the exact deal and full 0.10 residual, opposite direction, ordinary protection,
+fresh current positions and orders, and a separate independent CLOSE approval.
+It remains structural only: CLOSE admission, dispatch, and actual broker access
+are non-goals.
+
+Connected synthetic regressions now cover expected and abnormal attribution,
+commit-acknowledgement loss with both committed and rolled-back transactions,
+and structural CLOSE eligibility/refusal. The expected lifecycle retains one
+synthetic OPEN mutation invocation. Local `ruff check`, `ruff format --check`,
+`mypy src`, Python compilation, `git diff --check`, and Alembic history
+validation pass. The focused connected test selection collected but skipped
+eight cases because `MRML_TEST_ROLE_ADMIN_URL` is unavailable; no disposable
+PostgreSQL operation was attempted. Migration execution, connected test
+results, and final acceptance remain pending established CI on the pushed head.
+
+This implementation strengthens R7 and establishes only the structural
+predecessor portion of R8. Implementation verification, maintainer deployment
+acceptance, and operational acceptance remain separate checkpoints. PR #65
+remains open for independent review; no actual broker requests, orders, or
+maintainer deployment changes were made.

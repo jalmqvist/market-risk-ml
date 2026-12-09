@@ -4,7 +4,7 @@ import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from itertools import chain
@@ -13,8 +13,8 @@ from uuid import uuid4
 
 import psycopg
 import pytest
-from sqlalchemy import create_engine, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.exc import DBAPIError, OperationalError
 from test_ig_demo_execution_evidence import SESSION_INFO
 from test_ig_h1_range import Stream
 from test_ig_mini_risk import native_v2_payload
@@ -24,15 +24,22 @@ from test_protected_native_evidence import REQUEST_V2, transport
 from test_protected_native_evidence import native_db as native_db
 from test_protected_native_evidence import peer as peer
 
+from mrml.broker.approval import ApprovalJournal
 from mrml.broker.empirical_open_approval import (
     issue_empirical_open,
     present_empirical_open,
 )
 from mrml.broker.evidence import Scope
 from mrml.broker.gate import GateJournal
+from mrml.broker.journal import ApprovedRequest
 from mrml.broker.mini_policy_admin import (
     approve_empirical_policy,
     publish_empirical_policy,
+)
+from mrml.broker.protected_reconciliation import (
+    ExposureReadback,
+    ProtectedOpenReconciliation,
+    ReconciliationRefused,
 )
 from mrml.data import _empirical_open_capture as empirical
 from mrml.data import _empirical_open_dispatch as dispatch
@@ -49,6 +56,7 @@ from mrml.data._empirical_open_dispatch import (
 from mrml.data._empirical_open_reconciliation import (
     HistoricalEmpiricalOpen,
     ProtectedSyntheticEmpiricalOpenReads,
+    replay_empirical_gate_evidence,
 )
 from mrml.data._ig_dispatch import _FixtureReply
 from mrml.data.ig import IGClient
@@ -931,15 +939,17 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
         "confirmation_quantity",
         "confirmation_stop",
         "outcome",
+        "commit_mode",
     ),
     [
-        ("0.10", False, "0.00", "0.10", "10711", "expected"),
-        ("0.10", False, "0.01", "0.10", "10711", "expected"),
-        ("0.10", False, "0.02", "0.10", "10711", "abnormal"),
-        ("0.05", False, "0.00", "0.05", "10711", "abnormal"),
-        ("0.05", False, "0.00", "0.10", "10711", "abnormal"),
-        ("0.10", True, "0.00", "0.10", "10711", "abnormal"),
-        ("0.10", False, "0.00", "0.10", "10712", "abnormal"),
+        ("0.10", False, "0.00", "0.10", "10711", "expected", None),
+        ("0.10", False, "0.01", "0.10", "10711", "expected", "committed"),
+        ("0.10", False, "0.00", "0.10", "10711", "expected", "aborted"),
+        ("0.10", False, "0.02", "0.10", "10711", "abnormal", None),
+        ("0.05", False, "0.00", "0.05", "10711", "abnormal", None),
+        ("0.05", False, "0.00", "0.10", "10711", "abnormal", None),
+        ("0.10", True, "0.00", "0.10", "10711", "abnormal", None),
+        ("0.10", False, "0.00", "0.10", "10712", "abnormal", None),
     ],
 )
 def test_empirical_postdispatch_reads_are_durable(
@@ -952,8 +962,9 @@ def test_empirical_postdispatch_reads_are_durable(
     confirmation_quantity,
     confirmation_stop,
     outcome,
+    commit_mode,
 ):
-    owner, _, config, opening, _, _ = prepared
+    owner, _, config, opening, _, issuer = prepared
     presentation = issue(prepared)
     broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
     confirmation = {
@@ -1074,6 +1085,163 @@ def test_empirical_postdispatch_reads_are_durable(
     )
     snapshot = replay_inputs["snapshot"]
     action, eligibility = replay_inputs["action"], replay_inputs["eligibility"]
+    if outcome in {"expected", "abnormal"}:
+        gate = GateJournal(owner)
+        readback, assessment_id = replay_empirical_gate_evidence(snapshot, gate)
+        protected = ProtectedOpenReconciliation(owner, action.scope)
+        if commit_mode is not None:
+
+            def lose_commit_acknowledgement(connection):
+                if commit_mode == "committed":
+                    connection.connection.driver_connection.commit()
+                raise OperationalError(
+                    None, None, OSError("synthetic reconciliation commit loss")
+                )
+
+            event.listen(owner, "commit", lose_commit_acknowledgement, once=True)
+        if commit_mode == "aborted":
+            with pytest.raises(ReconciliationRefused, match="could not be verified"):
+                protected.reconcile_empirical_open(
+                    attempt,
+                    snapshot["digest"],
+                    asdict(attributed),
+                    readback,
+                    assessment_id,
+                )
+        else:
+            assert (
+                protected.reconcile_empirical_open(
+                    attempt,
+                    snapshot["digest"],
+                    asdict(attributed),
+                    readback,
+                    assessment_id,
+                )
+                == outcome
+            )
+        with owner.connect() as db:
+            if commit_mode == "aborted":
+                assert (
+                    db.scalar(
+                        text("""
+                    SELECT count(*) FROM
+                        mrml_authority.empirical_open_reconciliation_results
+                """)
+                    )
+                    == 0
+                )
+                assert (
+                    db.scalar(
+                        text("SELECT count(*) FROM public.broker_gate_transitions")
+                    )
+                    == 0
+                )
+                assert (
+                    db.scalar(
+                        text("""
+                    SELECT mrml_authority.native_hold_state(d.hold_id)
+                    FROM mrml_authority.empirical_open_decisions d
+                    JOIN mrml_authority.dispatch_attempts a
+                        ON a.empirical_decision_id = d.id
+                    WHERE a.id = :attempt
+                """),
+                        {"attempt": attempt},
+                    )
+                    == "pending"
+                )
+            else:
+                result = db.execute(
+                    text("""
+                    SELECT r.outcome, r.deal_id, r.quantity, r.successor_revision,
+                        r.transition_id, mrml_authority.native_hold_state(r.hold_id)
+                    FROM mrml_authority.empirical_open_reconciliation_results r
+                    WHERE r.attempt_id = :attempt
+                """),
+                    {"attempt": attempt},
+                ).one()
+                assert result.outcome == outcome
+                if outcome == "expected":
+                    assert result.transition_id is not None
+                    assert tuple(result)[:4] == (
+                        "expected",
+                        "booked-mini",
+                        Decimal("0.10"),
+                        1,
+                    )
+                    assert result.hold_state == "committed"
+                else:
+                    assert result.hold_state in {"pending", "committed"}
+                    assert (result.transition_id is None) == (
+                        result.hold_state == "pending"
+                    )
+                assert db.scalar(
+                    text("SELECT count(*) FROM public.broker_gate_transitions")
+                ) == int(result.transition_id is not None)
+        if outcome == "abnormal":
+            assert readback.exposure is not None
+            with pytest.raises(
+                ReconciliationRefused,
+                match="Protected accepted OPEN attribution required",
+            ):
+                protected.evaluate_full_close(attempt, uuid4(), readback.exposure)
+        elif commit_mode != "aborted":
+            close_request = ApprovedRequest(
+                "CLOSE",
+                REQUEST_V2.instrument,
+                "SELL" if json.loads(action.canonical)["side"] == "BUY" else "BUY",
+                Decimal("0.10"),
+                "MARKET",
+                "-",
+                target_deal_id=attributed.deal_id,
+            )
+            close = gate.create_intent(
+                action.scope,
+                idempotency_key=str(uuid4()),
+                request=close_request,
+                authorization_id=str(uuid4()),
+            )
+            close_issuer = ApprovalJournal(
+                issuer, account=config.account_id, operator="fixture-operator"
+            )
+            close_issuer.issue(*close_issuer.present(close.id))
+            assert readback.exposure is not None
+            fresh_at = datetime.now(UTC)
+            fresh_end = fresh_at + timedelta(microseconds=1)
+            current_positions = replace(
+                readback.exposure.positions,
+                provenance=replace(
+                    readback.exposure.positions.provenance,
+                    evidence_id="close-current-positions",
+                    observed_at=fresh_end,
+                ),
+            )
+            current_orders = replace(
+                readback.exposure.orders,
+                provenance=replace(
+                    readback.exposure.orders.provenance,
+                    evidence_id="close-current-orders",
+                    observed_at=fresh_end,
+                ),
+            )
+            current_exposure = ExposureReadback(
+                current_positions,
+                reconciliation.Collection("COMPLETE", fresh_at, fresh_end),
+                current_orders,
+                reconciliation.Collection("COMPLETE", fresh_at, fresh_end),
+            )
+            gate.record_collection(
+                uuid4(), current_positions, current_exposure.positions_collection
+            )
+            gate.record_collection(
+                uuid4(), current_orders, current_exposure.orders_collection
+            )
+            structural = protected.evaluate_full_close(
+                attempt, close.id, current_exposure
+            )
+            assert structural.deal_id == attributed.deal_id
+            assert structural.quantity == Decimal("0.10")
+            assert not structural.dispatch_authorized
+            assert len(fixture.calls) == 1
     for corrupt in (
         "missing",
         "duplicate",

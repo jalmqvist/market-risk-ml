@@ -2,6 +2,7 @@
 
 import json
 import socket
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from time import monotonic, sleep
 from typing import Any
@@ -9,6 +10,15 @@ from uuid import UUID, uuid4
 
 import psycopg
 
+from mrml.broker.evidence import (
+    Acknowledgement,
+    PositionRead,
+    Provenance,
+    WorkingOrderRead,
+)
+from mrml.broker.gate import GateJournal
+from mrml.broker.observations import AssessmentInputs, Collection
+from mrml.broker.protected_reconciliation import ExposureReadback, OpeningReadback
 from mrml.data._empirical_open_attribution import (
     EmpiricalOpenAttribution,
     attribute_open,
@@ -22,7 +32,12 @@ from mrml.data._empirical_open_evidence import (
     replay_empirical_open,
 )
 from mrml.data.ig import IGClient, IGLookupNotFound, IGNativeExposure
-from mrml.data.ig_broker_state import IGConfirmation
+from mrml.data.ig_broker_state import (
+    IGConfirmation,
+    confirmation_evidence,
+    position_evidence,
+    working_order_evidence,
+)
 from mrml.data.ig_empirical_eligibility import ActionTerms, Eligibility
 from mrml.data.ig_empirical_policy import APPROVED
 from mrml.data.protected_acquisition import (
@@ -156,6 +171,144 @@ def _replay_attribution(
     if used_reservations != set(reservation_by_id):
         raise AcquisitionRefused("Unobserved empirical reconciliation reservation")
     return EmpiricalOpenAttribution("unresolved")
+
+
+def replay_empirical_gate_evidence(
+    snapshot: dict[str, Any], gate: GateJournal
+) -> tuple[OpeningReadback, UUID]:
+    """Persist provider-neutral evidence for the protected successor gate replay."""
+    action = _decode(json.loads(snapshot["document"])["action"], ActionTerms)
+    eligibility = replay_empirical_open(
+        snapshot["document"], snapshot["digest"], expected_action=action
+    )
+    attribution = _replay_attribution(snapshot, action, eligibility)
+    if attribution.outcome not in {"expected", "abnormal", "rejected"}:
+        raise AcquisitionRefused("Terminal empirical attribution required")
+    confirmation_rows = []
+    inventory_rows = []
+    for row in snapshot["observations"]:
+        if row["canonical"] is None:
+            continue
+        document = json.loads(row["canonical"], object_pairs_hook=_unique_pairs)
+        reads = _decode(document["receipts"], tuple[PhysicalRead, ...])
+        kinds = tuple(read.kind for read in reads)
+        if kinds == ("confirmation",):
+            confirmation_rows.append((document, reads[-1]))
+        elif kinds == ("session", "accounts", "positions", "working_orders", "session"):
+            inventory_rows.append((document, reads))
+    if len(confirmation_rows) != 1 or len(inventory_rows) != 1:
+        raise AcquisitionRefused("Exact empirical terminal observations required")
+    confirmation_document, confirmation_read = confirmation_rows[0]
+    inventory_document, inventory_reads = inventory_rows[0]
+    confirmation_value = _decode(confirmation_document["value"], IGConfirmation)
+    exposure = _decode(inventory_document["value"], IGNativeExposure)
+    scope = action.scope
+    acknowledgement_at = datetime.fromisoformat(snapshot["outcome_recorded_at"])
+    acknowledgement = Acknowledgement(
+        Provenance(
+            f"{snapshot['attempt']}-dispatch-ack",
+            scope,
+            acknowledgement_at,
+            "connected-synthetic-dispatch",
+        ),
+        snapshot["reference"],
+    )
+    confirmation = confirmation_evidence(
+        confirmation_value,
+        Provenance(
+            str(confirmation_read.receipt_id),
+            scope,
+            confirmation_read.timing.received_at,
+            "connected-synthetic-confirmation",
+        ),
+    )
+    position_read = inventory_reads[2]
+    order_read = inventory_reads[3]
+    positions = PositionRead(
+        Provenance(
+            str(position_read.receipt_id),
+            scope,
+            position_read.timing.received_at,
+            "connected-synthetic-positions",
+        ),
+        True,
+        tuple(
+            replace(
+                position_evidence(row),
+                stop_level=(
+                    row.booked_terms.stop_level.value
+                    if row.booked_terms is not None
+                    and row.booked_terms.stop_level.status == "available"
+                    else None
+                ),
+                limit_level=(
+                    row.booked_terms.limit_level.value
+                    if row.booked_terms is not None
+                    and row.booked_terms.limit_level.status == "available"
+                    else None
+                ),
+            )
+            for row in exposure.positions
+        ),
+    )
+    orders = WorkingOrderRead(
+        Provenance(
+            str(order_read.receipt_id),
+            scope,
+            order_read.timing.received_at,
+            "connected-synthetic-working-orders",
+        ),
+        True,
+        tuple(working_order_evidence(row) for row in exposure.working_orders),
+    )
+    exposure_readback = ExposureReadback(
+        positions,
+        Collection(
+            "COMPLETE",
+            exposure.positions_timing.started_at,
+            exposure.positions_timing.received_at,
+        ),
+        orders,
+        Collection(
+            "COMPLETE",
+            exposure.working_orders_timing.started_at,
+            exposure.working_orders_timing.received_at,
+        ),
+    )
+    readback = OpeningReadback(
+        acknowledgement,
+        confirmation,
+        exposure_readback,
+    )
+    intent_id = UUID(snapshot["intent"])
+    acknowledgement_id, confirmation_id = uuid4(), uuid4()
+    acknowledgement_row = gate.record_transaction(
+        acknowledgement_id, intent_id, acknowledgement
+    )
+    confirmation_row = gate.record_transaction(confirmation_id, intent_id, confirmation)
+    positions_row = gate.record_collection(
+        uuid4(),
+        positions,
+        exposure_readback.positions_collection,
+    )
+    orders_row = gate.record_collection(
+        uuid4(),
+        orders,
+        exposure_readback.orders_collection,
+    )
+    assessment = gate.assess_opening(
+        uuid4(),
+        scope,
+        intent_id,
+        AssessmentInputs(
+            positions_row.id,
+            orders_row.id,
+            (acknowledgement_row.id, confirmation_row.id),
+        ),
+        evaluated_at=datetime.now(UTC),
+        max_age=timedelta(seconds=30),
+    )
+    return readback, assessment.id
 
 
 class HistoricalEmpiricalOpen:
