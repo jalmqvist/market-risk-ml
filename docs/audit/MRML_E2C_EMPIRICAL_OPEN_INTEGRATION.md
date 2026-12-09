@@ -1,6 +1,7 @@
 # Protected empirical OPEN integration checkpoint
 
-This checkpoint binds a separately issued empirical OPEN approval to protected
+Starting from main commit `2d58ca6782ddedacb221ec45a02f506c1b7d634f`,
+this checkpoint binds a separately issued empirical OPEN approval to protected
 read-only acquisition. The policy remains `ig-demo-sek-eurusd-mini-rc1`
 as identified by SHA-256
 `e51321b71a560724414884791164b24e05f1fe95e3cdd7f3d3a8913649ef53b5`.
