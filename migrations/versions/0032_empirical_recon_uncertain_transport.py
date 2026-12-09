@@ -365,14 +365,6 @@ def upgrade() -> None:
             mrml_acquisition_api.record_empirical_open_attribution(
                 uuid,uuid,text,text,text
             ) FROM PUBLIC;
-        ALTER FUNCTION
-            mrml_acquisition_api.record_empirical_open_attribution(
-                uuid,uuid,text,text,text
-            ) OWNER TO mrml_admission_owner;
-        GRANT EXECUTE ON FUNCTION
-            mrml_acquisition_api.record_empirical_open_attribution(
-                uuid,uuid,text,text,text
-            ) TO mrml_admission_service;
     """)
 
 
@@ -431,6 +423,26 @@ def downgrade() -> None:
                     AND confirmation.id = confirmation_id
                     AND confirmation.intent_id = intent
                     AND confirmation.kind = 'CONFIRMATION'$after$
+            );
+            EXECUTE definition;
+        END;
+        $migration$;
+        DO $migration$
+        DECLARE definition text;
+        BEGIN
+            SELECT pg_get_functiondef(
+                'mrml_acquisition_api.read_empirical_open_reconciliation(
+                    uuid,uuid,text
+                )'::regprocedure
+            ) INTO STRICT definition;
+            definition := replace(
+                definition,
+                $before$'transport_outcome', (
+                    SELECT dispatch.outcome
+                    FROM mrml_authority.empirical_dispatch_outcomes dispatch
+                    WHERE dispatch.attempt_id = r.attempt_id
+                ),$before$,
+                $after$$after$
             );
             EXECUTE definition;
         END;

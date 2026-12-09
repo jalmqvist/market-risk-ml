@@ -15,13 +15,14 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from alembic import command
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import DBAPIError, OperationalError
 from test_ig_demo_execution_evidence import SESSION_INFO
 from test_ig_h1_range import Stream
 from test_ig_mini_risk import native_v2_payload
 from test_operational_admission import commit
-from test_postgres_roles import assert_denied, isolated_db  # noqa: F401
+from test_postgres_roles import assert_denied, isolated_db, provision  # noqa: F401
 from test_protected_native_evidence import REQUEST_V2, transport
 from test_protected_native_evidence import native_db as native_db
 from test_protected_native_evidence import peer as peer
@@ -89,6 +90,14 @@ def prepared(native_db, request):
         yield owner, url, config, opening, scope, issuer
     finally:
         issuer.dispose()
+
+
+def test_empirical_reconciliation_migration_roundtrips(native_db):
+    owner, _, migration, _, _, _, _ = native_db
+    command.downgrade(migration, "0031_empirical_recon_readback")
+    command.upgrade(migration, "head")
+    provision(owner)
+    command.check(migration)
 
 
 def issue(prepared, valid_for=90):
