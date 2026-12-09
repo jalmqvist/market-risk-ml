@@ -98,6 +98,7 @@ def test_reconciliation_readback_distinguishes_database_error_from_absence():
         "{}",
         "digest",
         "expected",
+        "acknowledged",
     )
     protected._gate = SimpleNamespace(_transaction=lambda: transaction(FailedSession()))
     with pytest.raises(ReconciliationRefused, match="readback unavailable"):

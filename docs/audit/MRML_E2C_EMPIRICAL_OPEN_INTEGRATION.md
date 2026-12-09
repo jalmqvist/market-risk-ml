@@ -378,6 +378,62 @@ remain PR #66 prerequisites. The frozen empirical policy, one-shot guarantee,
 rolling read budget, operational barriers, and permanent no-second-OPEN rule
 remain unchanged. No broker requests or deployment changes were made.
 
+### 65D.4 protected OPEN reconciliation (implementation in progress)
+
+The accepted maintainer-corrected baseline is
+`ed66988ff0f1c8ecd046907b3fcf8bb5a9efb791`. Its PostgreSQL 16 verification is
+recorded as separate selected test runs, not a full-suite result: L7I passed
+10 tests; L7D2 passed 107 tests before the outdated ownership inventory
+assertion; L7K passed 75 native atomic-admission tests. The reported coverage
+is 163 distinct selected cases. Corrections F22–F28 are preserved.
+
+This checkpoint adds migration `0032_empirical_recon_uncertain`, which permits
+a protected successor transition when transport acknowledgement is absent
+only for the frozen uncertain outcomes and when independent confirmation,
+exposure, and a matched gate assessment support the expected OPEN. No synthetic
+acknowledgement is created in that path; the assessment binds only the
+confirmation transaction. The reconciliation readback returns the immutable
+transport outcome separately from the attribution outcome. Assessment,
+confirmation, and inventory journal identities are deterministic from the
+attempt and retained physical receipt identities, so interruption after the
+first protected transaction can replay without replacing evidence.
+
+Abnormal and independently definitive rejection attributions are persisted
+through a restricted service writer, without a successor transition or hold
+clearance. The rejection writer checks a definitive rejection confirmation
+and complete flat positions/orders in the retained observation snapshot.
+Abnormal deal and quantity must match the independent inventory. A rejection
+does not yet have a safe successor/hold-resolution transition; the durable
+hold intentionally remains pending. Abnormal exposure is not made CLOSE
+eligible. No CLOSE evidence is manufactured and no CLOSE admission or dispatch
+is implemented.
+
+Connected synthetic regressions now select the existing expected path,
+lost-response accepted exposure, multiple abnormal quantities/protection
+cases, definitive rejection, commit acknowledgement loss, an interruption
+between the protected journal and result transactions, competing reconcilers,
+and restricted-role direct SQL substitutions. These cases are present but
+remain unverified against PostgreSQL locally: `MRML_TEST_ROLE_ADMIN_URL` is
+unset. The local connected module reports 3 passed and 81 skipped; the skipped
+cases require the disposable PostgreSQL role fixture. Local `ruff check .`,
+`ruff format --check .`, `mypy src`, `alembic heads`, compileall, and
+`git diff --check` pass after the implementation changes. The separate local
+full-suite run reports 1,021 passed and 551 skipped, with no failures after
+the focused regression fix; it is not PostgreSQL verification.
+
+F18 remains a review gate: the connected direct-SQL substitution cases and the
+database constraints must pass on disposable PostgreSQL before claiming full
+native-observation-to-assessment binding. The new abnormal/rejection writer
+does not clear holds, and definitive rejection successor resolution remains
+an explicit limitation. The complete protected privilege-dependency matrix,
+cross-account isolation, idempotent provisioning, and 0032 upgrade/downgrade
+round trip also require PostgreSQL execution. No current implementation
+verification is maintainer deployment acceptance or operational acceptance.
+The scope strengthens R6–R7; independent CLOSE acquisition, eligibility,
+admission, dispatch, any fresh CLOSE evidence, and all broker/deployment
+activity remain explicit non-goals. No actual broker requests or deployment
+changes were made.
+
 ### 65D.3 PostgreSQL integration corrections (in progress)
 
 Maintainer L6 verification confirms migration `0030` installs and both F16

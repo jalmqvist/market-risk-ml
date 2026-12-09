@@ -935,8 +935,7 @@ class ProtectedOpenReconciliation:
                     or row["transport_outcome"] != transport_outcome
                     or (row["transition_id"] is not None) != resolved
                     or (resolved and row["transition_present"] is not True)
-                    or row["hold_state"]
-                    != ("committed" if resolved else "pending")
+                    or row["hold_state"] != ("committed" if resolved else "pending")
                 ):
                     raise ReconciliationRefused(
                         "Conflicting empirical reconciliation readback"

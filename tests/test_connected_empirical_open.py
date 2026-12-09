@@ -981,18 +981,138 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
         "rejected",
     ),
     [
-        ("0.10", False, "0.00", "0.10", "10711", "expected", None, "acknowledged", False),
-        ("0.10", False, "0.01", "0.10", "10711", "expected", "committed", "acknowledged", False),
-        ("0.10", False, "0.00", "0.10", "10711", "expected", "aborted", "acknowledged", False),
-        ("0.10", False, "0.00", "0.10", "10711", "expected", "interrupted", "acknowledged", False),
-        ("0.10", False, "0.00", "0.10", "10711", "expected", "competing", "acknowledged", False),
-        ("0.10", False, "0.02", "0.10", "10711", "abnormal", None, "acknowledged", False),
-        ("0.05", False, "0.00", "0.05", "10711", "abnormal", None, "acknowledged", False),
-        ("0.05", False, "0.00", "0.10", "10711", "abnormal", None, "acknowledged", False),
-        ("0.10", True, "0.00", "0.10", "10711", "abnormal", None, "acknowledged", False),
-        ("0.10", False, "0.00", "0.10", "10712", "abnormal", None, "acknowledged", False),
-        ("0.10", False, "0.00", "0.10", "10711", "expected", None, "lost_response", False),
-        ("0.10", False, "0.00", "0.10", "10711", "rejected", None, "acknowledged", True),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "expected",
+            None,
+            "acknowledged",
+            False,
+        ),
+        (
+            "0.10",
+            False,
+            "0.01",
+            "0.10",
+            "10711",
+            "expected",
+            "committed",
+            "acknowledged",
+            False,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "expected",
+            "aborted",
+            "acknowledged",
+            False,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "expected",
+            "interrupted",
+            "acknowledged",
+            False,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "expected",
+            "competing",
+            "acknowledged",
+            False,
+        ),
+        (
+            "0.10",
+            False,
+            "0.02",
+            "0.10",
+            "10711",
+            "abnormal",
+            None,
+            "acknowledged",
+            False,
+        ),
+        (
+            "0.05",
+            False,
+            "0.00",
+            "0.05",
+            "10711",
+            "abnormal",
+            None,
+            "acknowledged",
+            False,
+        ),
+        (
+            "0.05",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "abnormal",
+            None,
+            "acknowledged",
+            False,
+        ),
+        (
+            "0.10",
+            True,
+            "0.00",
+            "0.10",
+            "10711",
+            "abnormal",
+            None,
+            "acknowledged",
+            False,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10712",
+            "abnormal",
+            None,
+            "acknowledged",
+            False,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "expected",
+            None,
+            "lost_response",
+            False,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "rejected",
+            None,
+            "acknowledged",
+            True,
+        ),
     ],
 )
 def test_empirical_postdispatch_reads_are_durable(
@@ -1236,6 +1356,30 @@ def test_empirical_postdispatch_reads_are_durable(
                             ),
                         },
                     )
+            for identity_override in (
+                {"source": "0" * 64},
+                {"principal": uuid4()},
+                {"account": "wrong-account"},
+            ):
+                parameters = {
+                    "attempt": attempt,
+                    "principal": principal,
+                    "account": config.account_id,
+                    "source": snapshot["digest"],
+                    "attribution": attribution_document,
+                } | identity_override
+                with pytest.raises(DBAPIError):
+                    with service.begin() as db:
+                        db.execute(
+                            text("""
+                            SELECT mrml_acquisition_api
+                                .record_empirical_open_attribution(
+                                    :attempt, :principal, :account, :source,
+                                    :attribution
+                                )
+                        """),
+                            parameters,
+                        )
         if commit_mode in {"committed", "aborted"}:
 
             def identify_reconciliation_write(
@@ -1262,8 +1406,12 @@ def test_empirical_postdispatch_reads_are_durable(
             if commit_mode == "interrupted":
                 with owner.connect() as db:
                     before_counts = (
-                        db.scalar(text("SELECT count(*) FROM public.broker_observations")),
-                        db.scalar(text("SELECT count(*) FROM public.broker_assessments")),
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_observations")
+                        ),
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_assessments")
+                        ),
                     )
                 original_reconcile = protected._reconcile_empirical_open_replayed
 
@@ -1281,7 +1429,9 @@ def test_empirical_postdispatch_reads_are_durable(
                         db.scalar(
                             text("SELECT count(*) FROM public.broker_observations")
                         ),
-                        db.scalar(text("SELECT count(*) FROM public.broker_assessments")),
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_assessments")
+                        ),
                     )
                 assert interrupted_counts[0] > before_counts[0]
                 assert interrupted_counts[1] == before_counts[1] + 1
@@ -1326,7 +1476,9 @@ def test_empirical_postdispatch_reads_are_durable(
                         db.scalar(
                             text("SELECT count(*) FROM public.broker_observations")
                         ),
-                        db.scalar(text("SELECT count(*) FROM public.broker_assessments")),
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_assessments")
+                        ),
                     ) == interrupted_counts
             with owner.connect() as db:
                 if commit_mode == "aborted":
@@ -1404,12 +1556,9 @@ def test_empirical_postdispatch_reads_are_durable(
                             )
                             == 1
                         )
-                    assert (
-                        db.scalar(
-                            text("SELECT count(*) FROM public.broker_gate_transitions")
-                        )
-                        == (1 if outcome == "expected" else 0)
-                    )
+                    assert db.scalar(
+                        text("SELECT count(*) FROM public.broker_gate_transitions")
+                    ) == (1 if outcome == "expected" else 0)
             if commit_mode != "aborted":
                 with service.begin() as db:
                     assert (

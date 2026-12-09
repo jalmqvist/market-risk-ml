@@ -19,8 +19,11 @@ def upgrade() -> None:
                     timestamptz,timestamptz,jsonb,jsonb
                 )'::regprocedure
             ) INTO STRICT definition;
-            IF strpos(definition, $before$transport_outcome' <> 'acknowledged'$before$) = 0
-                OR strpos(definition, $before$ack.id = acknowledgement_id$before$) = 0 THEN
+            IF strpos(
+                definition, $before$transport_outcome' <> 'acknowledged'$before$
+            ) = 0 OR strpos(
+                definition, $before$ack.id = acknowledgement_id$before$
+            ) = 0 THEN
                 RAISE EXCEPTION 'Unexpected empirical reconciliation writer';
             END IF;
             definition := replace(
