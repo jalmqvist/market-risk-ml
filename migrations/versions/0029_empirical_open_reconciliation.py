@@ -248,7 +248,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     if op.get_context().dialect.name != "postgresql":
         return
-    op.execute("""
+    op.execute(f"""
         DROP TRIGGER require_empirical_hold_resolution
             ON mrml_authority.native_recovery_events;
         DROP FUNCTION mrml_authority.require_empirical_hold_resolution();

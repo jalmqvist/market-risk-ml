@@ -1213,7 +1213,8 @@ def test_empirical_postdispatch_reads_are_durable(
                     result = db.execute(
                         text("""
                         SELECT r.outcome, r.deal_id, r.quantity, r.successor_revision,
-                            r.transition_id, mrml_authority.native_hold_state(r.hold_id)
+                            r.transition_id,
+                            mrml_authority.native_hold_state(r.hold_id) AS hold_state
                         FROM mrml_authority.empirical_open_reconciliation_results r
                         WHERE r.attempt_id = :attempt
                     """),

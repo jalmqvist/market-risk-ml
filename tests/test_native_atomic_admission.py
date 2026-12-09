@@ -757,6 +757,11 @@ def test_scoped_api_denials_and_backing_privileges(rehearsal):
                     "empirical_reconciliation_snapshot",
                     "record_empirical_reconciliation_observation",
                     "reserve_empirical_reconciliation_read",
+                    "empirical_reconciliation_context",
+                    "empirical_reconciliation_scope_allowed",
+                    "lock_empirical_reconciliation_scope",
+                    "read_empirical_open_reconciliation",
+                    "record_empirical_open_reconciliation",
                 )
             )
             assert not conn.scalar(

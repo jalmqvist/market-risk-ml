@@ -578,7 +578,7 @@ DO $$ BEGIN
         GRANT SELECT ON public.broker_observations, public.broker_assessments
             TO mrml_admission_owner;
         GRANT SELECT (id, scope_id, revision, reason, assessment_id,
-            positions_id, orders_id) ON public.broker_gate_transitions
+            positions_id, orders_id, decided_at) ON public.broker_gate_transitions
             TO mrml_admission_owner;
         GRANT EXECUTE ON FUNCTION mrml_authority.native_hold_state(uuid),
             mrml_authority.require_recovery_transaction(boolean),
@@ -597,6 +597,11 @@ DO $$ BEGIN
         ALTER FUNCTION
             mrml_acquisition_api.empirical_reconciliation_scope_allowed(uuid)
             OWNER TO mrml_admission_owner;
+
+        GRANT EXECUTE ON FUNCTION
+            mrml_acquisition_api.empirical_reconciliation_scope_allowed(uuid),
+            mrml_acquisition_api.empirical_reconciliation_context(uuid,uuid,text)
+            TO mrml_admission_owner;
         ALTER FUNCTION
             mrml_acquisition_api.lock_empirical_reconciliation_scope(uuid,uuid,text)
             OWNER TO mrml_admission_owner;

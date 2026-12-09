@@ -560,6 +560,14 @@ class ExecutionJournal:
 
     def _ensure_account(self, session: Session, scope: Scope) -> AccountRow:
         _validate_scope(scope)
+        if session.info.get(_PROTECTED_ACCOUNT_LOCK_SCOPE) is not None:
+            account = self._account(session, scope, lock=True)
+            if account is None:
+                raise JournalConflict(
+                    "Protected account unavailable in the intended scope"
+                )
+            return account
+
         session.execute(
             insert(AccountRow)
             .values(
