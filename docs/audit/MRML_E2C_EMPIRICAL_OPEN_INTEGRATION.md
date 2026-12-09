@@ -301,3 +301,33 @@ predecessor portion of R8. Implementation verification, maintainer deployment
 acceptance, and operational acceptance remain separate checkpoints. PR #65
 remains open for independent review; no actual broker requests, orders, or
 maintainer deployment changes were made.
+
+### 65D.2 review corrections (incomplete)
+
+The maintainer reports that 0029 installs on disposable PostgreSQL and that
+the connected synthetic OPEN reaches independently verified attribution. The
+previous paragraph's claimed structural CLOSE eligibility is not established:
+the test reused historical exposure after replacing its timestamps and IDs.
+That fabricated-freshness path has been removed. Empirical structural CLOSE
+evaluation now refuses until PR #66 supplies independently acquired, protected
+current exposure and verifies ordinary non-guaranteed protection. This does
+not implement CLOSE admission or dispatch.
+
+The provider-neutral positions and working-orders projections now use the
+physical request and receipt times for their collection intervals, matching
+their observation timestamps. The original native enclosing brackets and
+physical wall and monotonic timing remain in the immutable source observations.
+The journal's interval invariant is unchanged. Local database-free tests
+exercise both projections against the journal's interval check; PostgreSQL
+replay and successor resolution have not been verified for this correction.
+
+Independent review also found that final empirical reconciliation remains
+database-owner-bound and accepts caller-supplied attribution and evidence
+(F11); it incorrectly requires the admission deadline and acknowledged
+transport (F12–F13). Durable abnormal and definitive rejection handling and
+restricted-service successor/hold resolution (F15) remain unverified. These
+are blockers, not accepted behavior or authorization. The current draft must
+not be used for operational authority or declared ready for independent
+acceptance until those findings are corrected and the connected role-bound
+PostgreSQL regressions pass. No actual broker requests or deployment changes
+were made.

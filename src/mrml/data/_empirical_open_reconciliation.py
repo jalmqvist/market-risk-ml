@@ -173,6 +173,10 @@ def _replay_attribution(
     return EmpiricalOpenAttribution("unresolved")
 
 
+def _physical_collection(read: PhysicalRead) -> Collection:
+    return Collection("COMPLETE", read.timing.started_at, read.timing.received_at)
+
+
 def replay_empirical_gate_evidence(
     snapshot: dict[str, Any], gate: GateJournal
 ) -> tuple[OpeningReadback, UUID]:
@@ -263,17 +267,9 @@ def replay_empirical_gate_evidence(
     )
     exposure_readback = ExposureReadback(
         positions,
-        Collection(
-            "COMPLETE",
-            exposure.positions_timing.started_at,
-            exposure.positions_timing.received_at,
-        ),
+        _physical_collection(position_read),
         orders,
-        Collection(
-            "COMPLETE",
-            exposure.working_orders_timing.started_at,
-            exposure.working_orders_timing.received_at,
-        ),
+        _physical_collection(order_read),
     )
     readback = OpeningReadback(
         acknowledgement,

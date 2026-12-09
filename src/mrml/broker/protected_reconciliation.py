@@ -975,6 +975,19 @@ mrml_authority.empirical_open_reconciliation_results (
         """Check exact current CLOSE structure before any future atomic consumption."""
         with self._locked() as (session, scope_id):
             attempt = self._attempt(session, scope_id, attempt_id)
+            if session.scalar(
+                text("""
+                SELECT EXISTS (
+                    SELECT FROM mrml_authority.dispatch_attempts
+                    WHERE scope_id = :scope AND id = :attempt
+                        AND empirical_decision_id IS NOT NULL
+                )
+            """),
+                {"scope": scope_id, "attempt": attempt_id},
+            ):
+                raise ReconciliationRefused(
+                    "Independent protected empirical CLOSE acquisition required"
+                )
             decision = self._predecessor(session, scope_id, attempt.decision_id)
             proof = (
                 session.execute(

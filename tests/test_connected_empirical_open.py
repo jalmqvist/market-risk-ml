@@ -3,12 +3,14 @@
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from itertools import chain
 from threading import Barrier, Event
+from types import SimpleNamespace
 from uuid import uuid4
 
 import psycopg
@@ -24,20 +26,18 @@ from test_protected_native_evidence import REQUEST_V2, transport
 from test_protected_native_evidence import native_db as native_db
 from test_protected_native_evidence import peer as peer
 
-from mrml.broker.approval import ApprovalJournal
 from mrml.broker.empirical_open_approval import (
     issue_empirical_open,
     present_empirical_open,
 )
-from mrml.broker.evidence import Scope
+from mrml.broker.evidence import PositionRead, Provenance, Scope, WorkingOrderRead
 from mrml.broker.gate import GateJournal
-from mrml.broker.journal import ApprovedRequest
 from mrml.broker.mini_policy_admin import (
     approve_empirical_policy,
     publish_empirical_policy,
 )
+from mrml.broker.observations import Collection, ObservationJournal
 from mrml.broker.protected_reconciliation import (
-    ExposureReadback,
     ProtectedOpenReconciliation,
     ReconciliationRefused,
 )
@@ -53,6 +53,7 @@ from mrml.data._empirical_open_dispatch import (
     ProtectedSyntheticEmpiricalDispatch,
     SyntheticOpenFixture,
 )
+from mrml.data._empirical_open_evidence import PhysicalRead
 from mrml.data._empirical_open_reconciliation import (
     HistoricalEmpiricalOpen,
     ProtectedSyntheticEmpiricalOpenReads,
@@ -61,6 +62,7 @@ from mrml.data._empirical_open_reconciliation import (
 from mrml.data._ig_dispatch import _FixtureReply
 from mrml.data.ig import IGClient
 from mrml.data.ig_empirical_policy import CANONICAL, SHA256
+from mrml.data.ig_native_market import IGReadTiming
 from mrml.data.protected_acquisition import (
     AcquisitionRefused,
     AcquisitionWriteUnconfirmed,
@@ -97,6 +99,42 @@ def issue(prepared):
         expiry = projection.started_at + timedelta(seconds=90)
         issue_empirical_open(db, projection, expiry)
     return projection
+
+
+@pytest.mark.parametrize(
+    ("kind", "value_type"),
+    [("positions", PositionRead), ("working_orders", WorkingOrderRead)],
+)
+def test_empirical_physical_collection_projection(kind, value_type, monkeypatch):
+    start = datetime.now(UTC)
+    received = start + timedelta(milliseconds=10)
+    native_end = received + timedelta(milliseconds=2)
+    read = PhysicalRead(kind, uuid4(), uuid4(), IGReadTiming(start, received, 1, 1.01))
+    value = value_type(
+        Provenance(
+            str(read.receipt_id), Scope("IG", "demo", "fixture"), received, kind
+        ),
+        True,
+        (),
+    )
+    journal = ObservationJournal(create_engine("postgresql+psycopg://"))
+    monkeypatch.setattr(journal, "_transaction", lambda: nullcontext(object()))
+    monkeypatch.setattr(
+        journal, "_ensure_account", lambda *args: SimpleNamespace(id=uuid4())
+    )
+    monkeypatch.setattr(journal, "_record", lambda session, row, *args: row)
+
+    with pytest.raises(ValueError, match="Invalid broker collection interval"):
+        journal.record_collection(
+            uuid4(), value, Collection("COMPLETE", start, native_end)
+        )
+    collection = reconciliation._physical_collection(read)
+    stored = journal.record_collection(uuid4(), value, collection)
+    assert (stored.started_at, stored.ended_at, value.provenance.observed_at) == (
+        start,
+        received,
+        received,
+    )
 
 
 def test_independent_issuer_to_protected_empirical_capture(prepared, peer, monkeypatch):
@@ -964,7 +1002,7 @@ def test_empirical_postdispatch_reads_are_durable(
     outcome,
     commit_mode,
 ):
-    owner, _, config, opening, _, issuer = prepared
+    owner, _, config, opening, _, _ = prepared
     presentation = issue(prepared)
     broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
     confirmation = {
@@ -1177,70 +1215,13 @@ def test_empirical_postdispatch_reads_are_durable(
                 assert db.scalar(
                     text("SELECT count(*) FROM public.broker_gate_transitions")
                 ) == int(result.transition_id is not None)
-        if outcome == "abnormal":
+        if commit_mode != "aborted":
             assert readback.exposure is not None
             with pytest.raises(
                 ReconciliationRefused,
-                match="Protected accepted OPEN attribution required",
+                match="Independent protected empirical CLOSE acquisition required",
             ):
                 protected.evaluate_full_close(attempt, uuid4(), readback.exposure)
-        elif commit_mode != "aborted":
-            close_request = ApprovedRequest(
-                "CLOSE",
-                REQUEST_V2.instrument,
-                "SELL" if json.loads(action.canonical)["side"] == "BUY" else "BUY",
-                Decimal("0.10"),
-                "MARKET",
-                "-",
-                target_deal_id=attributed.deal_id,
-            )
-            close = gate.create_intent(
-                action.scope,
-                idempotency_key=str(uuid4()),
-                request=close_request,
-                authorization_id=str(uuid4()),
-            )
-            close_issuer = ApprovalJournal(
-                issuer, account=config.account_id, operator="fixture-operator"
-            )
-            close_issuer.issue(*close_issuer.present(close.id))
-            assert readback.exposure is not None
-            fresh_at = datetime.now(UTC)
-            fresh_end = fresh_at + timedelta(microseconds=1)
-            current_positions = replace(
-                readback.exposure.positions,
-                provenance=replace(
-                    readback.exposure.positions.provenance,
-                    evidence_id="close-current-positions",
-                    observed_at=fresh_end,
-                ),
-            )
-            current_orders = replace(
-                readback.exposure.orders,
-                provenance=replace(
-                    readback.exposure.orders.provenance,
-                    evidence_id="close-current-orders",
-                    observed_at=fresh_end,
-                ),
-            )
-            current_exposure = ExposureReadback(
-                current_positions,
-                reconciliation.Collection("COMPLETE", fresh_at, fresh_end),
-                current_orders,
-                reconciliation.Collection("COMPLETE", fresh_at, fresh_end),
-            )
-            gate.record_collection(
-                uuid4(), current_positions, current_exposure.positions_collection
-            )
-            gate.record_collection(
-                uuid4(), current_orders, current_exposure.orders_collection
-            )
-            structural = protected.evaluate_full_close(
-                attempt, close.id, current_exposure
-            )
-            assert structural.deal_id == attributed.deal_id
-            assert structural.quantity == Decimal("0.10")
-            assert not structural.dispatch_authorized
             assert len(fixture.calls) == 1
     for corrupt in (
         "missing",
