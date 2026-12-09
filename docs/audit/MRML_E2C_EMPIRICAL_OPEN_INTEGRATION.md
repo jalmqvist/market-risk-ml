@@ -378,7 +378,7 @@ remain PR #66 prerequisites. The frozen empirical policy, one-shot guarantee,
 rolling read budget, operational barriers, and permanent no-second-OPEN rule
 remain unchanged. No broker requests or deployment changes were made.
 
-### 65D.4 protected OPEN reconciliation (implementation in progress)
+### 65D.4 protected OPEN reconciliation (incomplete; F18 blocks acceptance)
 
 The accepted maintainer-corrected baseline is
 `ed66988ff0f1c8ecd046907b3fcf8bb5a9efb791`. Its PostgreSQL 16 verification is
@@ -408,31 +408,51 @@ hold intentionally remains pending. Abnormal exposure is not made CLOSE
 eligible. No CLOSE evidence is manufactured and no CLOSE admission or dispatch
 is implemented.
 
-Connected synthetic regressions now select the existing expected path,
-lost-response accepted exposure, multiple abnormal quantities/protection
-cases, definitive rejection, commit acknowledgement loss, an interruption
-between the protected journal and result transactions, competing reconcilers,
-and restricted-role direct SQL substitutions. These cases are present but
-remain unverified against PostgreSQL locally: `MRML_TEST_ROLE_ADMIN_URL` is
-unset. The local connected module reports 3 passed and 81 skipped; the skipped
-cases require the disposable PostgreSQL role fixture. Local `ruff check .`,
-`ruff format --check .`, `mypy src`, `alembic heads`, compileall, and
-`git diff --check` pass after the implementation changes. The separate local
-full-suite run reports 1,021 passed and 551 skipped, with no failures after
-the focused regression fix; it is not PostgreSQL verification.
+Connected synthetic regressions cover the expected path, uncertain accepted
+exposure, abnormal quantity/protection, definitive rejection, commit
+acknowledgement loss, interruption between the journal and result transactions,
+competing reconcilers, direct SQL calls, and migration round-trip. At head
+`e5c5fadd0b9d446fce20efc0c8b943cdf877b9aa`, the local connected module reports
+3 passed and 82 skipped; the full suite reports 1,021 passed and 552 skipped.
+Both skip counts include tests requiring the disposable PostgreSQL role
+fixture; `MRML_TEST_ROLE_ADMIN_URL` is unset, so these runs do not verify
+PostgreSQL behavior. `ruff check .`, `ruff format --check .`, `mypy src`,
+`alembic heads`, compileall, and `git diff --check` pass. The separate selected
+maintainer baseline runs above are not combined or represented as a full-suite
+run.
 
-F18 remains a review gate: the connected direct-SQL substitution cases and the
-database constraints must pass on disposable PostgreSQL before claiming full
-native-observation-to-assessment binding. The new abnormal/rejection writer
-does not clear holds, and definitive rejection successor resolution remains
-an explicit limitation. The complete protected privilege-dependency matrix,
-cross-account isolation, idempotent provisioning, and 0032 upgrade/downgrade
-round trip also require PostgreSQL execution. No current implementation
-verification is maintainer deployment acceptance or operational acceptance.
-The scope strengthens R6–R7; independent CLOSE acquisition, eligibility,
-admission, dispatch, any fresh CLOSE evidence, and all broker/deployment
-activity remain explicit non-goals. No actual broker requests or deployment
-changes were made.
+An F18 security review found a high-confidence direct-SQL bypass that blocks
+acceptance: `mrml_admission_service` has INSERT on `broker_observations`,
+`broker_assessments`, and `broker_assessment_inputs`. Migration 0032 binds
+identities, kinds, assessment markers, and input membership, but does not bind
+journal payloads to the immutable native observation documents or prove the
+assessment was replayed from those facts. A caller with the restricted service
+role can therefore create internally consistent fabricated journal evidence
+and attempt to resolve the genuine original hold. The connected direct-SQL
+test currently uses nonexistent random evidence IDs and does not exercise this
+case. Do not treat native-observation-to-assessment binding, F18, or 65D.4 as
+complete until the insertion path prevents this bypass and a connected
+restricted-role regression proves it.
+
+The abnormal/rejection writer intentionally retains the durable hold and does
+not create a successor; safe definitive-rejection resolution remains
+unsupported. The complete protected privilege-dependency matrix,
+cross-account isolation, idempotent provisioning, migration round-trip, and
+the current direct-SQL bypass need disposable PostgreSQL 16 verification. Run
+the focused connected checks with:
+
+```sh
+MRML_TEST_ROLE_ADMIN_URL=postgresql+psycopg://<role-admin>@<host>:<port>/<database> \
+  pytest -q tests/test_connected_empirical_open.py tests/test_postgres_roles.py \
+  tests/test_native_atomic_admission.py tests/test_protected_reconciliation.py
+```
+
+The available CI run on the listed implementation head is `action_required`;
+required checks have not passed on that exact head. No implementation result is
+maintainer deployment acceptance or operational acceptance. The scope
+strengthens R6–R7; independent CLOSE acquisition, eligibility, admission,
+dispatch, fresh CLOSE evidence, broker requests, and deployment changes remain
+explicit non-goals.
 
 ### 65D.3 PostgreSQL integration corrections (in progress)
 
