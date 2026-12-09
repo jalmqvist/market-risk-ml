@@ -82,7 +82,7 @@ class ProtectedSyntheticEmpiricalOpenReads(ProtectedSyntheticEmpiricalDispatch):
             "/positions": "positions",
             "/workingorders": "working_orders",
         }
-        transport = client._session
+        transport: object = client._session
         if type(transport) is not _ReadOnlySyntheticSession:
             raise AcquisitionRefused("Synthetic reconciliation transport required")
         account = self._config.account_id
