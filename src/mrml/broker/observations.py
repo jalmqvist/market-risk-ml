@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -307,11 +309,21 @@ def _age_us(value: timedelta) -> int:
 class ObservationJournal(ExecutionJournal):
     """Storage and offline replay for presupplied, scoped broker facts."""
 
+    @contextmanager
+    def _using_session(self, session: Session | None) -> Iterator[Session]:
+        if session is None:
+            with self._transaction() as active:
+                yield active
+        else:
+            yield session
+
     def record_collection(
         self,
         identity: UUID,
         value: PositionRead | WorkingOrderRead,
         collection: Collection,
+        *,
+        session: Session | None = None,
     ) -> StoredObservation:
         if not isinstance(value, (PositionRead, WorkingOrderRead)):
             raise ValueError("Invalid collection type")
@@ -325,8 +337,8 @@ class ObservationJournal(ExecutionJournal):
             start is not None and end is not None and not start <= end <= observed
         ):
             raise ValueError("Invalid broker collection interval")
-        with self._transaction() as session:
-            account = self._ensure_account(session, value.provenance.scope)
+        with self._using_session(session) as active:
+            account = self._ensure_account(active, value.provenance.scope)
             row = ObservationRow(
                 id=identity,
                 scope_id=account.id,
@@ -338,23 +350,23 @@ class ObservationJournal(ExecutionJournal):
                 target_deal_id=target,
                 member_count=len(members),
             )
-            return self._record(session, row, value.provenance, members)
+            return self._record(active, row, value.provenance, members)
 
     def record_transaction(
         self,
         identity: UUID,
         intent_id: UUID,
         value: TransactionEvidence,
+        *,
+        session: Session | None = None,
     ) -> StoredObservation:
         kind = _TRANSACTION_KINDS.get(type(value))
         if kind is None:
             raise ValueError("Unsupported transaction evidence type")
         payload = _facts(value)
         provenance = value.provenance
-        with self._transaction() as session:
-            intent = self._scoped_intent(
-                session, provenance.scope, intent_id, lock=True
-            )
+        with self._using_session(session) as active:
+            intent = self._scoped_intent(active, provenance.scope, intent_id, lock=True)
             row = ObservationRow(
                 id=identity,
                 scope_id=intent.scope_id,
@@ -362,7 +374,7 @@ class ObservationJournal(ExecutionJournal):
                 kind=kind,
                 schema_version=1,
             )
-            return self._record(session, row, provenance, payload)
+            return self._record(active, row, provenance, payload)
 
     def read_observation(self, scope: Scope, identity: UUID) -> StoredObservation:
         with self._transaction() as session:
@@ -380,6 +392,7 @@ class ObservationJournal(ExecutionJournal):
         *,
         evaluated_at: datetime,
         max_age: timedelta,
+        session: Session | None = None,
     ) -> Assessment:
         evaluated_at = _utc(evaluated_at)
         micros = _age_us(max_age)
@@ -387,15 +400,15 @@ class ObservationJournal(ExecutionJournal):
             raise ValueError("Assessment evidence must be listed once")
         if len(inputs.transaction_ids) > _BUDGET:
             raise ValueError("Assessment evidence exceeds the record budget")
-        with self._transaction() as session:
-            intent = self._scoped_intent(session, scope, intent_id, lock=True)
+        with self._using_session(session) as active:
+            intent = self._scoped_intent(active, scope, intent_id, lock=True)
             result = self._evaluate(
-                session, scope, intent, inputs, evaluated_at, max_age
+                active, scope, intent, inputs, evaluated_at, max_age
             )
             candidate = Assessment(
                 identity, inputs, OPENING_ALGORITHM, evaluated_at, max_age, result
             )
-            existing = session.scalar(
+            existing = active.scalar(
                 select(AssessmentRow).where(
                     AssessmentRow.id == identity,
                     AssessmentRow.scope_id == intent.scope_id,
@@ -403,10 +416,10 @@ class ObservationJournal(ExecutionJournal):
                 )
             )
             if existing is not None:
-                if self._assessment(session, existing) == candidate:
+                if self._assessment(active, existing) == candidate:
                     return candidate
                 raise JournalConflict("Assessment identity conflict")
-            session.add(
+            active.add(
                 AssessmentRow(
                     id=identity,
                     scope_id=intent.scope_id,
@@ -423,8 +436,8 @@ class ObservationJournal(ExecutionJournal):
                     evidence_ids=list(result.evidence_ids),
                 )
             )
-            session.flush()
-            session.add_all(
+            active.flush()
+            active.add_all(
                 AssessmentInputRow(
                     assessment_id=identity,
                     ordinal=index,

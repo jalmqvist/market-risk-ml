@@ -5,7 +5,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from copy import deepcopy
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from itertools import chain
@@ -57,7 +57,6 @@ from mrml.data._empirical_open_evidence import PhysicalRead
 from mrml.data._empirical_open_reconciliation import (
     HistoricalEmpiricalOpen,
     ProtectedSyntheticEmpiricalOpenReads,
-    replay_empirical_gate_evidence,
 )
 from mrml.data._ig_dispatch import _FixtureReply
 from mrml.data.ig import IGClient
@@ -92,11 +91,11 @@ def prepared(native_db, request):
         issuer.dispose()
 
 
-def issue(prepared):
+def issue(prepared, valid_for=90):
     _, _, _, opening, scope, issuer = prepared
     with issuer.begin() as db:
         projection = present_empirical_open(db, scope, opening.id, "fixture-operator")
-        expiry = projection.started_at + timedelta(seconds=90)
+        expiry = projection.started_at + timedelta(seconds=valid_for)
         issue_empirical_open(db, projection, expiry)
     return projection
 
@@ -1003,7 +1002,7 @@ def test_empirical_postdispatch_reads_are_durable(
     commit_mode,
 ):
     owner, _, config, opening, _, _ = prepared
-    presentation = issue(prepared)
+    presentation = issue(prepared, valid_for=20)
     broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
     confirmation = {
         "dealReference": "empirical-open",
@@ -1123,82 +1122,103 @@ def test_empirical_postdispatch_reads_are_durable(
     )
     snapshot = replay_inputs["snapshot"]
     action, eligibility = replay_inputs["action"], replay_inputs["eligibility"]
-    if outcome in {"expected", "abnormal"}:
-        gate = GateJournal(owner)
-        readback, assessment_id = replay_empirical_gate_evidence(snapshot, gate)
-        protected = ProtectedOpenReconciliation(owner, action.scope)
+    if outcome == "expected":
+        with owner.connect() as db:
+            expiry = db.scalar(
+                text("""
+            SELECT d.expires_at
+            FROM mrml_authority.empirical_open_decisions d
+            JOIN mrml_authority.dispatch_attempts a
+                ON a.empirical_decision_id = d.id
+            WHERE a.id = :attempt
+        """),
+                {"attempt": attempt},
+            )
+        time.sleep(max(0, (expiry - datetime.now(UTC)).total_seconds() + 0.05))
+        assert datetime.now(UTC) >= expiry
+        service = create_engine(config.database_dsn)
+        protected = ProtectedOpenReconciliation(service, action.scope, config.operators)
+        with pytest.raises(
+            ReconciliationRefused, match="Exact empirical OPEN evidence unavailable"
+        ):
+            ProtectedOpenReconciliation(
+                owner, action.scope, config.operators
+            ).reconcile_empirical_open(attempt, peer)
+        assert_denied(
+            service,
+            "INSERT INTO mrml_authority.empirical_open_reconciliation_results "
+            "DEFAULT VALUES",
+        )
         if commit_mode is not None:
 
+            def identify_reconciliation_write(
+                connection, cursor, statement, parameters, context, executemany
+            ):
+                if "record_empirical_open_reconciliation" in statement:
+                    connection.info["reconciliation_write"] = True
+
             def lose_commit_acknowledgement(connection):
+                if not connection.info.pop("reconciliation_write", False):
+                    return
                 if commit_mode == "committed":
                     connection.connection.driver_connection.commit()
                 raise OperationalError(
                     None, None, OSError("synthetic reconciliation commit loss")
                 )
 
-            event.listen(owner, "commit", lose_commit_acknowledgement, once=True)
-        if commit_mode == "aborted":
-            with pytest.raises(ReconciliationRefused, match="could not be verified"):
-                protected.reconcile_empirical_open(
-                    attempt,
-                    snapshot["digest"],
-                    asdict(attributed),
-                    readback,
-                    assessment_id,
-                )
-        else:
-            assert (
-                protected.reconcile_empirical_open(
-                    attempt,
-                    snapshot["digest"],
-                    asdict(attributed),
-                    readback,
-                    assessment_id,
-                )
-                == outcome
+            event.listen(
+                service, "before_cursor_execute", identify_reconciliation_write
             )
-        with owner.connect() as db:
+            event.listen(service, "commit", lose_commit_acknowledgement)
+        try:
             if commit_mode == "aborted":
-                assert (
-                    db.scalar(
-                        text("""
-                    SELECT count(*) FROM
-                        mrml_authority.empirical_open_reconciliation_results
-                """)
-                    )
-                    == 0
-                )
-                assert (
-                    db.scalar(
-                        text("SELECT count(*) FROM public.broker_gate_transitions")
-                    )
-                    == 0
-                )
-                assert (
-                    db.scalar(
-                        text("""
-                    SELECT mrml_authority.native_hold_state(d.hold_id)
-                    FROM mrml_authority.empirical_open_decisions d
-                    JOIN mrml_authority.dispatch_attempts a
-                        ON a.empirical_decision_id = d.id
-                    WHERE a.id = :attempt
-                """),
-                        {"attempt": attempt},
-                    )
-                    == "pending"
-                )
+                with pytest.raises(
+                    ReconciliationRefused, match="could not be verified"
+                ):
+                    protected.reconcile_empirical_open(attempt, peer)
             else:
-                result = db.execute(
-                    text("""
-                    SELECT r.outcome, r.deal_id, r.quantity, r.successor_revision,
-                        r.transition_id, mrml_authority.native_hold_state(r.hold_id)
-                    FROM mrml_authority.empirical_open_reconciliation_results r
-                    WHERE r.attempt_id = :attempt
-                """),
-                    {"attempt": attempt},
-                ).one()
-                assert result.outcome == outcome
-                if outcome == "expected":
+                assert protected.reconcile_empirical_open(attempt, peer) == outcome
+            with owner.connect() as db:
+                if commit_mode == "aborted":
+                    assert (
+                        db.scalar(
+                            text("""
+                        SELECT count(*) FROM
+                            mrml_authority.empirical_open_reconciliation_results
+                    """)
+                        )
+                        == 0
+                    )
+                    assert (
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_gate_transitions")
+                        )
+                        == 0
+                    )
+                    assert (
+                        db.scalar(
+                            text("""
+                        SELECT mrml_authority.native_hold_state(d.hold_id)
+                        FROM mrml_authority.empirical_open_decisions d
+                        JOIN mrml_authority.dispatch_attempts a
+                            ON a.empirical_decision_id = d.id
+                        WHERE a.id = :attempt
+                    """),
+                            {"attempt": attempt},
+                        )
+                        == "pending"
+                    )
+                else:
+                    result = db.execute(
+                        text("""
+                        SELECT r.outcome, r.deal_id, r.quantity, r.successor_revision,
+                            r.transition_id, mrml_authority.native_hold_state(r.hold_id)
+                        FROM mrml_authority.empirical_open_reconciliation_results r
+                        WHERE r.attempt_id = :attempt
+                    """),
+                        {"attempt": attempt},
+                    ).one()
+                    assert result.outcome == outcome
                     assert result.transition_id is not None
                     assert tuple(result)[:4] == (
                         "expected",
@@ -1207,22 +1227,23 @@ def test_empirical_postdispatch_reads_are_durable(
                         1,
                     )
                     assert result.hold_state == "committed"
-                else:
-                    assert result.hold_state in {"pending", "committed"}
-                    assert (result.transition_id is None) == (
-                        result.hold_state == "pending"
+                    assert (
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_gate_transitions")
+                        )
+                        == 1
                     )
-                assert db.scalar(
-                    text("SELECT count(*) FROM public.broker_gate_transitions")
-                ) == int(result.transition_id is not None)
-        if commit_mode != "aborted":
-            assert readback.exposure is not None
-            with pytest.raises(
-                ReconciliationRefused,
-                match="Independent protected empirical CLOSE acquisition required",
-            ):
-                protected.evaluate_full_close(attempt, uuid4(), readback.exposure)
+            if commit_mode != "aborted":
+                with pytest.raises(
+                    ReconciliationRefused,
+                    match="Independent protected empirical CLOSE acquisition required",
+                ):
+                    ProtectedOpenReconciliation(
+                        owner, action.scope
+                    ).evaluate_full_close(attempt, uuid4(), None)
             assert len(fixture.calls) == 1
+        finally:
+            service.dispose()
     for corrupt in (
         "missing",
         "duplicate",

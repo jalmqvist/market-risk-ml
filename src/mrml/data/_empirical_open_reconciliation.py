@@ -9,6 +9,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import psycopg
+from sqlalchemy.orm import Session
 
 from mrml.broker.evidence import (
     Acknowledgement,
@@ -178,7 +179,7 @@ def _physical_collection(read: PhysicalRead) -> Collection:
 
 
 def replay_empirical_gate_evidence(
-    snapshot: dict[str, Any], gate: GateJournal
+    snapshot: dict[str, Any], gate: GateJournal, *, session: Session | None = None
 ) -> tuple[OpeningReadback, UUID]:
     """Persist provider-neutral evidence for the protected successor gate replay."""
     action = _decode(json.loads(snapshot["document"])["action"], ActionTerms)
@@ -279,18 +280,22 @@ def replay_empirical_gate_evidence(
     intent_id = UUID(snapshot["intent"])
     acknowledgement_id, confirmation_id = uuid4(), uuid4()
     acknowledgement_row = gate.record_transaction(
-        acknowledgement_id, intent_id, acknowledgement
+        acknowledgement_id, intent_id, acknowledgement, session=session
     )
-    confirmation_row = gate.record_transaction(confirmation_id, intent_id, confirmation)
+    confirmation_row = gate.record_transaction(
+        confirmation_id, intent_id, confirmation, session=session
+    )
     positions_row = gate.record_collection(
         uuid4(),
         positions,
         exposure_readback.positions_collection,
+        session=session,
     )
     orders_row = gate.record_collection(
         uuid4(),
         orders,
         exposure_readback.orders_collection,
+        session=session,
     )
     assessment = gate.assess_opening(
         uuid4(),
@@ -303,6 +308,7 @@ def replay_empirical_gate_evidence(
         ),
         evaluated_at=datetime.now(UTC),
         max_age=timedelta(seconds=30),
+        session=session,
     )
     return readback, assessment.id
 

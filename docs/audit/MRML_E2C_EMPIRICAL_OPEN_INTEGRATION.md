@@ -331,3 +331,49 @@ not be used for operational authority or declared ready for independent
 acceptance until those findings are corrected and the connected role-bound
 PostgreSQL regressions pass. No actual broker requests or deployment changes
 were made.
+
+### 65D.3 protected reconciliation authority (implementation in progress)
+
+The 65D.3 change adds revision `0030_empirical_recon_service` and narrowly
+extends the existing admission service boundary. The expected empirical OPEN
+entry point now accepts the authenticated Unix peer, obtains the principal
+through the configured operator mapping, and retrieves the exact immutable
+admission, dispatch, and reconciliation snapshot through the existing scoped
+API. It derives attribution and provider-neutral gate evidence from that
+snapshot; caller-supplied attribution and readback are no longer inputs to the
+expected-success path. The database owner remains limited to fixture
+provisioning and result inspection in the connected regression.
+
+The service's broker journal access is constrained by row-level scope policies
+to `acquisition_service_scope`. It has no direct DML grant on
+`mrml_authority`; scoped `SECURITY DEFINER` routines lock the account, write
+the immutable reconciliation result, successor transition and original hold
+resolution in one transaction, and provide exact read-only recovery after a
+lost commit acknowledgement. No routine creates or extends dispatch authority.
+Historical reconciliation no longer requires `now < admission.expires_at`;
+the original dispatch and evidence-collection contracts continue to be replayed
+from their immutable timestamps and reservations.
+
+The connected expected-OPEN case now shortens only its independent admission
+validity interval, waits until that interval has expired, and then exercises
+the protected service operation. It retains synthetic-only transport,
+one mutation invocation, and both committed and rolled-back lost-acknowledgment
+checks. Local verification: `ruff check` on the changed Python files, `mypy` on the
+reconciliation modules, `python -m compileall` on the changed Python files,
+and `alembic heads` pass. `pytest -q tests/test_connected_empirical_open.py`
+reports 3 passed and 77 skipped. The PostgreSQL-dependent cases skip because
+`MRML_TEST_ROLE_ADMIN_URL` is unavailable. On a disposable PostgreSQL 16
+cluster, run
+`MRML_TEST_ROLE_ADMIN_URL=postgresql+psycopg://<role-admin>@<host>:<port>/<database> pytest -q tests/test_connected_empirical_open.py`
+to verify migration, restricted-role, post-expiry, and commit-uncertainty
+behavior through the existing fixtures. These database results remain
+unverified locally and require the existing PostgreSQL CI job or maintainer
+verification.
+
+65D.3 is limited to expected acknowledged synthetic OPEN reconciliation and
+F11–F12. Definitive rejection and uncertain transport extensions are deferred
+to 65D.4. Independent fresh protected CLOSE acquisition, CLOSE eligibility
+with that evidence, CLOSE admission, and CLOSE dispatch are non-goals and
+remain PR #66 prerequisites. The frozen empirical policy, one-shot guarantee,
+rolling read budget, operational barriers, and permanent no-second-OPEN rule
+remain unchanged. No broker requests or deployment changes were made.
