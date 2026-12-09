@@ -11,7 +11,11 @@ from typing import Any, Literal, get_args, get_origin, get_type_hints
 from uuid import UUID
 
 from mrml.data.ig import IGNativeExposure
-from mrml.data.ig_broker_state import IGSessionObservation
+from mrml.data.ig_broker_state import (
+    IGAffectedDeal,
+    IGConfirmation,
+    IGSessionObservation,
+)
 from mrml.data.ig_empirical_eligibility import (
     ActionTerms,
     Eligibility,
@@ -70,6 +74,8 @@ def _hints(model: type) -> dict[str, Any]:
         Eligibility,
         ObservationBinding,
         IGNativeExposure,
+        IGAffectedDeal,
+        IGConfirmation,
         IGSessionObservation,
     ):
         hints = get_type_hints(model)

@@ -9,17 +9,110 @@ from uuid import UUID, uuid4
 
 import psycopg
 
+from mrml.data._empirical_open_attribution import (
+    EmpiricalOpenAttribution,
+    attribute_open,
+)
 from mrml.data._empirical_open_capture import _ReadOnlySyntheticSession
 from mrml.data._empirical_open_dispatch import ProtectedSyntheticEmpiricalDispatch
-from mrml.data._empirical_open_evidence import _decode, canonical, replay_empirical_open
-from mrml.data.ig import IGClient, IGLookupNotFound
-from mrml.data.ig_empirical_eligibility import ActionTerms
+from mrml.data._empirical_open_evidence import (
+    PhysicalRead,
+    _decode,
+    canonical,
+    replay_empirical_open,
+)
+from mrml.data.ig import IGClient, IGLookupNotFound, IGNativeExposure
+from mrml.data.ig_broker_state import IGConfirmation
+from mrml.data.ig_empirical_eligibility import ActionTerms, Eligibility
 from mrml.data.ig_empirical_policy import APPROVED
 from mrml.data.protected_acquisition import (
     AcquisitionRefused,
     ProtectedAcquisitionConfig,
     _operator,
 )
+from mrml.data.protected_native_evidence import _unique_pairs, digest
+
+
+def _replay_attribution(
+    snapshot: dict[str, Any], action: ActionTerms, eligibility: Eligibility
+) -> EmpiricalOpenAttribution:
+    confirmation = None
+    prior: PhysicalRead | None = None
+    anchor = datetime.fromisoformat(snapshot["anchor"])
+    for index, row in enumerate(snapshot["observations"]):
+        raw = row["canonical"]
+        if digest(raw) != row["digest"]:
+            raise AcquisitionRefused("Empirical observation digest mismatch")
+        document = json.loads(raw, object_pairs_hook=_unique_pairs)
+        if (
+            canonical(document) != raw
+            or document["contract"] != "empirical-open-observation-v1"
+            or any(
+                document[key] != snapshot[key]
+                for key in ("attempt", "session", "reference")
+            )
+        ):
+            raise AcquisitionRefused("Empirical observation identity mismatch")
+        reads = _decode(document["receipts"], tuple[PhysicalRead, ...])
+        for read in reads:
+            timing = read.timing
+            if (
+                not anchor <= timing.started_at <= timing.received_at
+                or not timing.started_tick <= timing.received_tick
+                or (
+                    prior is not None
+                    and (
+                        prior.timing.received_at > timing.started_at
+                        or prior.timing.received_tick > timing.started_tick
+                    )
+                )
+            ):
+                raise AcquisitionRefused("Empirical observation chronology mismatch")
+            prior = read
+        kinds = tuple(read.kind for read in reads)
+        if kinds == ("confirmation",) and confirmation is None:
+            if document["value"] is not None:
+                confirmation = _decode(document["value"], IGConfirmation)
+        elif kinds == ("session", "accounts", "positions", "working_orders", "session"):
+            if confirmation is None or index != len(snapshot["observations"]) - 1:
+                return EmpiricalOpenAttribution("unresolved")
+            exposure = _decode(document["value"], IGNativeExposure)
+            if (
+                exposure.account_scope.scope != action.scope
+                or exposure.account.account_id != action.scope.account_id
+                or exposure.account.active is not True
+                or exposure.account.account_type != "CFD"
+                or exposure.account.status != "ENABLED"
+                or exposure.account_scope.currency != "SEK"
+                or exposure.account.currency != "SEK"
+            ):
+                raise AcquisitionRefused("Empirical inventory scope mismatch")
+            for bracket, physical in (
+                (exposure.account_timing, reads[1].timing),
+                (exposure.positions_timing, reads[2].timing),
+                (exposure.working_orders_timing, reads[3].timing),
+            ):
+                if not (
+                    bracket.started_at
+                    <= physical.started_at
+                    <= physical.received_at
+                    <= bracket.received_at
+                    and bracket.started_tick
+                    <= physical.started_tick
+                    <= physical.received_tick
+                    <= bracket.received_tick
+                ):
+                    raise AcquisitionRefused("Empirical inventory receipt mismatch")
+            return attribute_open(
+                confirmation,
+                exposure,
+                eligibility,
+                snapshot["reference"],
+                json.loads(action.canonical)["side"],
+            )
+        else:
+            return EmpiricalOpenAttribution("unresolved")
+    return EmpiricalOpenAttribution("unresolved")
 
 
 class HistoricalEmpiricalOpen:
@@ -56,9 +149,10 @@ class HistoricalEmpiricalOpen:
             or action.scope.account_id != self._config.account_id
         ):
             raise AcquisitionRefused("Exact historical empirical approval unavailable")
-        replay_empirical_open(
+        eligibility = replay_empirical_open(
             result["document"], result["digest"], expected_action=action
         )
+        result["attribution"] = _replay_attribution(result, action, eligibility)
         return result
 
 

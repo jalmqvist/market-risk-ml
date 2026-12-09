@@ -196,12 +196,31 @@ synthetic collection procedure to that original window and supplies no
 late-window broker recovery authorization.
 
 This work strengthens R5 and R6 and supplies protected source evidence for R7.
-Actual exposure attribution, execution deviation and booked-margin comparison,
-protected successor gate replay, supported hold resolution, and structural
-full CLOSE eligibility are still pending. Historical inspection of a
+At this development checkpoint, attribution and financial comparison remained
+open. The extension below adds that replay. Protected successor gate replay,
+supported hold resolution, and structural full CLOSE eligibility remain open. Historical inspection of a
 committed attempt does not authorize dispatch or extend the polling window.
 The admission and dispatch markers remain in place. The complete synthetic
 OPEN lifecycle has not reached acceptance. The frozen policy and normal
 operational barriers remain in effect. Actual B3 requires separate
 authorization, verified broker provenance, and an approved mutation
 transport policy.
+
+### Attribution replay extension
+
+Starting from `b2685298ad923d5251eb246590b3c312d1c7f868`,
+`0027_empirical_open_attribution` exposes the exact immutable observation
+documents and their digests through the existing scoped historical snapshot.
+Service replay validates the consumed approval and original evaluator again,
+then checks the confirmation reference, affected deal, ordered receipt
+brackets, and the separate complete account inventory. It derives observed
+OPEN exposure and distinguishes expected protection and size from abnormal
+exposure. Partial quantity and guaranteed protection retain their attributed
+deal with an abnormal result.
+
+Replay computes side-adjusted execution deviation from the original quote and
+compares the isolated account's reported SEK deposit with the original
+candidate and stressed margin. The deposit remains an account observation.
+Independent broker proof of per-position booked margin remains a B3 concern.
+The derived attribution is repeatable from durable source rows and does not
+write a successor gate, clear the hold, or grant a structural CLOSE predecessor.

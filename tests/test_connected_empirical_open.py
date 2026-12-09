@@ -920,7 +920,17 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
         clock.observe(origin + timedelta(milliseconds=440), 100.4)
 
 
-def test_empirical_postdispatch_reads_are_durable(prepared, peer, monkeypatch):
+@pytest.mark.parametrize(
+    ("quantity", "controlled", "outcome"),
+    [
+        ("0.10", False, "expected"),
+        ("0.05", False, "abnormal"),
+        ("0.10", True, "abnormal"),
+    ],
+)
+def test_empirical_postdispatch_reads_are_durable(
+    prepared, peer, monkeypatch, quantity, controlled, outcome
+):
     owner, _, config, opening, _, _ = prepared
     presentation = issue(prepared)
     broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
@@ -932,7 +942,7 @@ def test_empirical_postdispatch_reads_are_durable(prepared, peer, monkeypatch):
         "affectedDeals": [{"dealId": "booked-mini", "status": "OPENED"}],
         "epic": REQUEST_V2.instrument,
         "direction": "BUY",
-        "size": "0.10",
+        "size": quantity,
         "level": "10811",
         "stopLevel": "10711",
     }
@@ -941,11 +951,11 @@ def test_empirical_postdispatch_reads_are_durable(prepared, peer, monkeypatch):
         "position": {
             "dealId": "booked-mini",
             "dealReference": "empirical-open",
-            "size": "0.10",
+            "size": quantity,
             "direction": "BUY",
             "level": "10811",
             "stopLevel": "10711",
-            "controlledRisk": False,
+            "controlledRisk": controlled,
         },
     }
     account = {
@@ -1013,6 +1023,18 @@ def test_empirical_postdispatch_reads_are_durable(prepared, peer, monkeypatch):
     historical = HistoricalEmpiricalOpen(config).inspect(attempt, peer)
     assert historical["reference"] == "empirical-open"
     assert historical["exposure_pending"] is True
+    attributed = historical["attribution"]
+    assert attributed.outcome == outcome, attributed.findings
+    assert (attributed.deal_id, attributed.quantity) == (
+        "booked-mini",
+        Decimal(quantity),
+    )
+    assert attributed.account_margin_sek == Decimal("125")
+    assert attributed.reference_level is not None
+    assert (
+        attributed.adverse_deviation
+        == attributed.execution_level - attributed.reference_level
+    )
     replacement = ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)
     with pytest.raises(AcquisitionWriteUnconfirmed):
         replacement._admit(opening.id, peer)
