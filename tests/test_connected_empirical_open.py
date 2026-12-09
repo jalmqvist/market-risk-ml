@@ -1114,19 +1114,31 @@ def test_empirical_postdispatch_reads_are_durable(
             changed["observations"][0]["canonical"] = raw
             changed["observations"][0]["digest"] = reconciliation.digest(raw)
         elif corrupt == "reused":
-            document = json.loads(changed["observations"][1]["canonical"])
+            inventory_row = next(
+                row
+                for row in changed["observations"]
+                if row["canonical"] is not None
+                and len(json.loads(row["canonical"])["receipts"]) == 5
+            )
+            document = json.loads(inventory_row["canonical"])
             document["receipts"][0]["request_id"] = changed["observations"][0]["id"]
             raw = reconciliation.canonical(document)
-            changed["observations"][1]["canonical"] = raw
-            changed["observations"][1]["digest"] = reconciliation.digest(raw)
+            inventory_row["canonical"] = raw
+            inventory_row["digest"] = reconciliation.digest(raw)
         elif corrupt == "reused_receipt":
-            document = json.loads(changed["observations"][1]["canonical"])
+            inventory_row = next(
+                row
+                for row in changed["observations"]
+                if row["canonical"] is not None
+                and len(json.loads(row["canonical"])["receipts"]) == 5
+            )
+            document = json.loads(inventory_row["canonical"])
             document["receipts"][1]["receipt_id"] = document["receipts"][0][
                 "receipt_id"
             ]
             raw = reconciliation.canonical(document)
-            changed["observations"][1]["canonical"] = raw
-            changed["observations"][1]["digest"] = reconciliation.digest(raw)
+            inventory_row["canonical"] = raw
+            inventory_row["digest"] = reconciliation.digest(raw)
         else:
             row = changed["observations"][0]
             document = json.loads(row["canonical"])

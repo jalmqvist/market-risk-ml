@@ -2,7 +2,7 @@
 
 from alembic import op
 
-revision = "0028_empirical_reconciliation_integrity"
+revision = "0028_empirical_recon_integrity"
 down_revision = "0027_empirical_open_attribution"
 
 _OUTCOME = "'transport_outcome', outcome.outcome"
@@ -116,7 +116,7 @@ def upgrade() -> None:
                 OR EXISTS (
                     SELECT 1
                     FROM jsonb_array_elements(value->'receipts') AS items(receipt)
-                    GROUP BY receipt->>'request_id'
+                    GROUP BY items.receipt->>'request_id'
                     HAVING count(*) > 1
                 )
             THEN

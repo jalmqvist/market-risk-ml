@@ -48,8 +48,10 @@ def _replay_attribution(
     used_receipts: set[UUID] = set()
     for index, row in enumerate(snapshot["observations"]):
         raw = row["canonical"]
+        if raw is None and row["digest"] is None and row["recorded_at"] is None:
+            continue
         if raw is None or row["digest"] is None or row["recorded_at"] is None:
-            return EmpiricalOpenAttribution("unresolved")
+            raise AcquisitionRefused("Incomplete empirical reconciliation observation")
         if digest(raw) != row["digest"]:
             raise AcquisitionRefused("Empirical observation digest mismatch")
         document = json.loads(raw, object_pairs_hook=_unique_pairs)
