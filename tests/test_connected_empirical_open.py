@@ -1,7 +1,11 @@
 """Protected issuer and broker-read boundary for the empirical OPEN lane."""
 
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from threading import Barrier, Event
 from uuid import uuid4
 
 import pytest
@@ -24,9 +28,17 @@ from mrml.broker.mini_policy_admin import (
     approve_empirical_policy,
     publish_empirical_policy,
 )
-from mrml.data._empirical_open_capture import ProtectedEmpiricalOpenCapture
+from mrml.data import _empirical_open_capture as empirical
+from mrml.data._admission_recovery import AdmissionRecoveryPending
+from mrml.data._empirical_open_capture import (
+    ProtectedEmpiricalOpenCapture,
+    ProtectedSyntheticEmpiricalAdmission,
+)
 from mrml.data.ig_empirical_policy import CANONICAL, SHA256
-from mrml.data.protected_acquisition import AcquisitionRefused
+from mrml.data.protected_acquisition import (
+    AcquisitionRefused,
+    AcquisitionWriteUnconfirmed,
+)
 
 
 @pytest.fixture
@@ -134,3 +146,367 @@ def test_mismatched_reviewed_wire_and_role_boundaries(prepared):
             )
     finally:
         runtime.dispose()
+
+
+def test_atomic_empirical_admission(prepared, peer, monkeypatch):
+    owner, _, config, opening, _, _ = prepared
+    presentation = issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    observed = []
+
+    class Worker(ProtectedSyntheticEmpiricalAdmission):
+        def _after_admission(self, receipt, client):
+            assert client._session_observation is not None
+            observed.append((receipt, client._session_observation.generation))
+
+    Worker(config, broker)._admit(opening.id, peer)
+    [(receipt, session)] = observed
+    with owner.connect() as db:
+        row = db.execute(
+            text("""
+            SELECT d.id, d.authorization_id, d.original_xid::text,
+                e.session_id, d.claim_id, d.reservation_id, d.attestation_id,
+                h.id AS hold, e.canonical::jsonb AS document
+            FROM mrml_authority.empirical_open_decisions d
+            JOIN mrml_authority.empirical_open_evidence e ON e.id = d.acquisition_id
+            JOIN mrml_authority.native_recovery_holds h ON h.id = d.hold_id
+            JOIN public.execution_claims c ON c.empirical_decision_id = d.id
+            JOIN public.execution_reservations r ON r.empirical_decision_id = d.id
+        """)
+        ).one()
+        assert tuple(row)[:-1] == (
+            receipt.decision,
+            presentation.authorization_id,
+            receipt.transaction,
+            session,
+            receipt.claim,
+            receipt.reservation,
+            receipt.attestation,
+            receipt.hold,
+        )
+        assert row.document["action"]["wire_sha256"] == presentation.wire.digest
+        assert row.document["lane"] == "connected-synthetic"
+        assert (
+            db.scalar(text("SELECT count(*) FROM mrml_authority.dispatch_attempts"))
+            == 0
+        )
+        assert (
+            db.scalar(text("SELECT count(*) FROM mrml_authority.dispatch_markers")) == 0
+        )
+    assert len(broker.calls) == 8
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+@pytest.mark.parametrize("actually_committed", [True, False])
+def test_lost_empirical_commit_acknowledgement(
+    prepared, peer, monkeypatch, actually_committed
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    reached = []
+
+    class Worker(ProtectedSyntheticEmpiricalAdmission):
+        @staticmethod
+        def _acknowledge(db):
+            db.execute("COMMIT" if actually_committed else "ROLLBACK")
+            raise OSError("synthetic acknowledgement loss")
+
+        def _after_admission(self, receipt, client):
+            reached.append(receipt)
+
+    with pytest.raises(AdmissionRecoveryPending, match="acknowledgement"):
+        Worker(config, broker)._admit(opening.id, peer)
+    with owner.connect() as db:
+        scope = db.scalar(text("SELECT id FROM public.execution_accounts"))
+        for table in (
+            "mrml_authority.empirical_open_evidence",
+            "mrml_authority.empirical_open_decisions",
+            "public.execution_claims",
+            "public.execution_reservations",
+        ):
+            assert db.scalar(text(f"SELECT count(*) FROM {table}")) == int(
+                actually_committed
+            )
+        assert (
+            db.scalar(text("SELECT count(*) FROM mrml_authority.dispatch_attempts"))
+            == 0
+        )
+    replacement = Worker(config, broker)
+    expected = "committed" if actually_committed else "not_committed"
+    assert replacement._inspect_admission(scope, peer) == expected
+    assert (config.state_directory / "pending-acquisition.json").exists()
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        replacement._admit(opening.id, peer)
+    # A worker with another private directory still sees the same account hold.
+    new_directory = config.state_directory / "other-worker"
+    new_directory.mkdir(mode=0o700)
+    isolated = Worker(replace(config, state_directory=new_directory), broker)
+    with pytest.raises(AcquisitionRefused, match="approval unavailable"):
+        isolated._admit(opening.id, peer)
+    assert reached == []
+    assert len(broker.calls) == 8
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+@pytest.mark.parametrize(
+    ("table", "trigger_name"),
+    [
+        ("mrml_authority.empirical_open_decisions", "fail_decision"),
+        ("public.execution_claims", "fail_claim"),
+    ],
+)
+def test_empirical_atomic_failure(prepared, peer, monkeypatch, table, trigger_name):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    with owner.begin() as db:
+        db.exec_driver_sql("""
+            CREATE FUNCTION public.fail_empirical_test() RETURNS trigger
+            LANGUAGE plpgsql AS $$ BEGIN
+                RAISE EXCEPTION 'Injected failure';
+            END $$;
+        """)
+        db.exec_driver_sql(
+            f"CREATE TRIGGER {trigger_name} BEFORE INSERT ON {table} FOR EACH ROW "
+            "EXECUTE FUNCTION public.fail_empirical_test()"
+        )
+    worker = ProtectedSyntheticEmpiricalAdmission(config, broker)
+    with pytest.raises(AcquisitionRefused, match="admission unavailable"):
+        worker._admit(opening.id, peer)
+    with owner.connect() as db:
+        scope = db.scalar(text("SELECT id FROM public.execution_accounts"))
+        for relation in (
+            "mrml_authority.empirical_open_evidence",
+            "mrml_authority.empirical_open_decisions",
+            "public.execution_claims",
+            "public.execution_reservations",
+        ):
+            assert db.scalar(text(f"SELECT count(*) FROM {relation}")) == 0
+    assert worker._inspect_admission(scope, peer) == "not_committed"
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+def test_connected_eligibility_refusal_creates_no_authority(
+    prepared, peer, monkeypatch
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=0)
+    worker = ProtectedSyntheticEmpiricalAdmission(config, broker)
+    with pytest.raises(AcquisitionRefused, match="eligibility refused"):
+        worker._admit(opening.id, peer)
+    with owner.connect() as db:
+        for table in (
+            "mrml_authority.native_recovery_holds",
+            "mrml_authority.empirical_open_evidence",
+            "mrml_authority.empirical_open_decisions",
+            "public.execution_claims",
+        ):
+            assert db.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+@pytest.mark.parametrize(
+    ("path", "replacement"),
+    [
+        (("action", "canonical"), "{}"),
+        (("action", "fingerprint"), "0" * 64),
+        (("action", "wire_sha256"), "0" * 64),
+        (("action", "policy_sha256"), "0" * 64),
+        (("purpose",), "NORMAL_OPERATIONAL"),
+        (("lane",), "historical-diagnostic"),
+        (("lane",), "component-rehearsal"),
+        (("capture", "observations", 2, "receipt_id"), "a" * 32),
+        (("capture", "fx"), {}),
+    ],
+)
+def test_empirical_writer_refuses_mismatched_evidence(
+    prepared, peer, monkeypatch, path, replacement
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    encode = empirical._canonical
+
+    def substitute(document):
+        serialized = json.loads(encode(document))
+        parent = serialized
+        for key in path[:-1]:
+            parent = parent[key]
+        parent[path[-1]] = replacement
+        return encode(serialized)
+
+    monkeypatch.setattr(empirical, "_canonical", substitute)
+    worker = ProtectedSyntheticEmpiricalAdmission(config, broker)
+    with pytest.raises(AcquisitionRefused, match="admission unavailable"):
+        worker._admit(opening.id, peer)
+    with owner.connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM public.execution_claims")) == 0
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+def test_connected_scope_and_expired_approval_refusals(prepared, peer, monkeypatch):
+    _, _, config, opening, scope, issuer = prepared
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    with issuer.begin() as db:
+        approval = present_empirical_open(db, scope, opening.id, "fixture-operator")
+        issue_empirical_open(db, approval, approval.started_at + timedelta(seconds=1))
+    changed = replace(config, account_id="another-account")
+    with pytest.raises(AcquisitionRefused, match="approval unavailable"):
+        ProtectedSyntheticEmpiricalAdmission(changed, broker)._admit(opening.id, peer)
+    time.sleep(1.05)
+    with pytest.raises(AcquisitionRefused, match="approval unavailable"):
+        ProtectedSyntheticEmpiricalAdmission(config, broker)._admit(opening.id, peer)
+    assert broker.calls == []
+
+
+def test_gate_change_during_empirical_acquisition(prepared, peer, monkeypatch):
+    owner, _, config, opening, scope, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+
+    class Worker(ProtectedSyntheticEmpiricalAdmission):
+        def _commit(self, *args):
+            GateJournal(owner).restrict(
+                uuid4(),
+                scope,
+                expected_revision=0,
+                actor="fixture-operator",
+                decided_at=datetime.now(UTC),
+            )
+            return super()._commit(*args)
+
+    with pytest.raises(AcquisitionRefused, match="admission unavailable"):
+        Worker(config, broker)._admit(opening.id, peer)
+    with owner.connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM public.execution_claims")) == 0
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+def test_competing_empirical_workers_create_one_claim(prepared, peer, monkeypatch):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    other_directory = config.state_directory / "competitor"
+    other_directory.mkdir(mode=0o700)
+    configurations = (config, replace(config, state_directory=other_directory))
+    brokers = [
+        transport(monkeypatch, market=native_v2_payload(), funds=2000)
+        for _ in configurations
+    ]
+    ready = Barrier(2)
+
+    class Worker(ProtectedSyntheticEmpiricalAdmission):
+        def _commit(self, *args):
+            ready.wait(timeout=3)
+            return super()._commit(*args)
+
+    def try_admission(worker):
+        try:
+            worker._admit(opening.id, peer)
+        except AcquisitionRefused:
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(
+            pool.map(
+                try_admission,
+                [
+                    Worker(settings, source)
+                    for settings, source in zip(configurations, brokers, strict=True)
+                ],
+            )
+        )
+    assert sorted(results) == [False, True]
+    with owner.connect() as db:
+        for table in (
+            "mrml_authority.native_recovery_holds",
+            "mrml_authority.empirical_open_decisions",
+            "public.execution_claims",
+        ):
+            assert db.scalar(text(f"SELECT count(*) FROM {table}")) == 1
+    assert all(
+        "/positions/otc" not in call["url"]
+        for source in brokers
+        for call in source.calls
+    )
+
+
+def test_empirical_deadline_rechecked_at_commit(prepared, peer, monkeypatch):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+
+    class Worker(ProtectedSyntheticEmpiricalAdmission):
+        @staticmethod
+        def _acknowledge(db):
+            # Delay after the worker's final check, before PostgreSQL sees COMMIT.
+            db.execute("SELECT pg_sleep(5.1)")
+            ProtectedSyntheticEmpiricalAdmission._acknowledge(db)
+
+    # Allow the injected sleep to complete. The deferred trigger must refuse it.
+    class DelayedWorker(Worker):
+        def _connect(self):
+            db = super()._connect()
+            db.execute("SET statement_timeout = '7s'")
+            return db
+
+    with pytest.raises(AcquisitionRefused, match="commit refused"):
+        DelayedWorker(config, broker)._admit(opening.id, peer)
+    with owner.connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM public.execution_claims")) == 0
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+def test_expiry_while_waiting_for_empirical_account_lock(prepared, peer, monkeypatch):
+    owner, _, config, opening, scope, issuer = prepared
+    with issuer.begin() as db:
+        approval = present_empirical_open(db, scope, opening.id, "fixture-operator")
+        issue_empirical_open(db, approval, approval.started_at + timedelta(seconds=2))
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    locked = Event()
+
+    def hold_account():
+        with owner.begin() as db:
+            db.execute(
+                text("SELECT id FROM public.execution_accounts FOR UPDATE")
+            ).one()
+            locked.set()
+            db.execute(text("SELECT pg_sleep(2.1)"))
+
+    class Worker(ProtectedSyntheticEmpiricalAdmission):
+        def _commit(self, *args):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                blocker = pool.submit(hold_account)
+                assert locked.wait(timeout=2)
+                try:
+                    return super()._commit(*args)
+                finally:
+                    blocker.result()
+
+    with pytest.raises(AcquisitionRefused, match="admission unavailable"):
+        Worker(config, broker)._admit(opening.id, peer)
+    with owner.connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM public.execution_claims")) == 0
+    assert len(broker.calls) == 8
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+def test_consumed_open_has_no_replacement_approval(prepared, peer, monkeypatch):
+    owner, _, config, opening, scope, issuer = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    ProtectedSyntheticEmpiricalAdmission(config, broker)._admit(opening.id, peer)
+    contender = commit(
+        GateJournal(owner), replace(REQUEST_V2, request_reference="second-open")
+    )
+    with issuer.begin() as db:
+        presentation = present_empirical_open(
+            db, scope, contender.id, "fixture-operator"
+        )
+        with pytest.raises(DBAPIError):
+            issue_empirical_open(
+                db, presentation, presentation.started_at + timedelta(seconds=90)
+            )
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)

@@ -1,18 +1,36 @@
 """Protected read-only bridge from empirical approval to native eligibility."""
 
+import json
 import socket
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, fields, is_dataclass
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from time import monotonic
+from typing import Any, Protocol, cast
 from uuid import UUID, uuid4
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from requests import Session
 from requests.exceptions import RequestException
 
 from mrml.broker.evidence import Scope
-from mrml.data._admission_recovery import AdmissionRecoveryPending, _locked_directory
-from mrml.data.ig import IGClient, IGError, IGNativeExposure, _IGNativeCapture
+from mrml.data._admission_recovery import (
+    AdmissionRecoveryPending,
+    _locked_directory,
+    _locked_marker,
+    establish_pending,
+)
+from mrml.data.ig import (
+    DEMO_GATEWAY,
+    IGClient,
+    IGError,
+    IGNativeExposure,
+    _IGNativeCapture,
+)
 from mrml.data.ig_empirical_eligibility import (
     ActionTerms,
     Eligibility,
@@ -25,12 +43,16 @@ from mrml.data.ig_eurusd_mini import MINI
 from mrml.data.ig_native_market import IGReadTiming
 from mrml.data.protected_acquisition import (
     AcquisitionRefused,
+    ProtectedAcquisitionConfig,
     ProtectedAcquisitionService,
     _operator,
 )
+from mrml.data.protected_native_evidence import digest
 
 
-def _project_capture(raw: _IGNativeCapture) -> EmpiricalCapture:
+def _project_capture(
+    raw: _IGNativeCapture, receipts: dict[str, UUID] | None = None
+) -> EmpiricalCapture:
     scope = raw.account.scope.scope
     if (
         raw.market_v2.status != "available"
@@ -43,16 +65,21 @@ def _project_capture(raw: _IGNativeCapture) -> EmpiricalCapture:
         or raw.working_orders.value is None
     ):
         raise AcquisitionRefused("Incomplete empirical native capture")
-    v4_receipt = uuid4()
+    if receipts is None:
+        receipts = {
+            kind: uuid4()
+            for kind in ("account", "market_v2", "quote", "positions", "orders")
+        }
+    v4_receipt = receipts["quote"]
     observations = tuple(
         ObservationBinding(kind, receipt, scope, raw.session.generation, bracket)
         for kind, receipt, bracket in (
-            ("account", uuid4(), raw.account.timing),
-            ("market_v2", uuid4(), raw.market_v2_timing),
+            ("account", receipts["account"], raw.account.timing),
+            ("market_v2", receipts["market_v2"], raw.market_v2_timing),
             ("quote", v4_receipt, raw.market_v4_timing),
             ("fx", v4_receipt, raw.market_v4_timing),
-            ("positions", uuid4(), raw.positions_timing),
-            ("orders", uuid4(), raw.orders_timing),
+            ("positions", receipts["positions"], raw.positions_timing),
+            ("orders", receipts["orders"], raw.orders_timing),
         )
     )
     return EmpiricalCapture(
@@ -98,7 +125,8 @@ class ProtectedEmpiricalOpenCapture(ProtectedAcquisitionService):
         try:
             with self._lock, _locked_directory(self._config.state_directory):
                 self._require_clear_state()
-                return self._assess(intent, operator)
+                with self._capture(intent, operator) as (assessment, *_):
+                    return assessment
         except (
             AdmissionRecoveryPending,
             OSError,
@@ -110,7 +138,12 @@ class ProtectedEmpiricalOpenCapture(ProtectedAcquisitionService):
                 "Protected empirical capture unavailable"
             ) from None
 
-    def _assess(self, intent: UUID, operator: UUID) -> EmpiricalOpenAssessment:
+    @contextmanager
+    def _capture(
+        self, intent: UUID, operator: UUID
+    ) -> Iterator[
+        tuple[EmpiricalOpenAssessment, IGClient, dict[str, Any], datetime, float]
+    ]:
         config = self._config
         scope = Scope("IG", "demo", config.account_id)
         with psycopg.connect(
@@ -138,14 +171,12 @@ class ProtectedEmpiricalOpenCapture(ProtectedAcquisitionService):
                 approval["issued_at"],
                 approval["expires_at"],
             )
-            with IGClient(
-                config.api_key, config.username, config.password, strict_native=True
-            ) as client:
+            with self._client() as client:
                 client.authenticate(bounded=True)
                 raw = client._collect_native_capture(
                     MINI.epic, account_id=config.account_id
                 )
-                capture = _project_capture(raw)
+                capture = _project_capture(raw, self._capture_receipts(client))
                 current = db.execute(
                     "SELECT * FROM mrml_acquisition_api.read_empirical_open(%s,%s)",
                     (intent, operator),
@@ -164,6 +195,348 @@ class ProtectedEmpiricalOpenCapture(ProtectedAcquisitionService):
                     tick=tick,
                     database_before=action.expires_at,
                 )
-        return EmpiricalOpenAssessment(
-            intent, approval["scope_id"], action, capture, result
+                assessment = EmpiricalOpenAssessment(
+                    intent, approval["scope_id"], action, capture, result
+                )
+                yield assessment, client, approval, now, tick
+
+    def _capture_receipts(self, client: IGClient) -> dict[str, UUID] | None:
+        return None
+
+    def _client(self) -> IGClient:
+        config = self._config
+        return IGClient(
+            config.api_key, config.username, config.password, strict_native=True
+        )
+
+
+class _SyntheticResponses(Protocol):
+    def request(self, method: str, url: str, **kwargs: Any) -> Any: ...
+
+
+@dataclass(frozen=True)
+class _PhysicalRead:
+    kind: str
+    request_id: UUID
+    receipt_id: UUID
+    timing: IGReadTiming
+
+
+class _ReadOnlySyntheticSession:
+    """An ordered test response source with no default HTTP implementation."""
+
+    _routes = (
+        ("authentication", "POST", "/session"),
+        ("session_before", "GET", "/session"),
+        ("account", "GET", "/accounts"),
+        ("market_v2", "GET", f"/markets/{MINI.epic}"),
+        ("quote", "GET", f"/markets/{MINI.epic}"),
+        ("positions", "GET", "/positions"),
+        ("orders", "GET", "/workingorders"),
+        ("session_after", "GET", "/session"),
+    )
+
+    def __init__(self, source: _SyntheticResponses) -> None:
+        self._source = source
+        self.reads: list[_PhysicalRead] = []
+
+    def request(self, method: str, url: str, **kwargs: Any) -> Any:
+        index = len(self.reads)
+        if index >= len(self._routes):
+            raise AcquisitionRefused("Unexpected repeat or excess synthetic read")
+        kind, expected_method, path = self._routes[index]
+        if (method, url) != (expected_method, DEMO_GATEWAY + path):
+            raise AcquisitionRefused("Synthetic acquisition route refused")
+        version = kwargs["headers"]["VERSION"]
+        if (kind == "market_v2" and version != "2") or (
+            kind == "quote" and version != "4"
+        ):
+            raise AcquisitionRefused("Synthetic market version refused")
+        request = uuid4()
+        started_at, started_tick = datetime.now(UTC), monotonic()
+        response = self._source.request(method, url, **kwargs)
+        timing = IGReadTiming(started_at, datetime.now(UTC), started_tick, monotonic())
+        self.reads.append(_PhysicalRead(kind, request, uuid4(), timing))
+        return response
+
+    def bindings(self) -> dict[str, UUID]:
+        if len(self.reads) != len(self._routes):
+            raise AcquisitionRefused("Incomplete synthetic request provenance")
+        previous = self.reads[0].timing
+        for read in self.reads[1:]:
+            timing = read.timing
+            if (
+                previous.received_at > timing.started_at
+                or previous.received_tick > timing.started_tick
+                or timing.started_at > timing.received_at
+                or timing.started_tick > timing.received_tick
+            ):
+                raise AcquisitionRefused("Synthetic transport chronology refused")
+            previous = timing
+        return {read.kind: read.receipt_id for read in self.reads}
+
+
+def _canonical(value: Any) -> str:
+    def encode(item: Any) -> Any:
+        if is_dataclass(item):
+            return {field.name: getattr(item, field.name) for field in fields(item)}
+        if isinstance(item, (datetime, Decimal, UUID)):
+            return str(item)
+        if isinstance(item, timedelta):
+            return item // timedelta(microseconds=1)
+        raise TypeError("Unsupported empirical evidence")
+
+    return json.dumps(
+        value, default=encode, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
+
+
+@dataclass(frozen=True, repr=False)
+class _AcknowledgedEmpiricalAdmission:
+    decision: UUID
+    scope: UUID
+    approval: UUID
+    claim: UUID
+    reservation: UUID
+    acquisition: UUID
+    attestation: UUID
+    hold: UUID
+    transaction: str
+    valid_before: datetime
+    monotonic_before: Decimal
+    gate_revision: int
+    action: ActionTerms
+    policy_id: UUID
+
+
+class ProtectedSyntheticEmpiricalAdmission(ProtectedEmpiricalOpenCapture):
+    """Internal synthetic worker. A positive commit is observed inside the session."""
+
+    def __init__(
+        self, config: ProtectedAcquisitionConfig, responses: _SyntheticResponses
+    ) -> None:
+        super().__init__(config)
+        self._responses = responses
+
+    def _capture_receipts(self, client: IGClient) -> dict[str, UUID]:
+        transport = cast(_ReadOnlySyntheticSession, client._session)
+        return transport.bindings()
+
+    def _client(self) -> IGClient:
+        # Only the synthetic response source sees these fixture credentials.
+        return IGClient(
+            "synthetic",
+            "synthetic",
+            "synthetic",
+            session=cast(Session, _ReadOnlySyntheticSession(self._responses)),
+            strict_native=True,
+        )
+
+    def _admit(self, intent: UUID, peer: socket.socket) -> None:
+        if type(intent) is not UUID:
+            raise AcquisitionRefused(
+                "Protected empirical admission requires an intent UUID"
+            )
+        operator = _operator(peer, self._operators)
+        try:
+            with self._lock, _locked_directory(self._config.state_directory):
+                self._require_clear_state()
+                with self._capture(intent, operator) as (
+                    assessment,
+                    client,
+                    approval,
+                    now,
+                    tick,
+                ):
+                    transport = cast(_ReadOnlySyntheticSession, client._session)
+                    receipt = self._commit(
+                        assessment,
+                        operator,
+                        approval,
+                        now,
+                        tick,
+                        tuple(transport.reads),
+                    )
+                    if (
+                        datetime.now(UTC) >= receipt.valid_before
+                        or Decimal(str(monotonic())) >= receipt.monotonic_before
+                    ):
+                        raise AcquisitionRefused(
+                            "Empirical admission expired after commit"
+                        )
+                    self._after_admission(receipt, client)
+        except (OSError, psycopg.Error, IGError, RequestException):
+            raise AcquisitionRefused(
+                "Protected empirical admission unavailable"
+            ) from None
+
+    def _after_admission(
+        self, receipt: _AcknowledgedEmpiricalAdmission, client: IGClient
+    ) -> None:
+        """End this checkpoint inside the original session, without a public receipt."""
+
+    def _connect(self) -> psycopg.Connection:
+        return psycopg.connect(
+            self._config.database_dsn,
+            autocommit=True,
+            connect_timeout=5,
+            options="-c statement_timeout=5000 -c lock_timeout=4000",
+        )
+
+    @staticmethod
+    def _acknowledge(db: psycopg.Connection) -> None:
+        if db.execute("COMMIT").statusmessage != "COMMIT":
+            raise AcquisitionRefused("Empirical transaction rolled back")
+
+    def _inspect_admission(self, scope: UUID, peer: socket.socket) -> str:
+        operator = _operator(peer, self._operators)
+        with self._lock, _locked_directory(self._config.state_directory):
+            with _locked_marker(self._pending) as (record, check):
+                if (
+                    record is None
+                    or record.get("version") != 5
+                    or record.get("scope") != str(scope)
+                    or record.get("principal") != str(operator)
+                ):
+                    raise AdmissionRecoveryPending(
+                        "Exact empirical recovery context required"
+                    )
+                with self._connect() as db:
+                    outcome = db.execute(
+                        "SELECT mrml_acquisition_api.inspect_empirical_hold(%s,%s,%s)",
+                        (scope, UUID(record["hold"]), Jsonb(record)),
+                    ).fetchone()
+                check()
+                if not outcome or outcome[0] is None:
+                    raise AdmissionRecoveryPending(
+                        "Empirical recovery state unavailable"
+                    )
+                return str(outcome[0])
+
+    def _commit(
+        self,
+        assessment: EmpiricalOpenAssessment,
+        operator: UUID,
+        approval: dict[str, Any],
+        now: datetime,
+        tick: float,
+        physical_reads: tuple[_PhysicalRead, ...],
+    ) -> _AcknowledgedEmpiricalAdmission:
+        result = assessment.eligibility
+        if (
+            not result.eligible
+            or result.valid_before is None
+            or result.monotonic_before is None
+        ):
+            raise AcquisitionRefused("Empirical eligibility refused")
+        remaining = result.monotonic_before - Decimal(str(tick))
+        deadline = min(
+            result.valid_before,
+            now + timedelta(microseconds=int(remaining * 1_000_000)),
+        )
+        with self._connect() as db:
+            db.execute("BEGIN ISOLATION LEVEL READ COMMITTED")
+            db.execute("SET LOCAL synchronous_commit = on")
+            db.execute("SET LOCAL timezone = 'UTC'")
+            identity = db.execute(
+                "SELECT pg_current_xact_id()::text, pg_backend_pid()"
+            ).fetchone()
+            assert identity is not None
+            xid, backend = identity
+            ids = {
+                k: uuid4()
+                for k in (
+                    "hold",
+                    "decision",
+                    "claim",
+                    "reservation",
+                    "attestation",
+                    "acquisition",
+                )
+            }
+            manifest = {
+                **{k: str(v) for k, v in ids.items()},
+                "scope": str(assessment.scope_id),
+                "intent": str(assessment.intent_id),
+                "principal": str(operator),
+                "session": str(assessment.capture.session.generation),
+                "request": str(uuid4()),
+                "service": "mrml_admission_service",
+                "xid": xid,
+                "version": 5,
+            }
+            document = _canonical(
+                {
+                    "manifest": manifest,
+                    "purpose": "BOUNDED_DEMO_LIFECYCLE",
+                    "lane": "connected-synthetic",
+                    "evaluator": "mini-empirical-eligibility-v1",
+                    "action": assessment.action,
+                    "policy_id": approval["policy_id"],
+                    "policy_approved_at": approval["policy_approved_at"],
+                    "policy_canonical": approval["policy_bytes"],
+                    "capture": assessment.capture,
+                    "physical_reads": physical_reads,
+                    "true_source_age_verified": False,
+                    "broker_relative_utc_error_bound": None,
+                    "evaluated_at": now,
+                    "evaluated_tick": tick,
+                    "effective_before": deadline,
+                    "database_before": assessment.action.expires_at,
+                    "eligibility": result,
+                }
+            )
+            hold_context = manifest | {"sha256": digest(document)}
+            establish_pending(self._pending, hold_context)
+            with self._connect() as hold_db:
+                hold_db.execute("SET synchronous_commit = on")
+                hold_db.execute(
+                    "SELECT mrml_acquisition_api.establish_empirical_hold"
+                    "(%s,%s,%s,%s,%s::xid8,%s,%s)",
+                    (
+                        assessment.intent_id,
+                        operator,
+                        assessment.scope_id,
+                        ids["hold"],
+                        xid,
+                        backend,
+                        Jsonb(hold_context),
+                    ),
+                )
+            db.execute(
+                "SELECT mrml_acquisition_api.write_empirical_open(%s,%s,%s)",
+                (ids["hold"], document, deadline),
+            )
+            if (
+                not now <= datetime.now(UTC) < deadline
+                or not Decimal(str(tick))
+                <= Decimal(str(monotonic()))
+                < result.monotonic_before
+            ):
+                raise AcquisitionRefused(
+                    "Original empirical admission deadline reached"
+                )
+            try:
+                self._acknowledge(db)
+            except psycopg.IntegrityError:
+                raise AcquisitionRefused("Empirical admission commit refused") from None
+            except (OSError, psycopg.Error):
+                raise AdmissionRecoveryPending(
+                    "Empirical admission acknowledgement unavailable"
+                ) from None
+        return _AcknowledgedEmpiricalAdmission(
+            ids["decision"],
+            assessment.scope_id,
+            assessment.action.authorization,
+            ids["claim"],
+            ids["reservation"],
+            ids["acquisition"],
+            ids["attestation"],
+            ids["hold"],
+            xid,
+            deadline,
+            result.monotonic_before,
+            0,
+            assessment.action,
+            approval["policy_id"],
         )

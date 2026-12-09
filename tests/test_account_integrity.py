@@ -364,6 +364,9 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
             "inspect_native_hold(uuid,uuid)",
             "recover_native_hold(uuid,uuid,jsonb,text)",
             "read_empirical_open(uuid,uuid)",
+            "establish_empirical_hold(uuid,uuid,uuid,uuid,xid8,integer,jsonb)",
+            "inspect_empirical_hold(uuid,uuid,jsonb)",
+            "write_empirical_open(uuid,text,timestamp with time zone)",
         }
         assert not conn.scalar(
             text("""

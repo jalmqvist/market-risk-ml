@@ -194,11 +194,12 @@ def upgrade() -> None:
         ) RETURNS TABLE (
             scope_id uuid, account_id text, authorization_id uuid, canonical text,
             fingerprint text, wire_digest text, policy_digest text, policy_bytes text,
-            issued_at timestamptz, expires_at timestamptz
+            issued_at timestamptz, expires_at timestamptz, policy_id uuid,
+            policy_approved_at timestamptz
         ) LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
             SELECT e.scope_id, a.account_id, e.authorization_id, e.canonical,
                 e.fingerprint, e.wire_digest, e.policy_digest, d.canonical,
-                e.issued_at, e.expires_at
+                e.issued_at, e.expires_at, e.policy_id, e.policy_approved_at
             FROM mrml_authority.empirical_open_approvals e
             JOIN public.execution_accounts a ON a.id = e.scope_id
             JOIN mrml_authority.acquisition_service_scope m

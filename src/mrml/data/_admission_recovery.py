@@ -29,8 +29,10 @@ class AdmissionRecoveryPending(RuntimeError):
 # ASCII JSON framing, so Python never rounds numbers in the evidence document.
 SNAPSHOT = text("""
     SELECT jsonb_build_array(
-        to_jsonb(d), to_jsonb(c), to_jsonb(t), to_jsonb(r) - 'native_decision_id',
-        to_jsonb(j) - 'native_decision_id', to_jsonb(e),
+        to_jsonb(d), to_jsonb(c), to_jsonb(t),
+        to_jsonb(r) - 'native_decision_id' - 'empirical_decision_id'
+            - 'legacy_authorization_id',
+        to_jsonb(j) - 'native_decision_id' - 'empirical_decision_id', to_jsonb(e),
         to_jsonb(a), to_jsonb(b), to_jsonb(i), to_jsonb(p), to_jsonb(o),
         to_jsonb(s), to_jsonb(u) - 'active'
     )::text
@@ -64,8 +66,9 @@ SNAPSHOT = text("""
 
 NATIVE_SNAPSHOT = text("""
     SELECT jsonb_build_array(
-        to_jsonb(d) - 'guarded_write_at', to_jsonb(n), to_jsonb(r),
-        to_jsonb(j), to_jsonb(e),
+        to_jsonb(d) - 'guarded_write_at', to_jsonb(n),
+        to_jsonb(r) - 'empirical_decision_id' - 'legacy_authorization_id',
+        to_jsonb(j) - 'empirical_decision_id', to_jsonb(e),
         to_jsonb(a), to_jsonb(b), to_jsonb(i), to_jsonb(p), to_jsonb(o),
         to_jsonb(s), to_jsonb(u) - 'active', to_jsonb(ap), to_jsonb(pd),
         to_jsonb(pa) - 'retired_at' - 'retired_by'
