@@ -648,6 +648,7 @@ def test_acl_inventory_preserves_full_native_open_signatures(native_db):
             assert f"routine\t{identity}\t{role}\tEXECUTE" in privileges
 
 
+@pytest.mark.parametrize("native_db", ["0019_protected_recovery"], indirect=True)
 def test_acl_inventory_distinguishes_overloads_with_a_shared_prefix(native_db):
     _, url, *_ = native_db
     name = "acl_inventory_collision_" + "x" * 32
