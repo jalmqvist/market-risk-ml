@@ -504,7 +504,10 @@ def downgrade() -> None:
             ON public.broker_gate_transitions;
         DROP FUNCTION mrml_authority.refuse_empirical_legacy_resolution();
         DROP TRIGGER bind_execution_reservation ON public.execution_reservations;
-        DROP TABLE mrml_authority.empirical_open_decisions CASCADE;
+        ALTER TABLE public.execution_claims DROP CONSTRAINT fk_claim_empirical_decision;
+        ALTER TABLE public.execution_reservations
+            DROP CONSTRAINT fk_reservation_empirical_decision;
+        DROP TABLE mrml_authority.empirical_open_decisions;
         DROP TABLE mrml_authority.empirical_open_evidence;
         DROP FUNCTION mrml_authority.empirical_commit_window();
         ALTER TABLE public.execution_claims DROP COLUMN empirical_decision_id;

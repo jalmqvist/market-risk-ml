@@ -589,7 +589,8 @@ def test_populated_upgrade_and_downgrade_preserve_0012_history(isolated_db):  # 
                     table: conn.execute(
                         text(f"""
                             SELECT to_jsonb(row) - 'operational_decision_id'
-                                - 'native_decision_id'
+                                - 'native_decision_id' - 'empirical_decision_id'
+                                - 'legacy_authorization_id'
                             FROM {table} AS row ORDER BY to_jsonb(row)::text
                         """)
                     )
@@ -621,6 +622,19 @@ def test_populated_upgrade_and_downgrade_preserve_0012_history(isolated_db):  # 
                 ).scalar_one()
                 is None
             )
+            assert (
+                conn.scalar(
+                    text("SELECT empirical_decision_id FROM public.execution_claims")
+                )
+                is None
+            )
+            assert conn.execute(
+                text("""
+                    SELECT empirical_decision_id,
+                        legacy_authorization_id = authorization_id
+                    FROM public.execution_reservations
+                """)
+            ).one() == (None, True)
         command.downgrade(config, PREVIOUS)
         provision(owner)
         assert before == snapshot()

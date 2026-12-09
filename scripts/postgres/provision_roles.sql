@@ -145,6 +145,7 @@ BEGIN
         CROSS JOIN LATERAL aclexplode(a.attacl) AS acl
         LEFT JOIN pg_roles AS r ON r.oid = acl.grantee
         WHERE n.nspname IN ('public', 'mrml_authority', 'mrml_acquisition_api')
+            AND NOT a.attisdropped
             AND (acl.grantee = 0
                 OR r.rolname IN ('mrml_admission_service', 'mrml_admission_owner',
                     'mrml_runtime', 'mrml_issuer'))
