@@ -224,3 +224,20 @@ candidate and stressed margin. The deposit remains an account observation.
 Independent broker proof of per-position booked margin remains a B3 concern.
 The derived attribution is repeatable from durable source rows and does not
 write a successor gate, clear the hold, or grant a structural CLOSE predecessor.
+
+### 65D reconciliation integrity follow-on (in progress; not accepted)
+
+The PR #65 working tree adds migration `0028_empirical_reconciliation_integrity`
+to expose every durable read reservation in historical replay. The source path
+now checks request ID, scope, attempt, kind, reservation and receipt chronology,
+rejects reused identities, and enforces the strict per-request and collection
+deadlines for composite inventory reads. Attribution also records quantity,
+execution/protection and SEK balance-arithmetic anomalies using the frozen
+SEK 0.01 tolerance, without reapplying the OPEN funds reserve.
+
+This is not a verified lifecycle checkpoint. The draft has only passed Python
+compilation and whitespace checks; PostgreSQL migration execution and focused
+tests have not run. It does not yet write a protected successor gate replay,
+resolve the original recovery hold, handle final reconciliation commit
+uncertainty, or establish structural CLOSE eligibility. PR #65 remains open
+and actual broker execution remains disabled.

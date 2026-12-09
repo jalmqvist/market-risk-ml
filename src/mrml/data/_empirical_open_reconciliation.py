@@ -39,8 +39,17 @@ def _replay_attribution(
     confirmation = None
     prior: PhysicalRead | None = None
     anchor = datetime.fromisoformat(snapshot["anchor"])
+    deadline = anchor + APPROVED.reconciliation.confirmation_window
+    reservations = snapshot["observations"]
+    reservation_by_id = {row["id"]: row for row in reservations}
+    if len(reservation_by_id) != len(reservations):
+        raise AcquisitionRefused("Reused empirical reconciliation reservation")
+    used_reservations: set[str] = set()
+    used_receipts: set[UUID] = set()
     for index, row in enumerate(snapshot["observations"]):
         raw = row["canonical"]
+        if raw is None or row["digest"] is None or row["recorded_at"] is None:
+            return EmpiricalOpenAttribution("unresolved")
         if digest(raw) != row["digest"]:
             raise AcquisitionRefused("Empirical observation digest mismatch")
         document = json.loads(raw, object_pairs_hook=_unique_pairs)
@@ -54,11 +63,31 @@ def _replay_attribution(
         ):
             raise AcquisitionRefused("Empirical observation identity mismatch")
         reads = _decode(document["receipts"], tuple[PhysicalRead, ...])
+        if not reads or row["id"] != str(reads[-1].request_id):
+            raise AcquisitionRefused("Empirical observation reservation mismatch")
         for read in reads:
             timing = read.timing
+            reservation_id = str(read.request_id)
+            reservation = reservation_by_id.get(reservation_id)
             if (
-                not anchor <= timing.started_at <= timing.received_at
+                reservation is None
+                or reservation_id in used_reservations
+                or read.receipt_id in used_receipts
+                or reservation["scope"] != snapshot["scope"]
+                or reservation["attempt"] != snapshot["attempt"]
+                or reservation["kind"] != read.kind
+                or datetime.fromisoformat(reservation["reserved_at"])
+                > timing.started_at
+                or timing.received_at > datetime.fromisoformat(row["recorded_at"])
+                or datetime.fromisoformat(row["recorded_at"]) >= deadline
+                or timing.started_at < anchor
+                or timing.received_at >= deadline
+                or not anchor <= timing.started_at <= timing.received_at
                 or not timing.started_tick <= timing.received_tick
+                or timing.received_at - timing.started_at
+                >= APPROVED.reconciliation.confirmation_request
+                or timing.received_tick - timing.started_tick
+                >= APPROVED.reconciliation.confirmation_request.total_seconds()
                 or (
                     prior is not None
                     and (
@@ -67,15 +96,25 @@ def _replay_attribution(
                     )
                 )
             ):
-                raise AcquisitionRefused("Empirical observation chronology mismatch")
+                raise AcquisitionRefused(
+                    "Empirical observation reservation chronology mismatch"
+                )
+            used_reservations.add(reservation_id)
+            used_receipts.add(read.receipt_id)
             prior = read
         kinds = tuple(read.kind for read in reads)
         if kinds == ("confirmation",) and confirmation is None:
             if document["value"] is not None:
                 confirmation = _decode(document["value"], IGConfirmation)
         elif kinds == ("session", "accounts", "positions", "working_orders", "session"):
-            if confirmation is None or index != len(snapshot["observations"]) - 1:
+            if confirmation is None:
                 return EmpiricalOpenAttribution("unresolved")
+            if index != len(snapshot["observations"]) - 1 or used_reservations != set(
+                reservation_by_id
+            ):
+                raise AcquisitionRefused(
+                    "Unobserved empirical reconciliation reservation"
+                )
             exposure = _decode(document["value"], IGNativeExposure)
             if (
                 exposure.account_scope.scope != action.scope
@@ -112,6 +151,8 @@ def _replay_attribution(
             )
         else:
             return EmpiricalOpenAttribution("unresolved")
+    if used_reservations != set(reservation_by_id):
+        raise AcquisitionRefused("Unobserved empirical reconciliation reservation")
     return EmpiricalOpenAttribution("unresolved")
 
 
@@ -185,13 +226,40 @@ class ProtectedSyntheticEmpiricalOpenReads(ProtectedSyntheticEmpiricalDispatch):
             datetime.fromisoformat(historical["anchor"]) + rules.confirmation_window
         )
         base_wall, base_tick = datetime.now(UTC), monotonic()
+        tick_anchor = (
+            base_tick
+            + (datetime.fromisoformat(historical["anchor"]) - base_wall).total_seconds()
+        )
         tick_before = base_tick + (before - base_wall).total_seconds()
+
+        def check_window(reads: list[Any]) -> None:
+            for read in reads:
+                timing = read.timing
+                if (
+                    timing.started_at < datetime.fromisoformat(historical["anchor"])
+                    or timing.started_at > timing.received_at
+                    or timing.started_tick > timing.received_tick
+                    or timing.received_at >= before
+                    or timing.started_tick < tick_anchor
+                    or timing.received_tick >= tick_before
+                    or timing.received_at - timing.started_at
+                    >= rules.confirmation_request
+                    or timing.received_tick - timing.started_tick
+                    >= rules.confirmation_request.total_seconds()
+                ):
+                    raise AcquisitionRefused(
+                        "Empirical reconciliation request deadline reached"
+                    )
+            if datetime.now(UTC) >= before or monotonic() >= tick_before:
+                raise AcquisitionRefused("Empirical reconciliation window elapsed")
 
         def reserve(path: str) -> tuple[str, UUID]:
             if (
                 client._session_observation is not live
                 or datetime.now(UTC) >= before
                 or monotonic() >= tick_before
+                or datetime.now(UTC) < datetime.fromisoformat(historical["anchor"])
+                or monotonic() < tick_anchor
                 or path not in allowed
             ):
                 raise AcquisitionRefused("Empirical reconciliation read refused")
@@ -209,6 +277,7 @@ class ProtectedSyntheticEmpiricalOpenReads(ProtectedSyntheticEmpiricalDispatch):
             reads = transport.reads[start:]
             if not reads or client._session_observation is not live:
                 raise AcquisitionRefused("Incomplete empirical reconciliation receipt")
+            check_window(reads)
             document = canonical(
                 {
                     "contract": "empirical-open-observation-v1",
@@ -228,6 +297,7 @@ class ProtectedSyntheticEmpiricalOpenReads(ProtectedSyntheticEmpiricalDispatch):
                     "(%s,%s,%s,%s,%s)",
                     (attempt, principal, account, reads[-1].request_id, document),
                 )
+            check_window(reads)
 
         transport.reserve_reconciliation = reserve
         try:

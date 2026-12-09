@@ -3,6 +3,7 @@
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -35,6 +36,7 @@ from mrml.broker.mini_policy_admin import (
 )
 from mrml.data import _empirical_open_capture as empirical
 from mrml.data import _empirical_open_dispatch as dispatch
+from mrml.data import _empirical_open_reconciliation as reconciliation
 from mrml.data._admission_recovery import AdmissionRecoveryPending
 from mrml.data._empirical_open_capture import (
     ProtectedEmpiricalOpenCapture,
@@ -49,6 +51,7 @@ from mrml.data._empirical_open_reconciliation import (
     ProtectedSyntheticEmpiricalOpenReads,
 )
 from mrml.data._ig_dispatch import _FixtureReply
+from mrml.data.ig import IGClient
 from mrml.data.ig_empirical_policy import CANONICAL, SHA256
 from mrml.data.protected_acquisition import (
     AcquisitionRefused,
@@ -921,15 +924,34 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
 
 
 @pytest.mark.parametrize(
-    ("quantity", "controlled", "outcome"),
+    (
+        "quantity",
+        "controlled",
+        "available_adjustment",
+        "confirmation_quantity",
+        "confirmation_stop",
+        "outcome",
+    ),
     [
-        ("0.10", False, "expected"),
-        ("0.05", False, "abnormal"),
-        ("0.10", True, "abnormal"),
+        ("0.10", False, "0.00", "0.10", "10711", "expected"),
+        ("0.10", False, "0.01", "0.10", "10711", "expected"),
+        ("0.10", False, "0.02", "0.10", "10711", "abnormal"),
+        ("0.05", False, "0.00", "0.05", "10711", "abnormal"),
+        ("0.05", False, "0.00", "0.10", "10711", "abnormal"),
+        ("0.10", True, "0.00", "0.10", "10711", "abnormal"),
+        ("0.10", False, "0.00", "0.10", "10712", "abnormal"),
     ],
 )
 def test_empirical_postdispatch_reads_are_durable(
-    prepared, peer, monkeypatch, quantity, controlled, outcome
+    prepared,
+    peer,
+    monkeypatch,
+    quantity,
+    controlled,
+    available_adjustment,
+    confirmation_quantity,
+    confirmation_stop,
+    outcome,
 ):
     owner, _, config, opening, _, _ = prepared
     presentation = issue(prepared)
@@ -942,9 +964,9 @@ def test_empirical_postdispatch_reads_are_durable(
         "affectedDeals": [{"dealId": "booked-mini", "status": "OPENED"}],
         "epic": REQUEST_V2.instrument,
         "direction": "BUY",
-        "size": quantity,
+        "size": confirmation_quantity,
         "level": "10811",
-        "stopLevel": "10711",
+        "stopLevel": confirmation_stop,
     }
     position = {
         "market": {"epic": REQUEST_V2.instrument, "marketStatus": "TRADEABLE"},
@@ -963,7 +985,12 @@ def test_empirical_postdispatch_reads_are_durable(
         "currency": "SEK",
         "status": "ENABLED",
         "accountType": "CFD",
-        "balance": {"balance": 2000, "available": 1875, "deposit": 125},
+        "balance": {
+            "balance": 2000,
+            "available": str(Decimal("1875") + Decimal(available_adjustment)),
+            "deposit": 125,
+            "profitLoss": 0,
+        },
     }
     broker.responses = chain(
         broker.responses,
@@ -1020,6 +1047,16 @@ def test_empirical_postdispatch_reads_are_durable(
         """),
             {"policy": presentation.policy_id},
         )
+    replay_inputs = {}
+    replay = reconciliation._replay_attribution
+
+    def capture_replay(snapshot, action, eligibility):
+        replay_inputs.update(
+            snapshot=deepcopy(snapshot), action=action, eligibility=eligibility
+        )
+        return replay(snapshot, action, eligibility)
+
+    monkeypatch.setattr(reconciliation, "_replay_attribution", capture_replay)
     historical = HistoricalEmpiricalOpen(config).inspect(attempt, peer)
     assert historical["reference"] == "empirical-open"
     assert historical["exposure_pending"] is True
@@ -1035,6 +1072,70 @@ def test_empirical_postdispatch_reads_are_durable(
         attributed.adverse_deviation
         == attributed.execution_level - attributed.reference_level
     )
+    snapshot = replay_inputs["snapshot"]
+    action, eligibility = replay_inputs["action"], replay_inputs["eligibility"]
+    for corrupt in (
+        "missing",
+        "duplicate",
+        "extra_reservation",
+        "scope",
+        "kind",
+        "request",
+        "reused",
+        "reused_receipt",
+        "chronology",
+    ):
+        changed = deepcopy(snapshot)
+        if corrupt == "missing":
+            changed["observations"].pop()
+        elif corrupt == "duplicate":
+            changed["observations"][1]["id"] = changed["observations"][0]["id"]
+        elif corrupt == "extra_reservation":
+            changed["observations"].append(
+                {
+                    "id": str(uuid4()),
+                    "scope": changed["scope"],
+                    "attempt": changed["attempt"],
+                    "kind": "confirmation",
+                    "reserved_at": changed["anchor"],
+                    "recorded_at": None,
+                    "canonical": None,
+                    "digest": None,
+                }
+            )
+        elif corrupt == "scope":
+            changed["observations"][0]["scope"] = str(uuid4())
+        elif corrupt == "kind":
+            changed["observations"][0]["kind"] = "positions"
+        elif corrupt == "request":
+            document = json.loads(changed["observations"][0]["canonical"])
+            document["receipts"][0]["request_id"] = str(uuid4())
+            raw = reconciliation.canonical(document)
+            changed["observations"][0]["canonical"] = raw
+            changed["observations"][0]["digest"] = reconciliation.digest(raw)
+        elif corrupt == "reused":
+            document = json.loads(changed["observations"][1]["canonical"])
+            document["receipts"][0]["request_id"] = changed["observations"][0]["id"]
+            raw = reconciliation.canonical(document)
+            changed["observations"][1]["canonical"] = raw
+            changed["observations"][1]["digest"] = reconciliation.digest(raw)
+        elif corrupt == "reused_receipt":
+            document = json.loads(changed["observations"][1]["canonical"])
+            document["receipts"][1]["receipt_id"] = document["receipts"][0][
+                "receipt_id"
+            ]
+            raw = reconciliation.canonical(document)
+            changed["observations"][1]["canonical"] = raw
+            changed["observations"][1]["digest"] = reconciliation.digest(raw)
+        else:
+            row = changed["observations"][0]
+            document = json.loads(row["canonical"])
+            row["reserved_at"] = (
+                datetime.fromisoformat(document["receipts"][0]["timing"]["started_at"])
+                + timedelta(seconds=1)
+            ).isoformat()
+        with pytest.raises(AcquisitionRefused, match="reservation|identity"):
+            replay(changed, action, eligibility)
     replacement = ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)
     with pytest.raises(AcquisitionWriteUnconfirmed):
         replacement._admit(opening.id, peer)
@@ -1086,4 +1187,168 @@ def test_empirical_read_budget_survives_new_service_connections(
             == 12
         )
     assert len(broker.calls) == 9
+    assert len(fixture.calls) == 1
+
+
+def test_empirical_inventory_read_duration_is_bounded(prepared, peer, monkeypatch):
+    _, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    confirmation = {
+        "dealReference": "empirical-open",
+        "dealStatus": "ACCEPTED",
+        "status": "OPEN",
+        "dealId": "booked-mini",
+        "affectedDeals": [{"dealId": "booked-mini", "status": "OPENED"}],
+        "epic": REQUEST_V2.instrument,
+        "direction": "BUY",
+        "size": "0.10",
+        "level": "10811",
+        "stopLevel": "10711",
+    }
+    account = {
+        "accountId": config.account_id,
+        "currency": "SEK",
+        "status": "ENABLED",
+        "accountType": "CFD",
+        "balance": {
+            "balance": 2000,
+            "available": 1875,
+            "deposit": 125,
+            "profitLoss": 0,
+        },
+    }
+    position = {
+        "market": {"epic": REQUEST_V2.instrument, "marketStatus": "TRADEABLE"},
+        "position": {
+            "dealId": "booked-mini",
+            "dealReference": "empirical-open",
+            "size": "0.10",
+            "direction": "BUY",
+            "level": "10811",
+            "stopLevel": "10711",
+            "controlledRisk": False,
+        },
+    }
+    broker.responses = chain(
+        broker.responses,
+        map(
+            Stream,
+            (
+                {**SESSION_INFO, "dealingEnabled": True},
+                confirmation,
+                SESSION_INFO,
+                {"accounts": [account]},
+                {"positions": [position]},
+                {"workingOrders": []},
+                SESSION_INFO,
+            ),
+        ),
+    )
+    original = IGClient.get_native_exposure
+
+    def overlong_inventory(self, *args, **kwargs):
+        exposure = original(self, *args, **kwargs)
+        transport = self._session
+        last = transport.reads[-1]
+        timing = replace(
+            last.timing,
+            received_tick=last.timing.started_tick + 2.0,
+        )
+        transport.reads[-1] = replace(last, timing=timing)
+        return exposure
+
+    monkeypatch.setattr(IGClient, "get_native_exposure", overlong_inventory)
+    fixture = SyntheticOpenFixture(
+        _FixtureReply(200, b'{"dealReference":"empirical-open"}'), []
+    )
+    with pytest.raises(AcquisitionRefused, match="request deadline"):
+        ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)._admit(
+            opening.id, peer
+        )
+    assert len(fixture.calls) == 1
+
+
+def test_empirical_observation_commit_uncertainty_never_retries_open(
+    prepared, peer, monkeypatch
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    confirmation = {
+        "dealReference": "empirical-open",
+        "dealStatus": "ACCEPTED",
+        "status": "OPEN",
+        "dealId": "booked-mini",
+        "affectedDeals": [{"dealId": "booked-mini", "status": "OPENED"}],
+        "epic": REQUEST_V2.instrument,
+        "direction": "BUY",
+        "size": "0.10",
+        "level": "10811",
+        "stopLevel": "10711",
+    }
+    broker.responses = chain(
+        broker.responses,
+        map(
+            Stream,
+            (
+                {**SESSION_INFO, "dealingEnabled": True},
+                confirmation,
+            ),
+        ),
+    )
+    fixture = SyntheticOpenFixture(
+        _FixtureReply(200, b'{"dealReference":"empirical-open"}'), []
+    )
+
+    class LostObservationAcknowledgement:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self.connection.__exit__(*args)
+
+        def __getattr__(self, name):
+            return getattr(self.connection, name)
+
+        def execute(self, query, params=None):
+            result = self.connection.execute(query, params)
+            if "record_empirical_reconciliation_observation" in query:
+                raise psycopg.OperationalError("synthetic commit acknowledgement loss")
+            return result
+
+    class Worker(ProtectedSyntheticEmpiricalOpenReads):
+        def _connect(self):
+            return LostObservationAcknowledgement(super()._connect())
+
+    with pytest.raises(AcquisitionRefused, match="read persistence refused"):
+        Worker(config, broker, fixture)._admit(opening.id, peer)
+    with owner.connect() as db:
+        assert (
+            db.scalar(
+                text(
+                    "SELECT count(*) FROM mrml_authority.empirical_reconciliation_reads"
+                )
+            )
+            == 1
+        )
+        assert (
+            db.scalar(
+                text(
+                    "SELECT count(*) FROM "
+                    "mrml_authority.empirical_reconciliation_observations"
+                )
+            )
+            == 1
+        )
+        attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
+    historical = HistoricalEmpiricalOpen(config).inspect(attempt, peer)
+    assert historical["attribution"].outcome == "unresolved"
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)._admit(
+            opening.id, peer
+        )
     assert len(fixture.calls) == 1

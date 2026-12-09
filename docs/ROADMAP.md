@@ -942,6 +942,14 @@ the reviewed CLOSE policy and final-flat verification remain separate gates.
 Maintainer deployment and operational acceptance are pending.
 [Implementation audit](audit/MRML_E2C_2C4_PROTECTED_RECONCILIATION.md)
 
+**PR #65 empirical OPEN reconciliation (in progress; not accepted).** The
+current draft adds reservation-bound readback, bounded composite inventory
+timing and post-execution attribution checks under a proposed revision 0028.
+PostgreSQL validation is not yet available. Protected empirical successor-gate
+replay, supported recovery-hold resolution, final reconciliation commit
+uncertainty handling, and structural CLOSE eligibility remain incomplete;
+this is not evidence that an OPEN lifecycle is ready for independent review.
+
 **E2C-2C.5 — Minimal IG adapter, session continuity and dispatch (offline).**
 Revision `0021_dispatch_attempt` adds private wire-bound attempt fences and
 pre-send markers. The original-worker OPEN rehearsal exercises one mocked

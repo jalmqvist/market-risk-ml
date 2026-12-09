@@ -78,9 +78,7 @@ def attribute_open(
         or position.status not in (None, "OPEN")
         or level is None
         or level <= 0
-        or level != confirmation.level
         or quantity <= 0
-        or quantity != confirmation.size
     ):
         return EmpiricalOpenAttribution("unresolved")
 
@@ -89,6 +87,10 @@ def attribute_open(
     findings = []
     if quantity != APPROVED.quantity:
         findings.append("unexpected_quantity")
+    if confirmation.size != quantity:
+        findings.append("confirmation_quantity_mismatch")
+    if confirmation.level != level:
+        findings.append("confirmation_execution_mismatch")
     if terms is None or (
         terms.stop_level.status != "available"
         or terms.stop_level.value is None
@@ -114,6 +116,34 @@ def attribute_open(
     margin = balance.deposit if isolated and balance else None
     candidate = conversion.margin_sek if conversion else None
     stressed = conversion.stressed_margin_sek if conversion else None
+    financial_inconsistent = True
+    if (
+        balance is not None
+        and balance.balance is not None
+        and balance.profit_loss is not None
+        and balance.deposit is not None
+        and balance.available is not None
+        and all(
+            value.is_finite()
+            for value in (
+                balance.balance,
+                balance.profit_loss,
+                balance.deposit,
+                balance.available,
+            )
+        )
+    ):
+        financial_inconsistent = (
+            exposure.account.currency != "SEK"
+            or balance.deposit < 0
+            or abs(
+                balance.available
+                - (balance.balance + balance.profit_loss - balance.deposit)
+            )
+            > APPROVED.risk.balance_tolerance_sek
+        )
+    if financial_inconsistent:
+        findings.append("account_financial_consistency")
     if (
         margin is None
         or margin < 0
