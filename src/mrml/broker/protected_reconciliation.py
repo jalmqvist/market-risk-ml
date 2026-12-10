@@ -582,16 +582,22 @@ class ProtectedOpenReconciliation:
                     raise ReconciliationRefused(
                         "Exact empirical OPEN evidence unavailable"
                     )
-                opening = json.loads(snapshot["document"])
-                action = _decode(opening["action"], ActionTerms)
+                try:
+                    opening = json.loads(snapshot["document"])
+                    action = _decode(opening["action"], ActionTerms)
+                except (AcquisitionRefused, ValueError):
+                    return "unresolved"
                 if action.scope != self._scope:
                     raise ReconciliationRefused("Empirical OPEN scope mismatch")
-                eligibility = replay_empirical_open(
-                    snapshot["document"],
-                    snapshot["digest"],
-                    expected_action=action,
-                )
-                derived = _replay_attribution(snapshot, action, eligibility)
+                try:
+                    eligibility = replay_empirical_open(
+                        snapshot["document"],
+                        snapshot["digest"],
+                        expected_action=action,
+                    )
+                    derived = _replay_attribution(snapshot, action, eligibility)
+                except (AcquisitionRefused, ValueError):
+                    return "unresolved"
                 predicate = session.scalar(
                     text("""
                     SELECT mrml_acquisition_api

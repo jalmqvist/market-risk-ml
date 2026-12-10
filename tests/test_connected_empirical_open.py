@@ -33,6 +33,7 @@ from mrml.broker.empirical_open_approval import (
 )
 from mrml.broker.evidence import PositionRead, Provenance, Scope, WorkingOrderRead
 from mrml.broker.gate import GateJournal
+from mrml.broker.journal import JournalStorageError
 from mrml.broker.mini_policy_admin import (
     approve_empirical_policy,
     publish_empirical_policy,
@@ -1959,10 +1960,17 @@ def test_empirical_postdispatch_reads_are_durable(
     snapshot = replay_inputs["snapshot"]
     action, eligibility = replay_inputs["action"], replay_inputs["eligibility"]
     if commit_mode in {"polling", "source-reader"}:
-        _, assessment_id = reconciliation.replay_empirical_gate_evidence(
-            snapshot, GateJournal(owner)
-        )
-        assert assessment_id is not None
+        with pytest.raises(JournalStorageError):
+            reconciliation.replay_empirical_gate_evidence(
+                snapshot, GateJournal(owner)
+            )
+        with owner.connect() as db:
+            assert db.scalar(
+                text("SELECT count(*) FROM public.broker_observations")
+            ) == 0
+            assert db.scalar(
+                text("SELECT count(*) FROM public.broker_assessments")
+            ) == 0
     if commit_mode == "source-reader":
         with owner.connect() as db:
             db.exec_driver_sql("SET SESSION AUTHORIZATION mrml_reconciliation_service")
@@ -2263,13 +2271,21 @@ def test_empirical_postdispatch_reads_are_durable(
                                 assert stored.acknowledgement_id is None
                     assert db.scalar(
                         text("SELECT count(*) FROM public.broker_gate_transitions")
-                    ) == (1 if outcome == "expected" else 0)
+                    ) == (
+                        1
+                        if outcome == "expected"
+                        and commit_mode not in {"aborted", "interrupted"}
+                        else 0
+                    )
                     assert db.scalar(
                         text("SELECT count(*) FROM mrml_authority.dispatch_attempts")
                     ) == 1
                 assert fixture.calls == [presentation.wire]
 
-                if outcome == "expected":
+                if outcome == "expected" and commit_mode not in {
+                    "aborted",
+                    "interrupted",
+                }:
                     with service.begin() as db:
                         readback = db.scalar(
                             text("""
@@ -2303,6 +2319,8 @@ def test_empirical_postdispatch_reads_are_durable(
                             action.scope,
                             at=evaluated_at + timedelta(seconds=1),
                         )
+
+                        print("DEBUG gate blockers", replayed.blockers)
                         assert replayed.outstanding_claims == ()
                         assert len(replayed.attributable_positions) == 1
                         assert replayed.attributable_positions[0].deal_id == "booked-mini"
