@@ -706,32 +706,54 @@ staging policy, assigns the reader to the existing no-login admission owner,
 and grants the new service only schema usage and reader execution. Connected
 synthetic coverage confirms exact source readback and cross-account refusal.
 
-The 0033 source-derived SQL predicate, lineage writer, and atomic result,
-transition and hold finalizer are **not implemented**. The lineage table is
-not populated, no expected result can be established by this checkpoint, and
-the new service has no authorizing API. F18 remains open. F34 is not closed:
-the connected regression demonstrates the Python distinction between
-protected non-SEK source refusal and standalone attributable abnormal
-financial evidence, but no SQL differential predicate exists yet. The broader
-malformed/null/numeric-boundary, full source-contract and restricted-role
-adversarial matrix remains outstanding. The earlier **85 passed, 3 failed**
-result is not replaced by a comprehensive suite run.
+Migration 0033 now also installs a source-derived SQL classification predicate.
+Its only inputs are attempt UUID, principal UUID and account identifier. It
+re-reads the immutable admission/dispatch source and receipt-bound native
+reconciliation snapshot, verifies recorded-observation digests and identity,
+preserves unrecorded reservation rows, and returns unresolved on malformed
+source. It checks the protected SEK account guards before classification,
+validates confirmation and exposure identities/protection, and derives the
+same expected/abnormal/rejected findings as `attribute_open()` for the
+connected synthetic cases. The new service can execute this predicate, but
+cannot write its own inputs or invoke the legacy caller-payload writers. The
+predicate is diagnostic/classificatory only: no lineage row is written, no
+expected successor is exposed to gate recovery, and no hold is resolved.
+
+The connected regression now invokes the SQL predicate using the identical
+retained source as Python replay and compares outcome and findings. It covers
+both BUY and SELL and the existing synthetic expected/polling/transport,
+definitive rejection, quantity, confirmation-size, protection and financial
+consistency cases. This is focused differential evidence, not complete F34
+closure: malformed/null native fields, numeric threshold boundaries,
+additional positions/orders, broader confirmation-position combinations,
+SQL-level non-SEK refusal versus standalone abnormal financial attribution,
+and compound abnormal findings still require explicit differential cases.
+F34 therefore remains open. F18 remains open, as do the accepted 65D.5B
+atomic projection/result, protected successor gate replay and supported hold
+resolution boundaries. No expected successor is authoritative at this
+checkpoint.
+
+The first connected expected case initially exposed that the snapshot includes
+durable read reservations with no observation yet recorded. The SQL predicate
+now skips only entries whose canonical payload and digest are both absent;
+one-sided absence or a digest mismatch refuses the source. The rejection case
+also established that the canonical response represents no affected deals as
+JSON `null`, not an empty array. The predicate handles that exact representation
+and uses explicit JSON shape guards so scalar values cannot be passed to
+`jsonb_array_length`. Migration downgrade now removes the predicate while
+retaining its existing refusal to discard populated immutable lineage.
 
 Focused verification on disposable PostgreSQL 16 and Python 3.12.3:
 
-- The 0033 round-trip provisioning, privilege inventory and migration
-  round-trip tests passed (**3 passed**).
-- The full existing PostgreSQL role-provisioning tests and focused native
-  service/owner privilege regressions passed (**6 passed**), including the
-  exact owner-function inventory updated for the new source reader.
-- The connected two-not-found-polls-then-terminal replay passed (**1 passed**).
-- The connected exact source-reader, cross-account refusal and protected vs
-  standalone currency regression passed (**1 passed**).
-- The connected F36 lost-response and F37 definitive-rejection fail-closed
-  scenarios passed (**2 passed**); seven expected/acknowledged connected
-  cases also passed (**7 passed**).
-- Focused Ruff check and format check passed. A repository-wide Python suite,
-  SQL predicate differential tests, and full staged CI acceptance were not run.
+- Complete connected empirical OPEN suite, including bidirectional SQL/Python
+  classification and migration round-trip: **101 passed**.
+- Restricted 0033 reader authority and revision-aware provisioning tests:
+  **2 passed**.
+- The predicate remains deliberately non-authorizing; there are no lineage
+  writes or finalizer API tests because those operations do not exist yet.
+- Broader malformed/null/boundary differential tests, all historical role
+  inventories, the full repository suite, CodeQL, and comprehensive staged CI
+  have not yet been verified for this checkpoint.
 
 Exact focused commands:
 
@@ -747,6 +769,7 @@ pytest -q tests/test_connected_empirical_open.py::test_empirical_postdispatch_re
   -k lost_response
 pytest -q tests/test_connected_empirical_open.py::test_empirical_postdispatch_reads_are_durable \
   -k 'rejected and acknowledged'
+pytest -q tests/test_connected_empirical_open.py
 pytest -q tests/test_postgres_roles.py \
   tests/test_native_atomic_admission.py::test_scoped_api_denials_and_backing_privileges \
   tests/test_native_atomic_admission.py::test_writer_direct_invocation_and_reprovisioning

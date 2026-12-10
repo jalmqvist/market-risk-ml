@@ -1151,6 +1151,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
         ),
     ],
 )
+@pytest.mark.parametrize("prepared", ["BUY", "SELL"], indirect=True)
 def test_empirical_postdispatch_reads_are_durable(
     prepared,
     peer,
@@ -1166,6 +1167,12 @@ def test_empirical_postdispatch_reads_are_durable(
     rejected,
 ):
     owner, _, config, opening, _, _ = prepared
+    side = json.loads(opening.canonical_request)["side"]
+    confirmation_stop = str(
+        Decimal("10911") + Decimal(confirmation_stop) - Decimal("10711")
+        if side == "SELL"
+        else Decimal(confirmation_stop)
+    )
     principal = next(iter(config.operators.values()))
     presentation = issue(prepared, valid_for=20)
     broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
@@ -1183,7 +1190,7 @@ def test_empirical_postdispatch_reads_are_durable(
             "dealId": "booked-mini",
             "affectedDeals": [{"dealId": "booked-mini", "status": "OPENED"}],
             "epic": REQUEST_V2.instrument,
-            "direction": "BUY",
+            "direction": side,
             "size": confirmation_quantity,
             "level": "10811",
             "stopLevel": confirmation_stop,
@@ -1195,9 +1202,9 @@ def test_empirical_postdispatch_reads_are_durable(
             "dealId": "booked-mini",
             "dealReference": "empirical-open",
             "size": quantity,
-            "direction": "BUY",
+            "direction": side,
             "level": "10811",
-            "stopLevel": "10711",
+            "stopLevel": "10911" if side == "SELL" else "10711",
             "controlledRisk": controlled,
         },
     }
@@ -1345,10 +1352,9 @@ def test_empirical_postdispatch_reads_are_durable(
         )
         assert attributed.account_margin_sek == Decimal("125")
         assert attributed.reference_level is not None
-        assert (
-            attributed.adverse_deviation
-            == attributed.execution_level - attributed.reference_level
-        )
+        assert attributed.adverse_deviation == (
+            Decimal("1") if side == "BUY" else Decimal("-1")
+        ) * (attributed.execution_level - attributed.reference_level)
     snapshot = replay_inputs["snapshot"]
     action, eligibility = replay_inputs["action"], replay_inputs["eligibility"]
     if commit_mode in {"polling", "source-reader"}:

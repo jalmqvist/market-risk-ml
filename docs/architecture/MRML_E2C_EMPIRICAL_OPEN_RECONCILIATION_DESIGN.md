@@ -1,8 +1,10 @@
 # 65D.4C: native-evidence-backed empirical OPEN reconciliation
 
-Status: architecture accepted in principle; this document refines F30–F33 for
-final design review. No authority-changing migration or deployment is approved
-by this document; explicit implementation authorization remains required.
+Status: architecture accepted; 65D.5A implementation is authorized for the
+bounded native-source foundation and non-authorizing predicate. The atomic
+result, gate projection, successor replay and hold-resolution boundary remain
+unimplemented and unauthorized. Deployment and operational authority remain
+separately reviewed.
 Accepted 65D.3 baseline: `ed66988ff0f1c8ecd046907b3fcf8bb5a9efb791`.
 65D.4C refinement starts from `7729b2490603a758c3401baaf17803ff591053d2`.
 

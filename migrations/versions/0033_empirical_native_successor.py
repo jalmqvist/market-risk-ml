@@ -170,15 +170,18 @@ def upgrade() -> None:
             IF opening->>'contract' IS DISTINCT FROM 'protected-empirical-open-v1'
                 OR opening->>'purpose' IS DISTINCT FROM 'BOUNDED_DEMO_LIFECYCLE'
                 OR opening->>'lane' IS DISTINCT FROM 'connected-synthetic'
-                OR opening->>'evaluator' IS DISTINCT FROM 'mini-empirical-eligibility-v1'
+                OR opening->>'evaluator' IS DISTINCT FROM
+                    'mini-empirical-eligibility-v1'
                 OR opening->>'policy_id' IS NULL
                 OR opening->>'policy_approved_at' IS NULL
                 OR opening->>'true_source_age_verified' IS DISTINCT FROM 'false'
-                OR opening->'broker_relative_utc_error_bound' IS DISTINCT FROM 'null'::jsonb
+                OR opening->'broker_relative_utc_error_bound'
+                    IS DISTINCT FROM 'null'::jsonb
                 OR (opening->'eligibility'->'refusals') IS DISTINCT FROM '[]'::jsonb
                 OR opening->'eligibility'->'valid_before' IS NULL
                 OR opening->'action'->>'policy_sha256' IS DISTINCT FROM
-                    'e51321b71a560724414884791164b24e05f1fe95e3cdd7f3d3a8913649ef53b5' THEN
+                    'e51321b71a560724414884791164b24e05f1fe95e3cdd7f3d3a8913649ef53b5'
+                THEN
                 RETURN jsonb_build_object(
                     'outcome', 'unresolved', 'findings', '["upstream_source_refused"]'
                 );
@@ -224,7 +227,8 @@ def upgrade() -> None:
             observations := source->'observations';
             IF jsonb_typeof(observations) <> 'array' OR
                 jsonb_array_length(observations) = 0 OR
-                source->>'transport_outcome' IS NULL OR source->>'transport_outcome' NOT IN (
+                source->>'transport_outcome' IS NULL OR
+                source->>'transport_outcome' NOT IN (
                     'acknowledged', 'timeout', 'lost_response', 'malformed',
                     'reference_mismatch', 'unknown'
                 ) THEN
@@ -413,7 +417,8 @@ def upgrade() -> None:
 
             positions := exposure->'positions';
             orders := exposure->'working_orders';
-            IF confirmation->>'deal_reference' IS DISTINCT FROM source->>'reference' THEN
+            IF confirmation->>'deal_reference' IS DISTINCT FROM
+                source->>'reference' THEN
                 RETURN jsonb_build_object(
                     'outcome', 'unresolved', 'findings', '["confirmation_reference"]'
                 );
@@ -516,7 +521,8 @@ def upgrade() -> None:
                 terms->'trailing_step'->>'status' IS DISTINCT FROM 'missing' OR
                 terms->'trailing_step'->'value' IS DISTINCT FROM 'null'::jsonb OR
                 terms->'trailing_stop_distance'->>'status' IS DISTINCT FROM 'missing' OR
-                terms->'trailing_stop_distance'->'value' IS DISTINCT FROM 'null'::jsonb THEN
+                terms->'trailing_stop_distance'->'value' IS DISTINCT FROM 'null'::jsonb
+            THEN
                 findings := findings || '["unexpected_protection"]'::jsonb;
             END IF;
             isolated := jsonb_array_length(positions) = 1 AND
