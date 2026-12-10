@@ -19,9 +19,16 @@
 - Obtain explicit authorization before making broker requests, activating
   operational authority or changing a maintainer database. Use disposable
   PostgreSQL for integration testing and synthetic broker evidence.
-- Before declaring an implementation PR ready for independent review, verify
-  the required GitHub CI checks passed on the exact current PR head SHA.
-  Recheck after pushing a new head.
+- During intermediate implementation, run static checks and focused tests for
+  affected behavior. For corrections, run the relevant regressions. Use
+  disposable PostgreSQL at subsystem integration checkpoints. See
+  [staged CI verification](docs/CI_VERIFICATION.md) for manual draft runs.
+- Mark a candidate ready to trigger comprehensive CI. Before requesting
+  independent review, verify that acceptance and every required job passed
+  for the exact current PR head. Recheck after pushing a new head. Merge only
+  once all required acceptance checks have passed.
+- At release, consolidate implementation verification, maintainer deployment
+  acceptance and operational acceptance evidence.
 - Synchronize affected documentation. Record implementation verification,
   maintainer deployment acceptance and operational acceptance as separate
   checkpoints. See the [roadmap](docs/ROADMAP.md) and
