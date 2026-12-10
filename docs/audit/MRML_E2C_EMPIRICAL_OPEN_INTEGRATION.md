@@ -1016,3 +1016,182 @@ remains a blocker. Actual broker authorship, compromised trusted collector,
 deployment/process isolation and credential activation remain explicit trust
 or later W3/W4 acceptance boundaries. CLOSE, broker requests/orders,
 deployment/operational enablement and merge remain explicit non-goals here.
+
+## W1 / 65D.5C bounded acceptance (2026-12-10)
+
+Reviewed starting head: `0db56af2a87064f750fe2be7b4f835704d403351`.
+Implementation and regression revision:
+`529a101530da29e5bcaa511734b43dc751a4cec4`. Its predecessor,
+`d7ac79ad88e6180260b7c990b132c6849432896c`, fixes projection replay and
+adds the bounded connected cases. The follow-up audit commit records this
+evidence without changing the tested code or fixtures.
+
+### Failure recovery and correction
+
+The handoff reported complete-run failures in committed acknowledgement loss
+and competing finalization, with successful individual reruns. The original
+tracebacks and per-case timing were unavailable in the PR discussion, Git
+history, integration audit, and the original GitHub Actions run. PR run
+[48583493836](https://github.com/jalmqvist/market-risk-ml/actions/runs/48583493836)
+had zero jobs and zero artifacts.
+
+A new manual full run on the exact reviewed SHA recovered the same failure
+signature independently. The [PostgreSQL job](https://github.com/jalmqvist/market-risk-ml/actions/runs/48608850125/job/149375320533)
+reported 9 failed, 1665 passed, 7 skipped in 430.46 s. Its runtime replay
+failures were BUY competing, SELL committed, BUY/SELL normal finalization,
+and BUY uncertain transport, all at the outstanding-claim assertion. The
+other failures were two historical downgrade cases, one shipped role audit
+and one scoped native admission role audit. The manual static job stopped at
+Ruff. Pinned MPML integration passed.
+
+A local complete run (`pytest -q -rs --tb=long tests/test_connected_empirical_open.py`)
+started from the reviewed checkout and reproduced the BUY
+`competing` and SELL `committed` failures. Both reached the final
+runtime gate replay, where the outstanding-claim assertion failed with
+`EVIDENCE_UNREPLAYABLE`, `CLAIM_UNRESOLVED` and `UNATTRIBUTED_POSITION`.
+The matching result, successor transition and original hold had already
+committed and passed readback. The run ended with 189 passed and 2 failed
+in 323.38 s. Alembic imports migrations per fixture, and work on the candidate
+overlapped the tail of that run, so the count is diagnostic evidence and is
+not an isolated exact-head acceptance run. Pre-fix focused runs also failed
+at the outstanding-claim assertion across multiple modes, including direct
+SQL on the uncertain-transport path.
+
+Migration 0034's projection timestamp codec stripped trailing zeros from
+nonzero fractional seconds. The journal hashes Python UTC
+`datetime.isoformat()` with six fractional digits when microseconds are
+nonzero. A timestamp ending in a zero therefore made physically valid
+projection rows fail journal digest verification. This was an intermittent
+functional replay defect, independent of the commit hook or competing
+transaction mechanics. The original tracebacks would be needed to attribute
+every historical failure conclusively. The corrected SQL codec preserves
+six digits and omits the fraction at zero. The migration round-trip checks
+zero, trailing-zero and full-precision fractions deterministically.
+Empirical gate recovery also requires the assessment identified by the
+native-backed replay result before resolving the claim. It cannot consume a
+generic assessment merely because a transition names one. The candidate
+removes the debug print, fixes the pre-existing Ruff, format, mypy and
+trailing-whitespace errors, and evaluates gate recovery at the persisted
+transition recording timestamp. Concurrency starts both callers through a
+barrier. Broker or database authority deadlines retain their original bounds.
+
+The [first corrected workflow](https://github.com/jalmqvist/market-risk-ml/actions/runs/48610206635)
+passed default verification and pinned MPML integration. Its PostgreSQL job
+reported 1672 passed, 4 failed and 7 skipped in 667.46 s. Every connected OPEN
+case passed. The four remaining failures were the historical downgrade and
+privilege cases identified on the reviewed SHA.
+
+The historical downgrade had left the public assessment-manifest trigger
+function owned by `mrml_admission_owner` after the acquisition schema was
+removed. That caused provisioning to reject the role as owning an unexpected
+routine. Migration 0034 now restores the journal owner, security-invoker
+behavior, search path, and original execute grant on downgrade. The two
+role assertions now check the exact 0034 routine ownership and privilege
+surface, including the read-only gate replay function for runtime and issuer
+and the explicit absence of admission authority to invoke finalization.
+No broadened grants were introduced to satisfy the regressions.
+
+### Bounded F18/F34 evidence
+
+| Acceptance matrix row | Evidence |
+| --- | --- |
+| Exact source, identity and privilege binding | Connected BUY/SELL sessions log in as `mrml_reconciliation_service` and call `finalize_empirical_open(uuid, uuid, text)` directly. Random attempt, unrelated principal and wrong account are refused by source binding. Runtime, issuer and admission logins receive SQLSTATE 42501 for finalization. Direct inserts into observation, assessment, transition, native source, result, lineage and recovery tables, legacy caller-payload finalization, and role escalation are denied. Fixtures provision twice before opening restricted logins. Revision-aware provisioning separately walks historical revisions and reapplies grants. |
+| Source substitution and contradictory evidence | Existing digest-valid attempt, reference and session substitutions, missing and malformed authority values, confirmation identity, missing protection, SEK scope, risk and financial boundaries, terminal evidence, and receipt coverage/chronology cases retain their differential checks. All unresolved atomic cases also call the SQL finalizer directly through the restricted login and require unresolved with zero result or transition. The generic journal ACK is refused by the ordinary write path; the finalizer separately refuses an unrelated historical ACK seeded by the disposable fixture owner. |
+| Native result and successor | BUY/SELL expected cases commit direct SQL and require matching source digest, one native result lineage, one result, five linked projections with recorded ACK or four with `lost_response`, one assessment, one transition and one original committed hold event. Exact readback and runtime replay reproduce the booked demo deal and the 0.10 structural predecessor. The retained supported lost response has no manufactured ACK. Abnormal and definitive rejection retain pending holds and establish neither successor nor assessment. |
+| Rollback, readback and one-shot authority | Interrupted and aborted transactions leave no result, projection, assessment, transition, or hold resolution. The lost-ack fixture commits before raising its synthetic error and exercises wrapper readback, followed by independent SQL readback. Competing finalizers both report the same outcome, leaving one result, transition and hold event. The existing connected, consumed-approval and dispatch regressions cover the original one-shot mutation and refusal of renewed OPEN authority. |
+| Compatibility | Focused role and historical provisioning, migration round-trip, protected reconciliation, ordinary gate, native atomic admission and frozen empirical policy regressions are listed below. |
+
+The permitted reconciliation login can read exact sources and request a
+source-derived operation, but cannot supply canonical or projection payloads,
+write source tables, or assume the owning role. The typed canonical collector
+and reviewed scoped administrator remain within the accepted trust boundary.
+The negative mutations made by the disposable fixture owner check refusal
+consequences beyond that login's reachable write surface. Exhaustive
+duplicate-key, missing/null/wrong-type permutation, and arbitrary JSON
+representation equivalence remain deferred under the finite rc1 contract.
+The native source/receipt binding, canonical producer and positive predicate
+remain required. Broker authorship, trusted collector or DBA compromise,
+production credential/service isolation, and separate fresh CLOSE evidence
+remain outside this W1 checkpoint.
+
+### Verification commands and results
+
+The local runs used Python 3.12.14, pytest 8.4.2 and disposable PostgreSQL
+16.16. Both Docker instances bound to loopback and used trust authentication
+for passwordless test roles, as the staged CI workflow does. The first
+attempt with password authentication was stopped when fixtures could not log
+in with the passwordless issuer role. An intermediate local full run was
+interrupted after a disposable container initialization exhausted local disk
+space. Its results are excluded. The clean full run uses a separate fresh
+cluster. No maintainer database was involved.
+
+```sh
+# Use 55465 for the connected and grouped runs and 55467 for the final full run.
+export MRML_TEST_POSTGRES_URL=postgresql+psycopg://postgres@127.0.0.1:55465/mrml_test
+export MRML_TEST_ROLE_ADMIN_URL=postgresql+psycopg://postgres@127.0.0.1:55465/postgres
+
+pytest -q -rfs --tb=short tests/test_connected_empirical_open.py
+pytest -q -rfs --tb=short tests/test_postgres_roles.py tests/test_journal_migration.py \
+  tests/test_protected_reconciliation.py tests/test_account_gate.py \
+  tests/test_native_atomic_admission.py tests/test_ig_empirical_policy.py
+pytest -q -rfs --tb=short \
+  tests/test_account_integrity.py::test_shipped_barriers_and_roles \
+  tests/test_atomic_admission_foundation.py::test_upgrade_provision_and_empty_downgrade \
+  tests/test_native_atomic_admission.py::test_scoped_api_denials_and_backing_privileges \
+  tests/test_connected_empirical_open.py::test_empirical_reconciliation_migration_roundtrips
+for iteration in 1 2 3 4 5; do
+  pytest -q -rfs --tb=short tests/test_connected_empirical_open.py \
+    -k 'postdispatch and (committed or competing)' || exit
+done
+pytest -q -rfs --tb=short 'tests/test_connected_empirical_open.py::test_empirical_postdispatch_reads_are_durable[BUY-0.10-False-0.00-0.10-10711-expected-competing-acknowledged-False-None]'
+pytest -q -rfs --tb=short 'tests/test_connected_empirical_open.py::test_empirical_postdispatch_reads_are_durable[SELL-0.10-False-0.01-0.10-10711-expected-committed-acknowledged-False-None]'
+pytest -q -rfs --tb=short
+# The staged full workflow uses the selected branch's exact head.
+gh workflow run ci.yml --repo jalmqvist/market-risk-ml \
+  --ref codex/connected-empirical-open -f verification=full
+ruff check .
+ruff format --check .
+mypy src
+git diff --check
+git diff --check origin/main...HEAD
+```
+
+| Local verification | Result |
+| --- | --- |
+| Focused boundary and recovery run at `d7ac79ad88e6180260b7c990b132c6849432896c`, with `-k 'journal-substitution or postdispatch and (finalized or committed or aborted or competing or interrupted or source-attempt-mismatch) or migration_roundtrips'` on the connected file | 23 passed, 170 deselected, 0 skipped, 57.36 s. |
+| Complete connected suite on the first corrected revision | 193 passed, 0 skipped, 350.05 s. The separate historical downgrade fix landed after this run started. |
+| Complete connected suite at the final implementation revision | 193 passed, 0 skipped, 348.94 s. |
+| Focused historical migration and role corrections | 5 passed, 0 skipped, 5.83 s. |
+| Grouped regression | 227 passed, 0 skipped, 169.46 s. |
+| Five selected recovery reruns | 4 passed per run, 20 total, 0 skipped. Durations 15.28, 15.23, 14.68, 14.37 and 14.46 s. |
+| Individual reproducer reruns | BUY competing 1 passed in 4.72 s. SELL committed 1 passed in 4.38 s. No skips. |
+| Complete repository PostgreSQL suite | 1676 passed, 7 skipped, 808.72 s. Six require the pinned MPML runtime checkout and one requires the separate canonical MPML parity checkout. Zero PostgreSQL-related skips. |
+| Ruff, Ruff format, mypy, working-tree and PR diff checks | Passed. Ruff 0.025 s, format 0.015 s (225 files), mypy 0.251 s (79 source files), working-tree diff 0.004 s, PR diff 0.027 s. |
+
+The warnings in these runs come from Alembic's legacy `prepend_sys_path`
+separator configuration. Focused runs and repeats are subsets of the complete
+suites. Deselections are selections by the command, distinct from skips.
+
+### Staged CI and merge disposition
+
+[Manual full run 48610968516](https://github.com/jalmqvist/market-risk-ml/actions/runs/48610968516)
+passed on implementation revision `529a101530da29e5bcaa511734b43dc751a4cec4`.
+The default job passed Ruff, formatting and mypy, with 1021 pytest cases
+passed and 662 skipped in 16.12 s. That job omits PostgreSQL configuration
+and MPML checkouts by design. The PostgreSQL job passed 1676 with 7 MPML-dependent
+skips in 664.16 s. Pinned MPML passed 5 with 1 existing strict expected
+failure for the frozen fixture prefix in 11.86 s, with zero skips, and its
+binding suite passed all 22 in 0.64 s. The aggregate manual verification
+job passed.
+
+The ready-PR run on the audit commit remains the required acceptance check.
+Its candidate SHA and tested synthetic merge SHA are recorded by the
+workflow. Follow [PR #65 checks](https://github.com/jalmqvist/market-risk-ml/pull/65/checks)
+for the current run's acceptance, test, postgres and mpml-runtime outcomes.
+The manual run establishes full verification on the implementation revision.
+Independent review and the ready-PR acceptance check remain merge gates.
+
+Implementation verification here covers the bounded synthetic OPEN checkpoint
+and structural predecessor only. Independent final review remains required.
+PR #65 remains open. Actual broker requests, orders, CLOSE implementation,
+W2, deployment changes, and operational enablement are outside this record.
