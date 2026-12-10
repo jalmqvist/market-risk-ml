@@ -57,6 +57,58 @@ R1–R10 are release obligations, not a claim that any invariant is already
 fully established. Implementation tests, maintainer deployment acceptance
 and actual lifecycle acceptance are different checkpoints.
 
+## 2A. Finite rc1 assurance boundary (maintainer decision 2026-12-10)
+
+R1–R10, the frozen action and empirical risk limits, normal operational
+barriers, explicit independent approval and no-resend rules are unchanged.
+The first release is a single-operator demo lifecycle, not general production
+execution or a proof of arbitrary-input decoder equivalence. The five
+packages W1–W5 in the [roadmap](../ROADMAP.md) control delivery order.
+Earlier implementation sequencing is retained for provenance.
+
+For W1, replace the open-ended F34 differential expansion requirement with
+the following finite acceptance obligations. F18 remains release-blocking:
+a restricted finalization caller must not establish an authoritative
+successor using substituted evidence, journal rows or caller-supplied facts.
+
+| Acceptance group | Required evidence |
+| --- | --- |
+| Exact source and privilege binding | Actual restricted-role calls; wrong attempt/principal/account and cross-scope substitution refused; exact immutable admission/dispatch/read/hold lineage; no legacy writer, direct backing write, role escalation or generic assessment bypass, including after reprovisioning |
+| Expected and abnormal evidence | Existing connected BUY/SELL matrix retained; exact factual attribution, confirmed identity, quantity, stop, no unrelated exposure, SEK scope, risk/deviation/financial boundaries, terminal confirmation, receipt coverage and chronology; supported uncertain transport without fabricated ACK; definitive rejection, abnormal and unresolved outcomes cannot clear the hold |
+| Reachable malformed or contradictory inputs | Review permitted source writers and canonical producer, including digest-valid substitutions; targeted negative cases for every authority-critical invariant and any reachable malformed-input class that could produce unsafe positive authority; typed shape, required values, numeric and timing checks; no known reachable SQL expected result when protected Python replay refuses or classifies otherwise |
+| Atomic finalization and recovery | One account lock and transaction for native-backed result, exact source-linked projection/assessment, successor revision and hold event; no partial authority; exact readback on commit ambiguity, interruption and competing finalizers; no renewed mutation authority |
+| Regression and deployment readiness | Existing connected, role/provisioning, migration, gate and admission regressions; comprehensive exact-head acceptance including PostgreSQL, static checks and explicit skip reasons before merge; service isolation and deployment evidence in W3/W4 |
+
+Use the accepted native-backed architecture; do not restore caller-payload
+authority or introduce parallel gates. Trust the existing protected canonical
+collector and explicitly scoped administrator boundary as already documented;
+the database does not prove broker authorship. Determine whether any proposed
+malformed representation can be introduced through a permitted source path
+and whether it changes authority. In particular, duplicate JSON object keys
+and exhaustive missing/null/wrong-type permutations are not independently
+mandatory rc1 gates where documented producer guarantees, restricted source
+paths and tested authority predicates exclude unsafe positive outcomes.
+If reachability or consequence remains material and unresolved, it is a
+blocker, not a deferred item. Do not waive known unsafe results or replace
+source-binding checks with trust in a caller-supplied digest.
+
+Before connecting the predicate to authoritative finalization, record a
+bounded acceptance matrix mapping existing evidence, remaining targeted tests,
+and justified deferrals to these groups. Complete those tests before accepting
+positive authority; do not require a separate further 65D.5A checkpoint.
+65D.5B implementation and 65D.5C acceptance are the next W1 milestones.
+Keep historical F34 findings visible and distinguish bounded rc1 acceptance
+from exhaustive equivalence, which remains deferred. No new infrastructure
+without a named invariant and demonstrated necessity. An unavailable test
+environment is not passing evidence.
+
+Abnormal, rejected or unresolved outcomes may remain held for separately
+authorized manual investigation; automated resolution of every abnormal
+case is not required for rc1. Such intervention cannot count as B4, authorize
+another OPEN or manufacture successful reconciliation. A clean successful
+synthetic OPEN/CLOSE and actual separately approved B3/B4 remain required.
+This decision is not authority to deploy or contact IG.
+
 ## 3. Freshness decision
 
 Do not pursue additional local clock measurements as a prerequisite to
@@ -149,7 +201,7 @@ does not authorize any credentialed requests. B4 requires its own independent
 approval based on reconciled OPEN and fresh exact exposure. No pre-approved
 blind CLOSE, second OPEN or automatic repair order.
 
-## 5. Remaining implementation sequence
+## 5. Remaining implementation sequence (historical milestone mapping; see W1–W5)
 
 | Stage | Focus | Invariants / exit gate |
 | --- | --- | --- |
