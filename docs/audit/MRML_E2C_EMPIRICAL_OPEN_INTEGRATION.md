@@ -973,3 +973,46 @@ The fixture applies `alembic upgrade head` and runs
 Migration installation, service-role reconciliation, exact readback, and the
 connected path remain unverified in this environment. No actual broker requests
 or deployment changes were made.
+
+## W1 / 65D.5B acceptance matrix (2026-12-10)
+
+This is the bounded acceptance matrix for connecting an authoritative positive
+result. It applies the maintainer's finite assurance decision in the rc1
+contract; it does not require exhaustive Python/SQL decoder equivalence.
+
+| Assurance group / invariant | Existing evidence | Targeted W1 evidence |
+| --- | --- | --- |
+| Exact source, principal, account, and role binding (R6–R7; preserve R1–R5) | `test_empirical_postdispatch_reads_are_durable`; `test_empirical_reconciliation_0033_reader_authority`; `test_empirical_reconciliation_provisioning_tracks_revision` | Wrong attempt/principal/account and source-projection substitutions cannot create or read a result; actual reconciliation-role call graph remains read-source/finalize/readback only; migration reprovisioning preserves exact grants. |
+| Expected vs abnormal/rejected/unresolved outcome, including uncertain transport (R6–R7) | Existing BUY/SELL and factual differential cases in `test_empirical_postdispatch_reads_are_durable`; `test_empirical_dispatch_records_one_transport_outcome`; `test_empirical_observation_commit_uncertainty_never_retries_open` | Expected source creates the successor only when the protected SQL predicate returns `expected`; accepted evidence after an independently recorded `lost_response` remains unacknowledged; abnormal/rejected stay pending and unresolved cannot write a terminal result or successor. |
+| Durable result, exact source lineage, projection/assessment and successor gate replay (F18, R7; structural R8 predecessor) | Existing journal/gate replay in `test_protected_reconciliation.py`; current immutable result and legacy-resolution guards in migrations 0029–0033 | Finalizer creates exact native-read-linked provider-neutral rows and assessment; gate recovery verifies that result/lineage/transition/hold event rather than adopting caller or later generic rows. |
+| Atomicity, recovery and no renewed authority (R6) | `test_empirical_atomic_failure`; `test_empirical_dispatch_worker_interruption`; `test_lost_empirical_commit_acknowledgement`; existing one-shot and no-retry tests | Injected finalization failure rolls back every authority write; committed and aborted acknowledgement loss resolve only by fresh exact readback; interruption and competing finalizers yield either no write set or one immutable result; no second dispatch. |
+| Privilege, ordinary gate and migration regression (F18; preserve R1–R5) | `test_postgres_roles.py`; `test_native_atomic_admission.py`; `test_ig_empirical_policy.py`; `test_account_gate.py`; `test_empirical_reconciliation_migration_roundtrips` | Test with actual restricted roles that legacy caller-payload writers, direct bridge/result/hold writes and role escalation cannot finalize; exact head migrations and reprovisioning retain ordinary non-empirical semantics. |
+
+Baseline on this exact starting head `b7edc38c2290d87c59569b9f921f84063550aa92`:
+disposable PostgreSQL 16, Python 3.12; `MRML_TEST_ROLE_ADMIN_URL=postgresql+psycopg://postgres@127.0.0.1:55439/postgres MRML_DATABASE_URL=postgresql+psycopg://postgres@127.0.0.1:55439/postgres pytest -q tests/test_connected_empirical_open.py`
+passed **191 tests, zero skipped**, with 191 Alembic deprecation warnings, in
+273.06 seconds. This is the regression baseline; it predates the W1 changes.
+
+Migration 0033 intentionally supplies only an immutable source reader and a
+non-authorizing predicate; it has no database-owned transaction that creates
+the compatibility projection, assessment, successor transition and original
+hold event atomically. The legacy payload-taking result writers are revoked
+from the admission service. A new migration is therefore required for the
+already-approved no-payload finalizer/readback contract, its private source
+lineage and exact role grants. This is the minimum schema change needed for
+R6/R7 and F18; no new service process, general execution framework or broker
+support is included in this checkpoint.
+
+The bounded F34 review covers the immutable source reader, typed canonical
+producer, restricted source-writing API and the predicate's authority-critical
+expected conditions. The reconciliation role cannot mutate or substitute
+native source; the existing admission/collector remains the trusted source
+writer and its typed producer and digest-bound API are the documented trust
+boundary. Duplicate-key and arbitrary malformed-object permutations are
+deferred as exhaustive representation equivalence only where they cannot be
+introduced through the permitted reconciliation path or produce a positive
+result through the reviewed predicate. Any reachable unsafe positive result
+remains a blocker. Actual broker authorship, compromised trusted collector,
+deployment/process isolation and credential activation remain explicit trust
+or later W3/W4 acceptance boundaries. CLOSE, broker requests/orders,
+deployment/operational enablement and merge remain explicit non-goals here.
