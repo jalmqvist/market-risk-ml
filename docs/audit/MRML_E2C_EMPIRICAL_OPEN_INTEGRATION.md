@@ -855,35 +855,58 @@ deprecation warnings, in 148.35 seconds. These results establish the
 non-authorizing predicate baseline only, not complete F34 acceptance or
 authoritative reconciliation.
 
-This continuation adds identical retained-source Python/SQL differential
-coverage for missing position stop, missing confirmation stop, mismatched
-protection, wholly absent booked terms, and malformed numeric representation.
-Test-only synthetic fixture construction rewrites canonical observations and
-their digest while disabling immutability triggers on the disposable
-database; no production mutation interface or source-write grant was added.
-The tests also compare classifications, findings arrays and supported
-attribution facts under PostgreSQL `UTC` and `Europe/Stockholm` session time
-zones. Database-generated snapshot timestamps may carry the session's explicit
+This continuation adds retained-source Python/SQL differential coverage for
+missing position stop, missing confirmation stop, mismatched protection,
+absent booked terms, and malformed numeric representations. Additional cases
+cover missing/null/nonnumeric position size, incorrectly typed account
+balances, malformed array shape, substituted attempt/session/reference and
+confirmation identities, digest mismatch, invalid receipt timestamp brackets,
+and financial-consistency boundaries on both signs. The existing matrix also
+covers signed execution-deviation boundaries, actual margin at zero/500 and
+outside those bounds, both SEK currency guards, extra positions/orders,
+compound abnormal evidence, reused/unreserved receipt and request IDs, receipt
+chronology, supported lost-response classification, nonterminal polling and
+terminal confirmation.
+
+Test-only fixture construction alters retained evidence only inside disposable
+PostgreSQL databases; the digest-mismatch case drops the relevant check
+constraint only in that isolated fixture. No production source mutation
+interface or source-write grant was added. The tests compare classifications,
+findings arrays and factual attribution where the Python replay returns facts,
+and execute the SQL predicate under PostgreSQL `UTC` and
+`Europe/Stockholm`. Python's generic unresolved result can carry no finding
+while SQL returns a specific refusal finding; the comparison requires equal
+classification and verifies the SQL result remains a findings array.
+Database-generated snapshot timestamps may carry the session's explicit
 offset, while canonical native receipt/bracket timestamps retain their UTC
 representation and existing chronology/deadline validation.
 
 The initial differential run exposed that valid missing protection was being
-classified as unresolved by SQL despite the Python pipeline supporting factual
-attribution. SQL now records `unexpected_protection` for a valid position with
-missing booked terms or stop evidence, and still refuses malformed typed
-representations. It also emits refusal findings as JSON arrays rather than
-JSON strings. Derived margin-difference values are compared to Python Decimal
-arithmetic within `1e-24` solely to account for Python's default Decimal
-context rounding; source values and other returned financial facts are compared
-exactly.
+classified as unresolved by SQL despite Python supporting factual attribution.
+SQL now records `unexpected_protection` for a valid position with missing
+booked terms or stop evidence, while malformed typed representations remain
+unresolved. Refusal findings are emitted as JSON arrays. Derived
+margin-difference values are compared to Python Decimal arithmetic within
+`1e-24` solely to account for Python's default Decimal context rounding; source
+values and other returned financial facts are compared exactly.
 
-Additional signed-deviation, margin, financial-consistency, exposure,
-currency-guard, compound-abnormal and source-integrity differential cases are
-being exercised in this continuation. Results and any remaining omissions are
-recorded after the checkpoint runs. The predicate remains diagnostic and
-non-authorizing; no lineage/result insertion, accepted successor transition,
-hold resolution, CLOSE authority, or operational enablement is introduced.
-No actual broker requests, orders, deployment changes, or merge occurred.
+Verification on disposable PostgreSQL 16.16 / Python 3.12.3:
+
+- `MRML_TEST_ROLE_ADMIN_URL=postgresql+psycopg://postgres@127.0.0.1:55439/postgres MRML_DATABASE_URL=postgresql+psycopg://postgres@127.0.0.1:55439/postgres pytest -q tests/test_connected_empirical_open.py` — 191 passed, zero skipped, 191 Alembic deprecation warnings, 304.99 seconds.
+- `MRML_TEST_ROLE_ADMIN_URL=postgresql+psycopg://postgres@127.0.0.1:55439/postgres MRML_DATABASE_URL=postgresql+psycopg://postgres@127.0.0.1:55439/postgres pytest -q tests/test_postgres_roles.py tests/test_ig_empirical_policy.py tests/test_account_gate.py tests/test_native_atomic_admission.py` — 150 passed, 39 skipped, 88 Alembic deprecation warnings, 77.79 seconds.
+- Focused expanded differential cases — 22 passed and 12 passed in separate runs; these are subsets of the 191-test connected suite, not additional tests.
+- `ruff check` and `ruff format --check` on the changed migration and Python tests, plus `python -m compileall` — passed.
+- All documented `tests/*.py` paths in this audit were checked against the repository tree and exist.
+
+This improves F34 differential coverage but does not close the entire requested
+matrix: the differential suite does not yet enumerate every required field's
+missing/null/wrong-type variant or every canonical JSON representation
+corruption (for example duplicate object keys) against both replay and SQL.
+F34 therefore remains open; do not claim predicate completion. The predicate
+remains diagnostic and non-authorizing. No lineage/result insertion, accepted
+successor transition, hold resolution, CLOSE authority, or operational
+enablement is introduced. No actual broker requests, orders, deployment
+changes, or merge occurred.
 
 ### 65D.4C final design refinement (F30–F33)
 
