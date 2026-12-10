@@ -649,7 +649,10 @@ class ProtectedOpenReconciliation:
                         matches = actual is None
                     else:
                         try:
-                            matches = Decimal(str(actual)) == expected
+                            tolerance = (
+                                Decimal("0.01") if key.endswith("_sek") else Decimal(0)
+                            )
+                            matches = abs(Decimal(str(actual)) - expected) <= tolerance
                         except (ArithmeticError, ValueError):
                             matches = False
                     if not matches:

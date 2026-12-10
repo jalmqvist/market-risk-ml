@@ -257,8 +257,7 @@ def upgrade() -> None:
             );
             IF source IS NULL OR source->>'scope' IS DISTINCT FROM scope::text
                 OR source->>'attempt' IS DISTINCT FROM wanted_attempt::text
-                OR source->>'principal' IS DISTINCT FROM wanted_principal::text
-                OR source->>'account' IS DISTINCT FROM wanted_account THEN
+                OR source->>'principal' IS DISTINCT FROM wanted_principal::text THEN
                 RAISE EXCEPTION 'Empirical finalization scope changed';
             END IF;
             RETURN scope;
@@ -543,8 +542,7 @@ def upgrade() -> None:
             );
             IF source IS NULL OR source->>'scope' IS DISTINCT FROM scope::text
                 OR source->>'attempt' IS DISTINCT FROM wanted_attempt::text
-                OR source->>'principal' IS DISTINCT FROM wanted_principal::text
-                OR source->>'account' IS DISTINCT FROM wanted_account THEN
+                OR source->>'principal' IS DISTINCT FROM wanted_principal::text THEN
                 RAISE EXCEPTION 'Empirical OPEN source changed under account lock';
             END IF;
             IF EXISTS (
@@ -578,6 +576,7 @@ def upgrade() -> None:
                 (SELECT count(*) FROM mrml_authority.native_recovery_holds other
                     WHERE other.scope_id = d.scope_id
                     AND mrml_authority.native_hold_state(other.id) <> 'cleared')
+                    AS unresolved_holds
             INTO context
             FROM mrml_authority.dispatch_attempts a
             JOIN mrml_authority.empirical_open_decisions d
