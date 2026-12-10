@@ -423,8 +423,14 @@ def upgrade() -> None:
                     'MARKET_CLOSED', 'MARKET_OFFLINE', 'INSTRUMENT_NOT_FOUND'
                 ) AND jsonb_array_length(positions) = 0 AND
                     jsonb_array_length(orders) = 0 AND
-                    coalesce(jsonb_array_length(confirmation->'affected_deals'), 0) = 0
-                THEN
+                    (CASE
+                        WHEN confirmation->'affected_deals' IS NULL OR
+                            confirmation->'affected_deals' = 'null'::jsonb
+                        THEN true
+                        WHEN jsonb_typeof(confirmation->'affected_deals') = 'array'
+                        THEN jsonb_array_length(confirmation->'affected_deals') = 0
+                        ELSE false
+                    END) THEN
                     RETURN jsonb_build_object(
                         'outcome', 'rejected', 'deal_id', NULL, 'quantity', NULL,
                         'findings', '[]'::jsonb
