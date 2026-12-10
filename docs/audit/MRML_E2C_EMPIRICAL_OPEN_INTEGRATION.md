@@ -832,8 +832,7 @@ pytest -q tests/test_connected_empirical_open.py
 pytest -q tests/test_postgres_roles.py \
   tests/test_native_atomic_admission.py::test_scoped_api_denials_and_backing_privileges \
   tests/test_native_atomic_admission.py::test_writer_direct_invocation_and_reprovisioning
-pytest -q tests/test_empirical_open_attribution.py \
-  tests/test_empirical_open_reconciliation.py \
+pytest -q tests/test_ig_empirical_policy.py \
   tests/test_account_gate.py tests/test_native_atomic_admission.py
 ruff check .
 ruff format --check .
@@ -842,6 +841,49 @@ mypy src
 
 Current code head: `26176a6856c8d8cc8cc4b523cb4e36fdc759abd5`. No actual broker
 requests, orders, deployment changes, CLOSE implementation, or merge occurred.
+
+### 65D.5A.3 — test-driven F34 differential continuation
+
+The maintainer's accepted migration 0033 corrections and L8 evidence are
+preserved: F40 renamed only the PL/pgSQL local timestamp variable to avoid an
+ambiguous column reference; F41 parenthesized all seven affected nested
+exposure JSONB expressions; F42 casts the malformed-source findings value to
+JSONB. L8F's 28 predicate cases are a subset of L8G, not additional cases.
+The maintainer reports L8G passed the complete connected suite on disposable
+PostgreSQL 16.16 / Python 3.12.3: 101 passed, zero skipped, 101 Alembic
+deprecation warnings, in 148.35 seconds. These results establish the
+non-authorizing predicate baseline only, not complete F34 acceptance or
+authoritative reconciliation.
+
+This continuation adds identical retained-source Python/SQL differential
+coverage for missing position stop, missing confirmation stop, mismatched
+protection, wholly absent booked terms, and malformed numeric representation.
+Test-only synthetic fixture construction rewrites canonical observations and
+their digest while disabling immutability triggers on the disposable
+database; no production mutation interface or source-write grant was added.
+The tests also compare classifications, findings arrays and supported
+attribution facts under PostgreSQL `UTC` and `Europe/Stockholm` session time
+zones. Database-generated snapshot timestamps may carry the session's explicit
+offset, while canonical native receipt/bracket timestamps retain their UTC
+representation and existing chronology/deadline validation.
+
+The initial differential run exposed that valid missing protection was being
+classified as unresolved by SQL despite the Python pipeline supporting factual
+attribution. SQL now records `unexpected_protection` for a valid position with
+missing booked terms or stop evidence, and still refuses malformed typed
+representations. It also emits refusal findings as JSON arrays rather than
+JSON strings. Derived margin-difference values are compared to Python Decimal
+arithmetic within `1e-24` solely to account for Python's default Decimal
+context rounding; source values and other returned financial facts are compared
+exactly.
+
+Additional signed-deviation, margin, financial-consistency, exposure,
+currency-guard, compound-abnormal and source-integrity differential cases are
+being exercised in this continuation. Results and any remaining omissions are
+recorded after the checkpoint runs. The predicate remains diagnostic and
+non-authorizing; no lineage/result insertion, accepted successor transition,
+hold resolution, CLOSE authority, or operational enablement is introduced.
+No actual broker requests, orders, deployment changes, or merge occurred.
 
 ### 65D.4C final design refinement (F30–F33)
 

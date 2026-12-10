@@ -114,6 +114,126 @@ def issue(prepared, valid_for=90):
     return projection
 
 
+def rewrite_synthetic_reconciliation_source(owner, attempt, mutation, level=None):
+    with owner.begin() as db:
+        db.exec_driver_sql("SET LOCAL session_replication_role = replica")
+        rows = db.execute(
+            text("""
+            SELECT o.id, o.canonical
+            FROM mrml_authority.empirical_reconciliation_observations o
+            JOIN mrml_authority.empirical_reconciliation_reads r ON r.id = o.id
+            WHERE r.attempt_id = :attempt
+        """),
+            {"attempt": attempt},
+        ).all()
+        assert len(rows) >= 2
+        for row in rows:
+            document = json.loads(row.canonical)
+            value = document["value"]
+            if isinstance(value, dict) and "positions" in value:
+                if mutation == "absent-booked-terms":
+                    value["positions"][0]["booked_terms"] = None
+                elif mutation == "malformed-stop-number":
+                    value["positions"][0]["booked_terms"]["stop_level"]["value"] = 10711
+                elif mutation == "scope-currency-eur":
+                    value["account_scope"]["currency"] = "EUR"
+                elif mutation == "account-currency-eur":
+                    value["account"]["currency"] = "EUR"
+                elif mutation == "additional-position":
+                    additional = deepcopy(value["positions"][0])
+                    additional["deal_id"] = "unrelated-deal"
+                    additional["deal_reference"] = "unrelated-reference"
+                    value["positions"].append(additional)
+                elif mutation == "additional-working-order":
+                    value["working_orders"].append(
+                        {
+                            "deal_id": "unrelated-order",
+                            "epic": "CS.D.EURUSD.CEEM.IP",
+                            "direction": "BUY",
+                            "size": "0.10",
+                            "deal_reference": "unrelated-reference",
+                            "status": "OPEN",
+                            "order_type": "LIMIT",
+                            "time_in_force": "GOOD_TILL_CANCELLED",
+                            "order_level": "10800",
+                            "created_date": None,
+                            "created_date_utc": None,
+                            "good_till_date": None,
+                            "attached_terms": None,
+                        }
+                    )
+                elif mutation == "compound-abnormal":
+                    value["positions"][0]["size"] = "0.05"
+                    value["positions"][0]["open_level"] = str(level)
+                    value["positions"][0]["booked_terms"] = None
+                    value["working_orders"].append(
+                        {
+                            "deal_id": "unrelated-order",
+                            "epic": "CS.D.EURUSD.CEEM.IP",
+                            "direction": "BUY",
+                            "size": "0.10",
+                            "deal_reference": "unrelated-reference",
+                            "status": "OPEN",
+                            "order_type": "LIMIT",
+                            "time_in_force": "GOOD_TILL_CANCELLED",
+                            "order_level": "10800",
+                            "created_date": None,
+                            "created_date_utc": None,
+                            "good_till_date": None,
+                            "attached_terms": None,
+                        }
+                    )
+                    value["account"]["balances"]["deposit"] = "501"
+                    value["account"]["balances"]["available"] = "1499"
+                elif mutation == "receipt-id-reused":
+                    receipts = document["receipts"]
+                    receipts[2]["receipt_id"] = receipts[1]["receipt_id"]
+                elif mutation == "receipt-unreserved":
+                    document["receipts"][2]["request_id"] = str(uuid4())
+                elif mutation == "receipt-bracket-outside":
+                    timing = document["receipts"][2]["timing"]
+                    timing["received_tick"] = timing["received_tick"] + 1
+                elif mutation == "receipt-missing-tick":
+                    document["receipts"][2]["timing"].pop("started_tick")
+                elif mutation.startswith("deviation-") or mutation == (
+                    "compound-abnormal"
+                ):
+                    value["positions"][0]["open_level"] = str(level)
+                    if mutation.startswith("deviation-"):
+                        stop = Decimal(level) + (
+                            Decimal("-100")
+                            if value["positions"][0]["direction"] == "BUY"
+                            else Decimal("100")
+                        )
+                        value["positions"][0]["booked_terms"]["stop_level"]["value"] = (
+                            str(stop)
+                        )
+            elif document["last_kind"] == "confirmation":
+                if mutation.startswith("deviation-") or mutation == "compound-abnormal":
+                    value["level"] = str(level)
+                if mutation.startswith("deviation-"):
+                    value["stop_level"] = str(
+                        Decimal(level)
+                        + (
+                            Decimal("-100")
+                            if value["direction"] == "BUY"
+                            else Decimal("100")
+                        )
+                    )
+                if mutation == "compound-abnormal":
+                    value["size"] = "0.10"
+            encoded = reconciliation.canonical(document)
+            db.execute(
+                text("""
+                UPDATE mrml_authority.empirical_reconciliation_observations
+                SET canonical = :canonical,
+                    digest = mrml_authority.acquisition_digest(:canonical)
+                WHERE id = :id
+            """),
+                {"canonical": encoded, "id": row.id},
+            )
+
+
 @pytest.mark.parametrize(
     ("kind", "value_type"),
     [("positions", PositionRead), ("working_orders", WorkingOrderRead)],
@@ -1224,6 +1344,51 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             False,
             "malformed-stop-number",
         ),
+        (
+            "0.10",
+            False,
+            "0.010001",
+            "0.10",
+            "10711",
+            "abnormal",
+            None,
+            "acknowledged",
+            False,
+            "financial-tolerance-outside",
+        ),
+        *[
+            (
+                "0.10",
+                False,
+                "0.00",
+                "0.10",
+                "10711",
+                expected,
+                None,
+                "acknowledged",
+                False,
+                case,
+            )
+            for case, expected in (
+                ("deviation-positive-boundary", "expected"),
+                ("deviation-positive-outside", "abnormal"),
+                ("deviation-negative-boundary", "expected"),
+                ("deviation-negative-outside", "abnormal"),
+                ("margin-zero", "expected"),
+                ("margin-500", "expected"),
+                ("margin-below-zero", "abnormal"),
+                ("margin-above-500", "abnormal"),
+                ("additional-position", "abnormal"),
+                ("additional-working-order", "abnormal"),
+                ("scope-currency-eur", "unresolved"),
+                ("account-currency-eur", "unresolved"),
+                ("compound-abnormal", "abnormal"),
+                ("receipt-id-reused", "unresolved"),
+                ("receipt-unreserved", "unresolved"),
+                ("receipt-bracket-outside", "unresolved"),
+                ("receipt-missing-tick", "unresolved"),
+            )
+        ],
     ],
 )
 @pytest.mark.parametrize("prepared", ["BUY", "SELL"], indirect=True)
@@ -1290,6 +1455,12 @@ def test_empirical_postdispatch_reads_are_durable(
         position["position"].pop("stopLevel")
     elif protection_case == "mismatched-stop":
         position["position"]["stopLevel"] = "10712" if side == "BUY" else "10912"
+    margin_deposit = {
+        "margin-zero": Decimal("0"),
+        "margin-500": Decimal("500"),
+        "margin-below-zero": Decimal("-0.01"),
+        "margin-above-500": Decimal("500.0001"),
+    }.get(protection_case, Decimal("125"))
     account = {
         "accountId": config.account_id,
         "currency": "SEK",
@@ -1297,8 +1468,10 @@ def test_empirical_postdispatch_reads_are_durable(
         "accountType": "CFD",
         "balance": {
             "balance": 2000,
-            "available": str(Decimal("1875") + Decimal(available_adjustment)),
-            "deposit": 125,
+            "available": str(
+                Decimal("2000") - margin_deposit + Decimal(available_adjustment)
+            ),
+            "deposit": str(margin_deposit),
             "profitLoss": 0,
         },
     }
@@ -1385,36 +1558,40 @@ def test_empirical_postdispatch_reads_are_durable(
                 == "booked-mini"
             )
         attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
-    if protection_case in {"absent-booked-terms", "malformed-stop-number"}:
-        with owner.begin() as db:
-            db.exec_driver_sql("SET LOCAL session_replication_role = replica")
-            row = db.execute(
-                text("""
-                SELECT o.id, o.canonical
-                FROM mrml_authority.empirical_reconciliation_observations o
-                JOIN mrml_authority.empirical_reconciliation_reads r ON r.id = o.id
-                WHERE r.attempt_id = :attempt
-                    AND o.canonical::jsonb->'value' ? 'positions'
-            """),
-                {"attempt": attempt},
-            ).one()
-            document = json.loads(row.canonical)
-            if protection_case == "absent-booked-terms":
-                document["value"]["positions"][0]["booked_terms"] = None
-            else:
-                document["value"]["positions"][0]["booked_terms"]["stop_level"][
-                    "value"
-                ] = 10711
-            encoded = reconciliation.canonical(document)
-            db.execute(
-                text("""
-                UPDATE mrml_authority.empirical_reconciliation_observations
-                SET canonical = :canonical,
-                    digest = mrml_authority.acquisition_digest(:canonical)
-                WHERE id = :id
-            """),
-                {"canonical": encoded, "id": row.id},
-            )
+    if protection_case in {
+        "absent-booked-terms",
+        "malformed-stop-number",
+        "scope-currency-eur",
+        "account-currency-eur",
+        "additional-position",
+        "additional-working-order",
+        "compound-abnormal",
+        "receipt-id-reused",
+        "receipt-unreserved",
+        "receipt-bracket-outside",
+        "receipt-missing-tick",
+    } or (protection_case is not None and protection_case.startswith("deviation-")):
+        initial = HistoricalEmpiricalOpen(config).inspect(attempt, peer)
+        reference_level = initial["attribution"].reference_level
+        assert reference_level is not None
+        requested_deviation = {
+            "deviation-positive-boundary": Decimal("50"),
+            "deviation-positive-outside": Decimal("50.0001"),
+            "deviation-negative-boundary": Decimal("-50"),
+            "deviation-negative-outside": Decimal("-50.0001"),
+        }.get(protection_case)
+        sign = Decimal(1 if side == "BUY" else -1)
+        adjusted_level = (
+            reference_level + requested_deviation / sign
+            if requested_deviation is not None
+            else reference_level + Decimal("51") / sign
+        )
+        rewrite_synthetic_reconciliation_source(
+            owner,
+            attempt,
+            protection_case,
+            adjusted_level,
+        )
     with owner.begin() as db:
         db.execute(
             text("""
@@ -1436,7 +1613,15 @@ def test_empirical_postdispatch_reads_are_durable(
     try:
         historical = HistoricalEmpiricalOpen(config).inspect(attempt, peer)
     except (AcquisitionRefused, ValueError):
-        if protection_case != "malformed-stop-number":
+        if protection_case not in {
+            "malformed-stop-number",
+            "scope-currency-eur",
+            "account-currency-eur",
+            "receipt-id-reused",
+            "receipt-unreserved",
+            "receipt-bracket-outside",
+            "receipt-missing-tick",
+        }:
             raise
         attributed = None
     else:
@@ -1449,18 +1634,21 @@ def test_empirical_postdispatch_reads_are_durable(
         with owner.connect() as db:
             db.exec_driver_sql(f"SET TIME ZONE '{timezone}'")
             db.exec_driver_sql("SET SESSION AUTHORIZATION mrml_reconciliation_service")
-            sql_results[timezone] = json.loads(db.scalar(
-                text("""
+            sql_results[timezone] = json.loads(
+                db.scalar(
+                    text("""
                     SELECT mrml_acquisition_api.empirical_native_successor_predicate(
                         :attempt, :principal, :account
                     )::text
                 """),
-                {
-                    "attempt": attempt,
-                    "principal": principal,
-                    "account": config.account_id,
-                },
-            ), parse_float=Decimal)
+                    {
+                        "attempt": attempt,
+                        "principal": principal,
+                        "account": config.account_id,
+                    },
+                ),
+                parse_float=Decimal,
+            )
             db.exec_driver_sql("RESET SESSION AUTHORIZATION")
     sql_attribution = sql_results["UTC"]
     assert sql_results["Europe/Stockholm"] == sql_attribution
@@ -1487,9 +1675,7 @@ def test_empirical_postdispatch_reads_are_durable(
                 assert actual is None, (field, actual)
             else:
                 actual_decimal = Decimal(str(actual))
-                tolerance = (
-                    Decimal("1e-24") if "difference" in field else Decimal(0)
-                )
+                tolerance = Decimal("1e-24") if "difference" in field else Decimal(0)
                 assert abs(actual_decimal - expected) <= tolerance, (
                     field,
                     actual,
@@ -1500,9 +1686,21 @@ def test_empirical_postdispatch_reads_are_durable(
         else:
             assert (attributed.deal_id, attributed.quantity) == (
                 "booked-mini",
-                Decimal(quantity),
+                Decimal("0.05")
+                if protection_case == "compound-abnormal"
+                else Decimal(quantity),
             )
-            assert attributed.account_margin_sek == Decimal("125")
+            expected_margin = (
+                None
+                if protection_case
+                in {
+                    "additional-position",
+                    "additional-working-order",
+                    "compound-abnormal",
+                }
+                else margin_deposit
+            )
+            assert attributed.account_margin_sek == expected_margin
             assert attributed.reference_level is not None
             assert attributed.adverse_deviation == (
                 Decimal("1") if side == "BUY" else Decimal("-1")
