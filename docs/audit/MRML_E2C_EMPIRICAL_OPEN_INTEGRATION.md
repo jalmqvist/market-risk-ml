@@ -540,6 +540,38 @@ baseline remains `ed66988ff0f1c8ecd046907b3fcf8bb5a9efb791`; its L7I/L7D2/L7K
 counts remain separate selected runs, not a single suite. There are no broker
 requests, orders, deployment changes, CLOSE work or merge in this checkpoint.
 
+### 65D.4C native-evidence-backed successor design checkpoint
+
+The maintainer selected alternative 3. A design-only proposal is recorded in
+[`MRML_E2C_EMPIRICAL_OPEN_RECONCILIATION_DESIGN.md`](../architecture/MRML_E2C_EMPIRICAL_OPEN_RECONCILIATION_DESIGN.md).
+It separates the private native-backed result from the provider-neutral
+journal's analytical/replay role, preserves the existing single account gate
+and required assessment foreign keys with database-generated source-bound
+projections, specifies the expected/uncertain/abnormal/rejected outcomes and
+atomic hold/transition handling, and defines PR #66's structural predecessor
+without implementing CLOSE.
+
+The proposal also identifies a necessary trust-boundary extension: today the
+same `mrml_admission_service` can invoke the caller-payload native observation
+writer and the reconciliation writer, so PostgreSQL cannot distinguish the
+trusted collection process from direct SQL using that login. To meet the
+stated direct-SQL adversary without a cryptographic attestor, the design
+requires a narrowly scoped native collector identity that can persist retained
+source reads but cannot finalize results, transitions, or holds; the
+reconciliation login must not be able to create new source reads. This
+credential split and its deployment feasibility require independent review.
+The database still does not claim to prove broker authorship; that remains the
+existing trusted native acquisition process boundary.
+
+No authority-changing migration was made. Alternative 1 is retained only as a
+reviewed fallback with the same no-payload source-derived writer and least-
+privilege requirements. F18 remains open until the design is approved, the
+native-source boundary is enforceable, and the adversarial database tests pass.
+The prior F29 revision-specific provisioning correction and its tests are
+preserved. No further F29 provisioning defect was identified in this design
+checkpoint; its PostgreSQL reprovisioning regression remains unexecuted.
+No broker requests, orders, deployment changes, CLOSE work or merge occurred.
+
 ### 65D.3 PostgreSQL integration corrections (in progress)
 
 Maintainer L6 verification confirms migration `0030` installs and both F16
