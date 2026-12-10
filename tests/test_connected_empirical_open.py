@@ -1319,6 +1319,23 @@ def test_empirical_postdispatch_reads_are_durable(
     assert historical["exposure_pending"] is True
     attributed = historical["attribution"]
     assert attributed.outcome == outcome, attributed.findings
+    with owner.connect() as db:
+        db.exec_driver_sql("SET SESSION AUTHORIZATION mrml_reconciliation_service")
+        sql_attribution = db.scalar(
+            text("""
+                SELECT mrml_acquisition_api.empirical_native_successor_predicate(
+                    :attempt, :principal, :account
+                )
+            """),
+            {
+                "attempt": attempt,
+                "principal": principal,
+                "account": config.account_id,
+            },
+        )
+        db.exec_driver_sql("RESET SESSION AUTHORIZATION")
+    assert sql_attribution["outcome"] == outcome, sql_attribution
+    assert sql_attribution["findings"] == list(attributed.findings)
     if rejected:
         assert (attributed.deal_id, attributed.quantity) == (None, None)
     else:

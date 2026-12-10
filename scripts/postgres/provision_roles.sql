@@ -139,6 +139,7 @@ BEGIN
                             to_regprocedure('mrml_acquisition_api.empirical_dispatch_phase(jsonb,text,jsonb)'),
                             to_regprocedure('mrml_acquisition_api.empirical_reconciliation_snapshot(uuid,uuid,text)'),
                             to_regprocedure('mrml_acquisition_api.read_empirical_reconciliation_source(uuid,uuid,text)'),
+                            to_regprocedure('mrml_acquisition_api.empirical_native_successor_predicate(uuid,uuid,text)'),
                             to_regprocedure('mrml_acquisition_api.record_empirical_reconciliation_observation(uuid,uuid,text,uuid,text)'),
                             to_regprocedure('mrml_acquisition_api.reserve_empirical_reconciliation_read(uuid,uuid,text,uuid,text)'),
                             to_regprocedure('mrml_acquisition_api.empirical_reconciliation_scope_allowed(uuid)'),
@@ -763,6 +764,15 @@ DO $$ BEGIN
         GRANT EXECUTE ON FUNCTION
             mrml_acquisition_api.read_empirical_reconciliation_source(uuid,uuid,text)
             TO mrml_admission_owner, mrml_reconciliation_service;
+        ALTER FUNCTION mrml_acquisition_api.empirical_native_successor_predicate(
+            uuid,uuid,text
+        ) OWNER TO mrml_admission_owner;
+        REVOKE ALL ON FUNCTION
+            mrml_acquisition_api.empirical_native_successor_predicate(uuid,uuid,text)
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service;
+        GRANT EXECUTE ON FUNCTION
+            mrml_acquisition_api.empirical_native_successor_predicate(uuid,uuid,text)
+            TO mrml_admission_owner, mrml_reconciliation_service;
 
         REVOKE ALL ON FUNCTION
             mrml_acquisition_api.record_empirical_open_reconciliation(
@@ -776,6 +786,23 @@ DO $$ BEGIN
         REVOKE ALL ON mrml_authority.empirical_native_reconciliation_lineage
             FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service,
                 mrml_reconciliation_service;
+        REVOKE INSERT ON public.execution_accounts, public.broker_observations,
+            public.broker_assessments, public.broker_assessment_inputs
+            FROM mrml_admission_service;
+        REVOKE INSERT (id, provider, environment, account_id)
+            ON public.execution_accounts FROM mrml_admission_service;
+        REVOKE INSERT (
+            id, scope_id, intent_id, original_id, kind, source, observed_at,
+            recorded_at, started_at, ended_at, collection_status, target_deal_id,
+            member_count, schema_version, digest, payload
+        ) ON public.broker_observations FROM mrml_admission_service;
+        REVOKE INSERT (
+            id, scope_id, intent_id, positions_id, orders_id, transaction_count,
+            algorithm, evaluated_at, max_age_us, status, reason,
+            confirmation_outcome, evidence_ids
+        ) ON public.broker_assessments FROM mrml_admission_service;
+        REVOKE INSERT (assessment_id, ordinal, scope_id, intent_id, observation_id)
+            ON public.broker_assessment_inputs FROM mrml_admission_service;
     END IF;
 END $$;
 
