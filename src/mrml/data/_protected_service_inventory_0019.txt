@@ -48,6 +48,11 @@ privileges	column	mrml_authority.trusted_acquisitions.positions_sha256	mrml_admi
 privileges	column	public.broker_gate_transitions.reason	mrml_admission_owner	SELECT
 privileges	column	public.broker_gate_transitions.revision	mrml_admission_owner	SELECT
 privileges	column	public.broker_gate_transitions.scope_id	mrml_admission_owner	SELECT
+privileges	column	public.broker_gate_transitions.actor	mrml_admission_owner	SELECT
+privileges	column	public.broker_gate_transitions.claim_id	mrml_admission_owner	SELECT
+privileges	column	public.broker_gate_transitions.intent_id	mrml_admission_owner	SELECT
+privileges	column	public.broker_gate_transitions.policy	mrml_admission_owner	SELECT
+privileges	column	public.broker_gate_transitions.previous_revision	mrml_admission_owner	SELECT
 privileges	column	public.execution_accounts.account_id	mrml_admission_owner	SELECT
 privileges	column	public.execution_accounts.environment	mrml_admission_owner	SELECT
 privileges	column	public.execution_accounts.id	mrml_admission_owner	SELECT,UPDATE

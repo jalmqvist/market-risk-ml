@@ -1,20 +1,23 @@
 """Offline rc1 reconciliation against the protected native authority journal.
 
-The caller supplies independently collected synthetic facts. This module has
-no broker client or service endpoint. All protected reads and writes require
-the database owner of the rehearsal database.
+The empirical OPEN path derives immutable observations and uses only restricted
+service APIs for protected reconciliation. No broker client or mutation access
+is present in this module.
 """
 
-from collections.abc import Iterator
+import json
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
-from uuid import UUID
+from socket import socket
+from uuid import UUID, uuid4
 
 from sqlalchemy import text
 from sqlalchemy.engine import Engine, RowMapping
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from mrml.broker.approval import _clock, _verified_request
@@ -27,6 +30,7 @@ from mrml.broker.evidence import (
     WorkingOrderRead,
 )
 from mrml.broker.gate import (
+    POLICY,
     Blocker,
     GateEvidenceError,
     GateJournal,
@@ -36,11 +40,20 @@ from mrml.broker.gate import (
     _fresh,
     _full,
 )
-from mrml.broker.journal import _validate_scope
-from mrml.broker.observations import Collection, ReplayUnavailable, StoredObservation
+from mrml.broker.gate_models import GateTransitionRow
+from mrml.broker.journal import (
+    _PROTECTED_ACCOUNT_LOCK_SCOPE,
+    JournalStorageError,
+    _validate_scope,
+)
+from mrml.broker.observations import (
+    Collection,
+    ReplayUnavailable,
+    StoredObservation,
+)
 from mrml.broker.operational_admission import _approval, _normalized_exposure_window
 from mrml.data.ig_eurusd_mini import MINI
-from mrml.data.protected_native_evidence import restricted_intent
+from mrml.data.protected_native_evidence import digest, restricted_intent
 
 
 class ReconciliationRefused(ValueError):
@@ -222,11 +235,17 @@ def _classify(
 class ProtectedOpenReconciliation:
     """Bind synthetic terminal evidence to gate replay under the account lock."""
 
-    def __init__(self, engine: Engine, scope: Scope) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        scope: Scope,
+        operators: Mapping[int, UUID] | None = None,
+    ) -> None:
         _validate_scope(scope)
         if engine.dialect.name != "postgresql" or scope.provider != "IG":
             raise ValueError("Protected reconciliation requires PostgreSQL and IG demo")
         self._scope = scope
+        self._operators = dict(operators or {})
         self._gate = GateJournal(engine)
 
     @contextmanager
@@ -260,6 +279,39 @@ class ProtectedOpenReconciliation:
                 raise ReconciliationRefused("Protected IG demo scope unavailable")
             yield session, account.id
 
+    @contextmanager
+    def _service_locked(
+        self, attempt_id: UUID, principal_id: UUID
+    ) -> Iterator[tuple[Session, UUID]]:
+        with self._gate._transaction() as session:
+            session.connection(execution_options={"isolation_level": "READ COMMITTED"})
+            if (
+                session.scalar(
+                    text("SELECT session_user = 'mrml_reconciliation_service'")
+                )
+                is not True
+            ):
+                raise ReconciliationRefused(
+                    "Restricted reconciliation service required"
+                )
+            scope_id = session.scalar(
+                text("""
+                SELECT mrml_acquisition_api
+                    .lock_empirical_open_finalization_scope(
+                    :attempt, :principal, :account
+                )
+            """),
+                {
+                    "attempt": attempt_id,
+                    "principal": principal_id,
+                    "account": self._scope.account_id,
+                },
+            )
+            if scope_id is None:
+                raise ReconciliationRefused("Protected IG demo scope unavailable")
+            session.info[_PROTECTED_ACCOUNT_LOCK_SCOPE] = scope_id
+            yield session, scope_id
+
     def _predecessor(
         self, session: Session, scope_id: UUID, decision_id: UUID
     ) -> RowMapping:
@@ -272,6 +324,19 @@ class ProtectedOpenReconciliation:
             FROM mrml_authority.native_open_decisions d
             JOIN public.execution_claims c
                 ON (c.scope_id, c.intent_id, c.id, c.native_decision_id)
+                = (d.scope_id, d.intent_id, d.claim_id, d.id)
+            WHERE d.id = :decision AND d.scope_id = :scope AND c.claim_number = 1
+            UNION ALL
+            SELECT d.intent_id, d.claim_id, d.reservation_id, a.fingerprint,
+                d.gate_revision, d.decided_at, d.expires_at, a.policy_id,
+                a.policy_digest
+            FROM mrml_authority.empirical_open_decisions d
+            JOIN mrml_authority.dispatch_attempts a
+                ON (a.scope_id, a.empirical_decision_id, a.claim_id,
+                    a.reservation_id) =
+                   (d.scope_id, d.id, d.claim_id, d.reservation_id)
+            JOIN public.execution_claims c
+                ON (c.scope_id, c.intent_id, c.id, c.empirical_decision_id)
                 = (d.scope_id, d.intent_id, d.claim_id, d.id)
             WHERE d.id = :decision AND d.scope_id = :scope AND c.claim_number = 1
         """),
@@ -360,7 +425,14 @@ class ProtectedOpenReconciliation:
         row = (
             session.execute(
                 text("""
-            SELECT * FROM mrml_authority.synthetic_open_attempts
+            SELECT id, scope_id, intent_id, decision_id, claim_id,
+                request_sha256, request_reference, recorded_at
+            FROM mrml_authority.synthetic_open_attempts
+            WHERE scope_id = :scope AND id = :id
+            UNION ALL
+            SELECT id, scope_id, intent_id, empirical_decision_id, claim_id,
+                fingerprint, broker_reference, recorded_at
+            FROM mrml_authority.dispatch_attempts
             WHERE scope_id = :scope AND id = :id
         """),
                 {"scope": scope_id, "id": attempt_id},
@@ -469,6 +541,611 @@ class ProtectedOpenReconciliation:
             )
             return outcome
 
+    def reconcile_empirical_open(
+        self,
+        attempt_id: UUID,
+        peer: socket,
+    ) -> str:
+        """Finalize one native-evidence-backed empirical OPEN atomically."""
+        from mrml.data.protected_acquisition import AcquisitionRefused, _operator
+
+        if not self._operators:
+            raise ReconciliationRefused("Protected empirical operator mapping required")
+        try:
+            principal_id = _operator(peer, self._operators)
+        except AcquisitionRefused as error:
+            raise ReconciliationRefused(str(error)) from None
+        from mrml.data._empirical_open_evidence import (
+            _decode,
+            replay_empirical_open,
+        )
+        from mrml.data._empirical_open_reconciliation import (
+            _replay_attribution,
+        )
+        from mrml.data.ig_empirical_eligibility import ActionTerms
+
+        try:
+            with self._service_locked(attempt_id, principal_id) as (session, _):
+                snapshot = session.scalar(
+                    text("""
+                SELECT mrml_acquisition_api.read_empirical_reconciliation_source(
+                    :attempt, :principal, :account
+                )
+            """),
+                    {
+                        "attempt": attempt_id,
+                        "principal": principal_id,
+                        "account": self._scope.account_id,
+                    },
+                )
+                if not isinstance(snapshot, dict):
+                    raise ReconciliationRefused(
+                        "Exact empirical OPEN evidence unavailable"
+                    )
+                try:
+                    opening = json.loads(snapshot["document"])
+                    action = _decode(opening["action"], ActionTerms)
+                except (AcquisitionRefused, ValueError):
+                    return "unresolved"
+                if action.scope != self._scope:
+                    raise ReconciliationRefused("Empirical OPEN scope mismatch")
+                try:
+                    eligibility = replay_empirical_open(
+                        snapshot["document"],
+                        snapshot["digest"],
+                        expected_action=action,
+                    )
+                    derived = _replay_attribution(snapshot, action, eligibility)
+                except (AcquisitionRefused, ValueError):
+                    return "unresolved"
+                predicate = session.scalar(
+                    text("""
+                    SELECT mrml_acquisition_api
+                        .empirical_native_successor_predicate(
+                            :attempt, :principal, :account
+                        )
+                """),
+                    {
+                        "attempt": attempt_id,
+                        "principal": principal_id,
+                        "account": self._scope.account_id,
+                    },
+                )
+                if not isinstance(predicate, dict):
+                    raise ReconciliationRefused(
+                        "Protected empirical predicate unavailable"
+                    )
+                predicate_outcome = predicate.get("outcome")
+                findings = predicate.get("findings")
+                if (
+                    predicate_outcome
+                    not in {
+                        "expected",
+                        "abnormal",
+                        "rejected",
+                        "unresolved",
+                    }
+                    or not isinstance(findings, list)
+                    or any(not isinstance(item, str) for item in findings)
+                ):
+                    raise ReconciliationRefused(
+                        "Protected empirical predicate schema refused"
+                    )
+                if predicate_outcome == "unresolved":
+                    return "unresolved"
+                expected_values = {
+                    "outcome": derived.outcome,
+                    "deal_id": derived.deal_id,
+                    "quantity": derived.quantity,
+                    "execution_level": derived.execution_level,
+                    "reference_level": derived.reference_level,
+                    "adverse_deviation": derived.adverse_deviation,
+                    "account_margin_sek": derived.account_margin_sek,
+                    "candidate_margin_sek": derived.candidate_margin_sek,
+                    "stressed_margin_sek": derived.stressed_margin_sek,
+                    "margin_difference_sek": derived.margin_difference_sek,
+                    "stressed_margin_difference_sek": (
+                        derived.stressed_margin_difference_sek
+                    ),
+                }
+                for key, expected in expected_values.items():
+                    actual = predicate.get(key)
+                    if key.endswith("_id") or key == "outcome":
+                        matches = actual == expected
+                    elif expected is None:
+                        matches = actual is None
+                    elif isinstance(expected, Decimal):
+                        try:
+                            tolerance = (
+                                Decimal("0.01") if key.endswith("_sek") else Decimal(0)
+                            )
+                            matches = abs(Decimal(str(actual)) - expected) <= tolerance
+                        except (ArithmeticError, ValueError):
+                            matches = False
+                    else:
+                        matches = False
+                    if not matches:
+                        return "unresolved"
+                if sorted(findings) != sorted(derived.findings):
+                    return "unresolved"
+                result = session.scalar(
+                    text("""
+                    SELECT mrml_acquisition_api.finalize_empirical_open(
+                        :attempt, :principal, :account
+                    )
+                """),
+                    {
+                        "attempt": attempt_id,
+                        "principal": principal_id,
+                        "account": self._scope.account_id,
+                    },
+                )
+                return self._validate_empirical_finalization(
+                    result,
+                    attempt_id,
+                    snapshot,
+                    predicate_outcome,
+                )
+        except (JournalStorageError, SQLAlchemyError):
+            recovered = self._read_empirical_finalization(
+                attempt_id,
+                principal_id,
+                str(snapshot["digest"])
+                if "snapshot" in locals() and isinstance(snapshot, dict)
+                else None,
+            )
+            if recovered is not None:
+                return recovered
+            raise ReconciliationRefused(
+                "Empirical reconciliation commit could not be verified"
+            ) from None
+
+    def _validate_empirical_finalization(
+        self,
+        result: object,
+        attempt_id: UUID,
+        snapshot: dict[str, object],
+        outcome: str,
+    ) -> str:
+        if not isinstance(result, dict):
+            raise ReconciliationRefused("Empirical finalization readback unavailable")
+        if (
+            result.get("attempt_id") != str(attempt_id)
+            or result.get("source_sha256") != snapshot["digest"]
+            or result.get("outcome") != outcome
+            or result.get("transport_outcome") != snapshot["transport_outcome"]
+        ):
+            raise ReconciliationRefused("Empirical finalization source mismatch")
+        if outcome != "expected":
+            if (
+                result.get("transition_id") is not None
+                or result.get("assessment_id") is not None
+                or result.get("hold_state") != "pending"
+            ):
+                raise ReconciliationRefused(
+                    "Non-expected empirical outcome was resolved"
+                )
+            return outcome
+        predecessor = result.get("close_predecessor")
+        attribution = result.get("attribution")
+        try:
+            predecessor_quantity = (
+                Decimal(str(predecessor.get("quantity")))
+                if isinstance(predecessor, dict)
+                else None
+            )
+        except ArithmeticError:
+            predecessor_quantity = None
+        if (
+            not isinstance(predecessor, dict)
+            or not isinstance(attribution, dict)
+            or predecessor.get("deal_id") != attribution.get("deal_id")
+            or predecessor_quantity != Decimal("0.10")
+            or predecessor.get("side") not in {"BUY", "SELL"}
+            or predecessor.get("instrument") != MINI.epic
+            or predecessor.get("stop_status") != "available"
+            or predecessor.get("limit_status") != "missing"
+            or predecessor.get("confirmation_stop_level")
+            != predecessor.get("stop_level")
+            or result.get("transition_present") is not True
+            or result.get("hold_event_present") is not True
+            or result.get("hold_state") != "committed"
+            or result.get("assessment_id") is None
+        ):
+            raise ReconciliationRefused(
+                "Protected empirical CLOSE predecessor readback refused"
+            )
+        if (
+            snapshot["transport_outcome"] != "acknowledged"
+            and result.get("acknowledgement_id") is not None
+        ):
+            raise ReconciliationRefused(
+                "Uncertain dispatch outcome cannot fabricate acknowledgement"
+            )
+        return "expected"
+
+    def _read_empirical_finalization(
+        self,
+        attempt_id: UUID,
+        principal_id: UUID,
+        source_sha256: str | None,
+    ) -> str | None:
+        try:
+            with self._service_locked(attempt_id, principal_id) as (session, _):
+                snapshot = session.scalar(
+                    text("""
+                    SELECT mrml_acquisition_api.read_empirical_reconciliation_source(
+                        :attempt, :principal, :account
+                    )
+                """),
+                    {
+                        "attempt": attempt_id,
+                        "principal": principal_id,
+                        "account": self._scope.account_id,
+                    },
+                )
+                result = session.scalar(
+                    text("""
+                    SELECT mrml_acquisition_api.read_empirical_open_finalization(
+                        :attempt, :principal, :account
+                    )
+                """),
+                    {
+                        "attempt": attempt_id,
+                        "principal": principal_id,
+                        "account": self._scope.account_id,
+                    },
+                )
+                if result is None:
+                    return None
+                if (
+                    not isinstance(snapshot, dict)
+                    or not isinstance(result, dict)
+                    or result.get("source_sha256") != source_sha256
+                    or snapshot.get("digest") != source_sha256
+                ):
+                    raise ReconciliationRefused(
+                        "Conflicting empirical finalization readback"
+                    )
+                return self._validate_empirical_finalization(
+                    result,
+                    attempt_id,
+                    snapshot,
+                    str(result.get("outcome")),
+                )
+        except (JournalStorageError, SQLAlchemyError):
+            raise ReconciliationRefused(
+                "Empirical finalization readback unavailable"
+            ) from None
+
+    def _reconcile_empirical_open_replayed(
+        self,
+        attempt_id: UUID,
+        principal_id: UUID,
+        snapshot: dict[str, object],
+        attribution: dict[str, object],
+        evidence: OpeningReadback,
+        assessment_id: UUID | None,
+    ) -> str:
+        outcome = attribution.get("outcome")
+        if outcome not in {"expected", "abnormal", "rejected"}:
+            raise ReconciliationRefused("Terminal empirical attribution required")
+        source_sha256 = str(snapshot["digest"])
+        if len(source_sha256) != 64 or any(
+            character not in "0123456789abcdef" for character in source_sha256
+        ):
+            raise ReconciliationRefused("Empirical source digest refused")
+        attribution_document = json.dumps(
+            attribution,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+            default=str,
+        )
+        attribution_digest = digest(attribution_document)
+        deal_id = attribution.get("deal_id")
+        quantity_value = attribution.get("quantity")
+        quantity = Decimal(str(quantity_value)) if quantity_value is not None else None
+        if outcome == "expected" and (
+            not isinstance(deal_id, str)
+            or quantity != Decimal("0.10")
+            or attribution.get("findings") not in (None, [], ())
+            or assessment_id is None
+        ):
+            raise ReconciliationRefused(
+                "Expected empirical OPEN terms and gate assessment required"
+            )
+        if outcome == "abnormal" and (
+            deal_id is not None and not isinstance(deal_id, str)
+        ):
+            raise ReconciliationRefused("Abnormal empirical attribution refused")
+
+        try:
+            with self._service_locked(attempt_id, principal_id) as (session, scope_id):
+                existing = session.scalar(
+                    text("""
+                    SELECT mrml_acquisition_api.read_empirical_open_reconciliation(
+                        :attempt, :principal, :account
+                    )
+                """),
+                    {
+                        "attempt": attempt_id,
+                        "principal": principal_id,
+                        "account": self._scope.account_id,
+                    },
+                )
+                if existing is not None:
+                    if (
+                        existing["source_sha256"] != source_sha256
+                        or existing["attribution"] != attribution_document
+                        or existing["attribution_sha256"] != attribution_digest
+                        or existing["outcome"] != outcome
+                    ):
+                        raise ReconciliationRefused(
+                            "Conflicting empirical reconciliation replay"
+                        )
+                    resolved = outcome == "expected"
+                    if (
+                        (existing["transition_id"] is not None) != resolved
+                        or (resolved and existing["transition_present"] is not True)
+                        or existing["hold_state"]
+                        != ("committed" if resolved else "pending")
+                    ):
+                        raise ReconciliationRefused(
+                            "Empirical reconciliation readback conflicts"
+                        )
+                    return str(existing["outcome"])
+
+                at = _clock(session)
+                binding = session.scalar(
+                    text("""
+                    SELECT mrml_acquisition_api.empirical_reconciliation_context(
+                        :attempt, :principal, :account
+                    )
+                """),
+                    {
+                        "attempt": attempt_id,
+                        "principal": principal_id,
+                        "account": self._scope.account_id,
+                    },
+                )
+                if (
+                    binding is None
+                    or binding["digest"] != source_sha256
+                    or binding["hold_state"] != "pending"
+                    or (
+                        binding["transport_outcome"] != "acknowledged"
+                        and evidence.acknowledgement is not None
+                    )
+                    or binding["purpose"] != "connected-synthetic"
+                    or binding["evidence_lane"] != "connected-synthetic"
+                    or binding["unresolved_holds"] != 1
+                    or binding["request_context"]["decision"] != binding["decision"]
+                    or binding["request_context"]["claim"] != binding["claim"]
+                    or binding["request_context"]["intent"] != binding["intent"]
+                ):
+                    raise ReconciliationRefused(
+                        "Exact empirical OPEN recovery hold unavailable"
+                    )
+                if evidence.confirmation is None or evidence.exposure is None:
+                    raise ReconciliationRefused(
+                        "Complete empirical terminal evidence required"
+                    )
+                if outcome in {"abnormal", "rejected"}:
+                    session.execute(
+                        text("""
+                        SELECT mrml_acquisition_api
+                            .record_empirical_open_attribution(
+                                :attempt, :principal, :account, :source,
+                                :attribution
+                            )
+                    """),
+                        {
+                            "attempt": attempt_id,
+                            "principal": principal_id,
+                            "account": self._scope.account_id,
+                            "source": source_sha256,
+                            "attribution": attribution_document,
+                        },
+                    )
+                    return str(outcome)
+                if outcome in {"expected", "abnormal"} and deal_id is not None:
+                    positions = evidence.exposure.positions.positions
+                    matching = [row for row in positions if row.deal_id == deal_id]
+                    if (
+                        len(matching) != 1
+                        or quantity != matching[0].quantity
+                        or evidence.confirmation.transaction_deal_id != deal_id
+                        or evidence.confirmation.outcome != "ACCEPTED"
+                    ):
+                        raise ReconciliationRefused(
+                            "Empirical attribution and independent readback differ"
+                        )
+
+                transition = None
+                resolution = None
+                gate_state = None
+                if outcome in {"expected", "abnormal"} and assessment_id is not None:
+                    gate_state = self._gate._recover(session, self._scope, scope_id, at)
+                    claim = gate_state.latest_claim
+                    if (
+                        claim is not None
+                        and len(gate_state.claims) == 1
+                        and gate_state.outstanding_claims == gate_state.claims
+                        and str(claim.id) == binding["claim"]
+                        and gate_state.revision == binding["gate_revision"]
+                        and gate_state.latest_assessment is not None
+                        and gate_state.latest_assessment.id == assessment_id
+                        and gate_state.positions is not None
+                        and gate_state.orders is not None
+                        and len(gate_state.latest_assessment.inputs.transaction_ids)
+                        == 2
+                        and evidence.exposure.matches(
+                            gate_state.positions, gate_state.orders
+                        )
+                    ):
+                        try:
+                            resolution = self._gate._verify(
+                                session,
+                                self._scope,
+                                scope_id,
+                                claim,
+                                assessment_id,
+                                at,
+                            )
+                        except (GateEvidenceError, ReplayUnavailable):
+                            resolution = None
+                        if (
+                            resolution is not None
+                            and resolution.reason == TransitionReason.OPENING_RESOLVED
+                            and resolution.position_deal_id == deal_id
+                        ):
+                            facts = {
+                                self._gate._load(
+                                    session, self._scope, scope_id, identity
+                                ).value: identity
+                                for identity in (
+                                    resolution.assessment.inputs.transaction_ids
+                                )
+                            }
+                            if evidence.confirmation not in facts or (
+                                evidence.acknowledgement is not None
+                                and evidence.acknowledgement not in facts
+                            ):
+                                resolution = None
+                        if (
+                            resolution is not None
+                            and resolution.reason == TransitionReason.OPENING_RESOLVED
+                            and resolution.position_deal_id == deal_id
+                        ):
+                            transition_id = uuid4()
+                            transition = GateTransitionRow(
+                                id=transition_id,
+                                scope_id=scope_id,
+                                revision=gate_state.revision + 1,
+                                previous_revision=gate_state.revision,
+                                reason=resolution.reason,
+                                actor="protected-empirical-open",
+                                policy=POLICY,
+                                claim_id=claim.id,
+                                intent_id=claim.intent_id,
+                                assessment_id=assessment_id,
+                                positions_id=resolution.assessment.inputs.positions_id,
+                                orders_id=resolution.assessment.inputs.orders_id,
+                                decided_at=at,
+                                recorded_at=datetime.now(UTC),
+                                before_blockers=list(gate_state.blockers),
+                                after_blockers=list(
+                                    self._gate._after(gate_state, resolution)
+                                ),
+                            )
+                            session.execute(
+                                text("""
+                                SELECT mrml_acquisition_api
+                                    .record_empirical_open_reconciliation(
+                                        :attempt, :principal, :account, :source,
+                                        :attribution, :transition, :revision,
+                                        :assessment, :ack, :confirmation, :positions,
+                                        :orders, :decided, :recorded,
+                                        CAST(:before AS jsonb), CAST(:after AS jsonb)
+                                    )
+                            """),
+                                {
+                                    "attempt": attempt_id,
+                                    "principal": principal_id,
+                                    "account": self._scope.account_id,
+                                    "source": source_sha256,
+                                    "attribution": attribution_document,
+                                    "transition": transition.id,
+                                    "revision": transition.revision,
+                                    "assessment": assessment_id,
+                                    "ack": (
+                                        facts[evidence.acknowledgement]
+                                        if evidence.acknowledgement is not None
+                                        else None
+                                    ),
+                                    "confirmation": facts[evidence.confirmation],
+                                    "positions": transition.positions_id,
+                                    "orders": transition.orders_id,
+                                    "decided": transition.decided_at,
+                                    "recorded": transition.recorded_at,
+                                    "before": json.dumps(transition.before_blockers),
+                                    "after": json.dumps(transition.after_blockers),
+                                },
+                            )
+                            return str(outcome)
+
+                if outcome == "expected":
+                    raise ReconciliationRefused(
+                        "Protected empirical OPEN successor gate required"
+                    )
+
+                return str(outcome)
+        except (JournalStorageError, SQLAlchemyError):
+            recovered = self._read_empirical_reconciliation(
+                attempt_id,
+                principal_id,
+                self._scope.account_id,
+                source_sha256,
+                attribution_document,
+                attribution_digest,
+                str(outcome),
+                str(snapshot["transport_outcome"]),
+            )
+            if recovered is not None:
+                return recovered
+            raise ReconciliationRefused(
+                "Empirical reconciliation commit could not be verified"
+            ) from None
+
+    def _read_empirical_reconciliation(
+        self,
+        attempt_id: UUID,
+        principal_id: UUID,
+        account_id: str,
+        source_sha256: str,
+        attribution: str,
+        attribution_sha256: str,
+        outcome: str,
+        transport_outcome: str,
+    ) -> str | None:
+        try:
+            with self._gate._transaction() as session:
+                row = session.scalar(
+                    text("""
+                    SELECT mrml_acquisition_api.read_empirical_open_reconciliation(
+                        :attempt, :principal, :account
+                    )
+                """),
+                    {
+                        "attempt": attempt_id,
+                        "principal": principal_id,
+                        "account": account_id,
+                    },
+                )
+                if row is None:
+                    return None
+                resolved = outcome == "expected"
+                if (
+                    row["source_sha256"] != source_sha256
+                    or row["attribution"] != attribution
+                    or row["attribution_sha256"] != attribution_sha256
+                    or row["outcome"] != outcome
+                    or row["transport_outcome"] != transport_outcome
+                    or (row["transition_id"] is not None) != resolved
+                    or (resolved and row["transition_present"] is not True)
+                    or row["hold_state"] != ("committed" if resolved else "pending")
+                ):
+                    raise ReconciliationRefused(
+                        "Conflicting empirical reconciliation readback"
+                    )
+                return str(row["outcome"])
+        except (JournalStorageError, SQLAlchemyError):
+            raise ReconciliationRefused(
+                "Empirical reconciliation readback unavailable"
+            ) from None
+
     def _resolution(
         self,
         session: Session,
@@ -527,12 +1204,36 @@ class ProtectedOpenReconciliation:
         """Check exact current CLOSE structure before any future atomic consumption."""
         with self._locked() as (session, scope_id):
             attempt = self._attempt(session, scope_id, attempt_id)
+            if session.scalar(
+                text("""
+                SELECT EXISTS (
+                    SELECT FROM mrml_authority.dispatch_attempts
+                    WHERE scope_id = :scope AND id = :attempt
+                        AND empirical_decision_id IS NOT NULL
+                )
+            """),
+                {"scope": scope_id, "attempt": attempt_id},
+            ):
+                raise ReconciliationRefused(
+                    "Independent protected empirical CLOSE acquisition required"
+                )
             decision = self._predecessor(session, scope_id, attempt.decision_id)
             proof = (
                 session.execute(
                     text("""
                 SELECT proof.*, gate.id AS transition_id
-                FROM mrml_authority.synthetic_open_resolutions proof
+                FROM (
+                    SELECT attempt_id, scope_id, intent_id, successor_revision,
+                        acknowledgement_id, confirmation_id, positions_id, orders_id,
+                        outcome, deal_id, recorded_at
+                    FROM mrml_authority.synthetic_open_resolutions
+                    UNION ALL
+                    SELECT attempt_id, scope_id, intent_id, successor_revision,
+                        acknowledgement_id, confirmation_id, positions_id, orders_id,
+                        'accepted' AS outcome, deal_id, recorded_at
+                    FROM mrml_authority.empirical_open_reconciliation_results
+                    WHERE outcome = 'expected' AND transition_id IS NOT NULL
+                ) proof
                 JOIN public.broker_gate_transitions gate
                     ON (gate.scope_id, gate.revision)
                     = (proof.scope_id, proof.successor_revision)
@@ -587,6 +1288,14 @@ class ProtectedOpenReconciliation:
                 or position.deal_id != proof.deal_id
                 or position.instrument != MINI.epic
                 or position.quantity != Decimal("0.10")
+                or position.open_level is None
+                or position.stop_level is None
+                or position.limit_level is not None
+                or not position.open_level.is_finite()
+                or not position.stop_level.is_finite()
+                or Decimal(1 if position.side == "BUY" else -1)
+                * (position.open_level - position.stop_level)
+                != Decimal("100")
                 or closing.request["order_type"] != "MARKET"
                 or closing.request["expiry"] != "-"
                 or closing.request["time_in_force"] is not None

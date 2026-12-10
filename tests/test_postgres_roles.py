@@ -23,6 +23,7 @@ ROLES = (
     "mrml_issuer",
     "mrml_admission_service",
     "mrml_admission_owner",
+    "mrml_reconciliation_service",
 )
 
 
@@ -63,6 +64,230 @@ def provision(owner):
     sql = (ROOT / "scripts/postgres/provision_roles.sql").read_text()
     with owner.connect() as connection:
         connection.connection.driver_connection.execute(sql)
+
+
+def test_empirical_reconciliation_provisioning_tracks_revision(isolated_db):
+    owner, _, config = isolated_db
+    attribution = "mrml_acquisition_api.record_empirical_open_attribution"
+    input_binding = "mrml_authority.bind_empirical_reconciliation_inputs"
+    result_binding = "mrml_authority.bind_empirical_open_reconciliation_result"
+    expected_functions = {attribution, input_binding, result_binding}
+    input_trigger = "bind_empirical_reconciliation_inputs"
+    result_trigger = "bind_empirical_open_reconciliation_result"
+    for revision, present, attr_executable_expected in (
+        ("0030_empirical_recon_service", {result_binding}, False),
+        (
+            "0031_empirical_recon_readback",
+            {result_binding, input_binding},
+            False,
+        ),
+        (
+            "0032_empirical_recon_uncertain",
+            {
+                attribution,
+                input_binding,
+                result_binding,
+            },
+            True,
+        ),
+        ("head", set(expected_functions), False),
+    ):
+        command.upgrade(config, revision)
+        provision(owner)
+        provision(owner)
+        with owner.connect() as connection:
+            actual = set(
+                connection.scalars(
+                    text("""
+                    SELECT n.nspname || '.' || p.proname
+                    FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE p.oid = ANY(ARRAY[
+                        to_regprocedure(
+                            'mrml_acquisition_api.record_empirical_open_attribution('
+                            'uuid,uuid,text,text,text)'
+                        ),
+                        to_regprocedure(
+                            'mrml_authority.bind_empirical_reconciliation_inputs()'
+                        ),
+                        to_regprocedure(
+                            'mrml_authority.bind_empirical_open_reconciliation_result()'
+                        )
+                    ]::oid[])
+                """)
+                ).all()
+            )
+            owners = {
+                f"{row[0]}": row[1]
+                for row in connection.execute(
+                    text("""
+                    SELECT n.nspname || '.' || p.proname,
+                        pg_get_userbyid(p.proowner)
+                    FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE p.oid = ANY(ARRAY[
+                        to_regprocedure(
+                            'mrml_acquisition_api.record_empirical_open_attribution('
+                            'uuid,uuid,text,text,text)'
+                        ),
+                        to_regprocedure(
+                            'mrml_authority.bind_empirical_reconciliation_inputs()'
+                        ),
+                        to_regprocedure(
+                            'mrml_authority.bind_empirical_open_reconciliation_result()'
+                        )
+                    ]::oid[])
+                """)
+                ).all()
+            }
+            attr_executable = connection.scalar(
+                text("""
+                SELECT coalesce(has_function_privilege(
+                    'mrml_admission_service',
+                    to_regprocedure(
+                        'mrml_acquisition_api.record_empirical_open_attribution('
+                        'uuid,uuid,text,text,text)'
+                    ),
+                    'EXECUTE'
+                ), false)
+            """)
+            )
+            triggers = set(
+                connection.scalars(
+                    text("""
+                    SELECT t.tgname
+                    FROM pg_trigger t
+                    WHERE NOT t.tgisinternal
+                        AND t.tgfoid = ANY(ARRAY[
+                            to_regprocedure(
+                                'mrml_authority.bind_empirical_reconciliation_inputs()'
+                            ),
+                            to_regprocedure(
+                                'mrml_authority.bind_empirical_open_reconciliation_result()'
+                            )
+                        ]::oid[])
+                """)
+                ).all()
+            )
+        assert actual == present
+        assert set(owners) == present
+        assert (
+            set(owners.values()) == {"mrml_admission_owner"} if present else not owners
+        )
+        assert attr_executable == attr_executable_expected
+        assert triggers == (
+            {result_trigger, input_trigger}
+            if input_binding in present
+            else {result_trigger}
+        )
+
+
+def test_empirical_reconciliation_0033_reader_authority(isolated_db):
+    owner, _, config = isolated_db
+    command.upgrade(config, "head")
+    provision(owner)
+    provision(owner)
+    with owner.connect() as connection:
+        privileges = connection.execute(
+            text("""
+            SELECT
+                (SELECT rolcanlogin FROM pg_roles
+                    WHERE rolname = 'mrml_reconciliation_service') AS can_login,
+                has_function_privilege(
+                    'mrml_reconciliation_service',
+                    'mrml_acquisition_api.read_empirical_reconciliation_source'
+                        '(uuid,uuid,text)', 'EXECUTE'
+                ) AS source_reader,
+                has_function_privilege(
+                    'mrml_reconciliation_service',
+                    'mrml_acquisition_api.empirical_native_successor_predicate'
+                        '(uuid,uuid,text)', 'EXECUTE'
+                ) AS can_classify,
+                has_function_privilege(
+                    'mrml_admission_service',
+                    'mrml_acquisition_api.empirical_native_successor_predicate'
+                        '(uuid,uuid,text)', 'EXECUTE'
+                ) AS admission_can_classify,
+                has_function_privilege(
+                    'mrml_admission_service',
+                    'mrml_acquisition_api.record_empirical_open_reconciliation'
+                        '(uuid,uuid,text,text,text,uuid,integer,uuid,uuid,uuid,uuid,uuid,'
+                        'timestamptz,timestamptz,jsonb,jsonb)', 'EXECUTE'
+                ) AS legacy_finalizer,
+                has_function_privilege(
+                    'mrml_admission_service',
+                    'mrml_acquisition_api.record_empirical_open_attribution'
+                        '(uuid,uuid,text,text,text)', 'EXECUTE'
+                ) AS legacy_attribution,
+                has_function_privilege(
+                    'mrml_reconciliation_service',
+                    'mrml_acquisition_api.reserve_empirical_reconciliation_read'
+                        '(uuid,uuid,text,uuid,text)', 'EXECUTE'
+                ) AS can_reserve,
+                has_function_privilege(
+                    'mrml_reconciliation_service',
+                    'mrml_acquisition_api.record_empirical_reconciliation_observation'
+                        '(uuid,uuid,text,uuid,text)', 'EXECUTE'
+                ) AS can_record_source,
+                has_table_privilege(
+                    'mrml_reconciliation_service',
+                    'mrml_authority.empirical_native_reconciliation_lineage',
+                    'INSERT'
+                ) AS can_write_lineage,
+                has_table_privilege(
+                    'mrml_reconciliation_service',
+                    'public.broker_observations', 'INSERT'
+                ) AS can_write_journal,
+                has_table_privilege(
+                    'mrml_admission_service',
+                    'public.broker_observations', 'INSERT'
+                ) AS admission_can_write_journal,
+                (SELECT pg_get_userbyid(p.proowner)
+                    FROM pg_proc p
+                    WHERE p.oid = to_regprocedure(
+                        'mrml_acquisition_api.read_empirical_reconciliation_source'
+                        '(uuid,uuid,text)'
+                    )) AS reader_owner
+        """)
+        ).one()
+        memberships = connection.scalar(
+            text("""
+            SELECT count(*) FROM pg_auth_members m
+            WHERE m.member = (
+                SELECT oid FROM pg_roles WHERE rolname = 'mrml_reconciliation_service'
+            ) OR m.roleid = (
+                SELECT oid FROM pg_roles WHERE rolname = 'mrml_reconciliation_service'
+            )
+        """)
+        )
+    assert tuple(privileges) == (
+        False,
+        True,
+        True,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        "mrml_admission_owner",
+    )
+    assert memberships == 0
+    with owner.connect() as connection:
+        connection.exec_driver_sql(
+            "SET SESSION AUTHORIZATION mrml_reconciliation_service"
+        )
+        with pytest.raises(DBAPIError) as error:
+            connection.execute(
+                text("""
+                SELECT mrml_acquisition_api.empirical_native_successor_predicate(
+                    NULL, NULL, NULL
+                )
+            """)
+            )
+        assert error.value.orig.sqlstate == "P0001"
 
 
 def assert_denied(engine, statement, *, code="42501"):

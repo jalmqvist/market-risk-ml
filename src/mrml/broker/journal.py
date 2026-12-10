@@ -29,6 +29,7 @@ _AMOUNT_FIELDS = (
     "limit_level",
     "limit_distance",
 )
+_PROTECTED_ACCOUNT_LOCK_SCOPE = "_mrml_protected_account_lock_scope"
 _EVIDENCE_ROLES = {
     "ACKNOWLEDGEMENT": {"RETURNED_REFERENCE"},
     "CONFIRMATION": {"RETURNED_REFERENCE", "TRANSACTION_DEAL", "AFFECTED_DEAL"},
@@ -559,6 +560,14 @@ class ExecutionJournal:
 
     def _ensure_account(self, session: Session, scope: Scope) -> AccountRow:
         _validate_scope(scope)
+        if session.info.get(_PROTECTED_ACCOUNT_LOCK_SCOPE) is not None:
+            account = self._account(session, scope, lock=True)
+            if account is None:
+                raise JournalConflict(
+                    "Protected account unavailable in the intended scope"
+                )
+            return account
+
         session.execute(
             insert(AccountRow)
             .values(
@@ -585,7 +594,18 @@ class ExecutionJournal:
             AccountRow.environment == scope.environment,
             AccountRow.account_id == scope.account_id,
         )
-        return session.scalar(query.with_for_update() if lock else query)
+        protected_scope = session.info.get(_PROTECTED_ACCOUNT_LOCK_SCOPE)
+        account = session.scalar(
+            query.with_for_update() if lock and protected_scope is None else query
+        )
+        if (
+            lock
+            and protected_scope is not None
+            and account is not None
+            and account.id != protected_scope
+        ):
+            raise JournalConflict("Protected account lock scope mismatch")
+        return account
 
     def _scoped_intent(
         self,

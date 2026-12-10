@@ -1,0 +1,3182 @@
+"""Protected issuer and broker-read boundary for the empirical OPEN lane."""
+
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from copy import deepcopy
+from dataclasses import asdict, replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from itertools import chain
+from threading import Barrier, Event
+from types import SimpleNamespace
+from uuid import uuid4
+
+import psycopg
+import pytest
+from alembic import command
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.exc import DBAPIError, OperationalError
+from test_ig_demo_execution_evidence import SESSION_INFO
+from test_ig_h1_range import Stream
+from test_ig_mini_risk import native_v2_payload
+from test_operational_admission import commit
+from test_postgres_roles import assert_denied, isolated_db, provision  # noqa: F401
+from test_protected_native_evidence import REQUEST_V2, transport
+from test_protected_native_evidence import native_db as native_db
+from test_protected_native_evidence import peer as peer
+
+from mrml.broker.empirical_open_approval import (
+    issue_empirical_open,
+    present_empirical_open,
+)
+from mrml.broker.evidence import (
+    Acknowledgement,
+    PositionRead,
+    Provenance,
+    Scope,
+    WorkingOrderRead,
+)
+from mrml.broker.gate import GateJournal
+from mrml.broker.journal import JournalStorageError
+from mrml.broker.mini_policy_admin import (
+    approve_empirical_policy,
+    publish_empirical_policy,
+)
+from mrml.broker.observations import Collection, ObservationJournal
+from mrml.broker.protected_reconciliation import (
+    ProtectedOpenReconciliation,
+    ReconciliationRefused,
+)
+from mrml.data import _empirical_open_capture as empirical
+from mrml.data import _empirical_open_dispatch as dispatch
+from mrml.data import _empirical_open_reconciliation as reconciliation
+from mrml.data._admission_recovery import AdmissionRecoveryPending
+from mrml.data._empirical_open_capture import (
+    ProtectedEmpiricalOpenCapture,
+    ProtectedSyntheticEmpiricalAdmission,
+)
+from mrml.data._empirical_open_dispatch import (
+    ProtectedSyntheticEmpiricalDispatch,
+    SyntheticOpenFixture,
+)
+from mrml.data._empirical_open_evidence import PhysicalRead
+from mrml.data._empirical_open_reconciliation import (
+    HistoricalEmpiricalOpen,
+    ProtectedSyntheticEmpiricalOpenReads,
+)
+from mrml.data._ig_dispatch import _FixtureReply
+from mrml.data.ig import IGClient, IGConfirmation, IGNativeExposure
+from mrml.data.ig_empirical_policy import CANONICAL, SHA256
+from mrml.data.ig_native_market import IGReadTiming
+from mrml.data.protected_acquisition import (
+    AcquisitionRefused,
+    AcquisitionWriteUnconfirmed,
+)
+
+
+@pytest.fixture
+def prepared(native_db, request):
+    owner, url, _, _, _, _, config = native_db
+    opening = commit(
+        GateJournal(owner),
+        replace(
+            REQUEST_V2,
+            request_reference="empirical-open",
+            side=getattr(request, "param", "BUY"),
+        ),
+    )
+    scope = Scope("IG", "demo", config.account_id)
+    with owner.begin() as conn:
+        policy = publish_empirical_policy(conn, config.account_id, CANONICAL, SHA256)
+        approve_empirical_policy(conn, config.account_id, policy, SHA256)
+        conn.exec_driver_sql("ALTER ROLE mrml_issuer LOGIN")
+    issuer = create_engine(url.set(username="mrml_issuer"))
+    try:
+        yield owner, url, config, opening, scope, issuer
+    finally:
+        issuer.dispose()
+
+
+def test_empirical_reconciliation_migration_roundtrips(native_db):
+    owner, url, migration, _, _, _, _ = native_db
+    command.downgrade(migration, "0031_empirical_recon_readback")
+    command.upgrade(migration, "head")
+    with owner.begin() as db:
+        db.exec_driver_sql("ALTER ROLE mrml_admission_service NOLOGIN")
+        db.exec_driver_sql(
+            f"REVOKE CONNECT ON DATABASE {url.database} FROM mrml_admission_service"
+        )
+    provision(owner)
+    with owner.connect() as db:
+        for tick in (0, 120000, 123456):
+            value = datetime(2026, 12, 10, 12, 0, 0, tick, tzinfo=UTC)
+            assert (
+                db.scalar(
+                    text(
+                        "SELECT mrml_authority.empirical_projection_timestamp(:value)"
+                    ),
+                    {"value": value},
+                )
+                == value.isoformat()
+            )
+    command.check(migration)
+
+
+def issue(prepared, valid_for=90):
+    _, _, _, opening, scope, issuer = prepared
+    with issuer.begin() as db:
+        projection = present_empirical_open(db, scope, opening.id, "fixture-operator")
+        expiry = projection.started_at + timedelta(seconds=valid_for)
+        issue_empirical_open(db, projection, expiry)
+    return projection
+
+
+def rewrite_synthetic_reconciliation_source(owner, attempt, mutation, level=None):
+    with owner.begin() as db:
+        db.exec_driver_sql("SET LOCAL session_replication_role = replica")
+        if mutation == "digest-mismatch":
+            db.exec_driver_sql("""
+                ALTER TABLE mrml_authority.empirical_reconciliation_observations
+                DROP CONSTRAINT empirical_reconciliation_observations_check
+            """)
+        if mutation == "unrecorded-reservation":
+            db.execute(
+                text("""
+                INSERT INTO mrml_authority.empirical_reconciliation_reads
+                    (id, scope_id, attempt_id, kind, reserved_at)
+                SELECT :id, scope_id, attempt_id, kind, reserved_at
+                FROM mrml_authority.empirical_reconciliation_reads
+                WHERE attempt_id = :attempt
+                ORDER BY reserved_at LIMIT 1
+            """),
+                {"id": uuid4(), "attempt": attempt},
+            )
+        if mutation == "recording-before-receipt":
+            db.execute(
+                text("""
+                UPDATE mrml_authority.empirical_reconciliation_observations o
+                SET recorded_at = r.reserved_at
+                FROM mrml_authority.empirical_reconciliation_reads r
+                WHERE r.id = o.id AND r.attempt_id = :attempt
+                    AND r.kind = 'confirmation'
+            """),
+                {"attempt": attempt},
+            )
+        rows = db.execute(
+            text("""
+            SELECT o.id, o.canonical
+            FROM mrml_authority.empirical_reconciliation_observations o
+            JOIN mrml_authority.empirical_reconciliation_reads r ON r.id = o.id
+            WHERE r.attempt_id = :attempt
+        """),
+            {"attempt": attempt},
+        ).all()
+        assert len(rows) >= 2
+        for row in rows:
+            document = json.loads(row.canonical)
+            value = document["value"]
+            if mutation == "source-attempt-mismatch":
+                document["attempt"] = str(uuid4())
+            elif mutation == "source-session-mismatch":
+                document["session"] = str(uuid4())
+            elif mutation == "source-reference-mismatch":
+                document["reference"] = "substituted-reference"
+            if isinstance(value, dict) and "positions" in value:
+                if mutation == "absent-booked-terms":
+                    value["positions"][0]["booked_terms"] = None
+                elif mutation == "malformed-stop-number":
+                    value["positions"][0]["booked_terms"]["stop_level"]["value"] = 10711
+                elif mutation == "position-size-missing":
+                    value["positions"][0].pop("size")
+                elif mutation == "position-size-null":
+                    value["positions"][0]["size"] = None
+                elif mutation == "position-size-number":
+                    value["positions"][0]["size"] = 0.1
+                elif mutation == "position-size-malformed":
+                    value["positions"][0]["size"] = "not-a-number"
+                elif mutation == "positions-not-array":
+                    value["positions"] = {}
+                elif mutation == "account-balance-number":
+                    value["account"]["balances"]["balance"] = 2000
+                elif mutation == "scope-currency-eur":
+                    value["account_scope"]["currency"] = "EUR"
+                elif mutation == "account-currency-eur":
+                    value["account"]["currency"] = "EUR"
+                elif mutation in {"financial-nan", "financial-infinity"}:
+                    value["account"]["balances"]["balance"] = (
+                        "NaN" if mutation == "financial-nan" else "Infinity"
+                    )
+                elif mutation == "additional-position":
+                    additional = deepcopy(value["positions"][0])
+                    additional["deal_id"] = "unrelated-deal"
+                    additional["deal_reference"] = "unrelated-reference"
+                    value["positions"].append(additional)
+                elif mutation == "additional-working-order":
+                    value["working_orders"].append(
+                        {
+                            "deal_id": "unrelated-order",
+                            "epic": "CS.D.EURUSD.CEEM.IP",
+                            "direction": "BUY",
+                            "size": "0.10",
+                            "deal_reference": "unrelated-reference",
+                            "status": "OPEN",
+                            "order_type": "LIMIT",
+                            "time_in_force": "GOOD_TILL_CANCELLED",
+                            "order_level": "10800",
+                            "created_date": None,
+                            "created_date_utc": None,
+                            "good_till_date": None,
+                            "attached_terms": None,
+                        }
+                    )
+                elif mutation == "compound-abnormal":
+                    value["positions"][0]["size"] = "0.05"
+                    value["positions"][0]["open_level"] = str(level)
+                    value["positions"][0]["booked_terms"] = None
+                    value["working_orders"].append(
+                        {
+                            "deal_id": "unrelated-order",
+                            "epic": "CS.D.EURUSD.CEEM.IP",
+                            "direction": "BUY",
+                            "size": "0.10",
+                            "deal_reference": "unrelated-reference",
+                            "status": "OPEN",
+                            "order_type": "LIMIT",
+                            "time_in_force": "GOOD_TILL_CANCELLED",
+                            "order_level": "10800",
+                            "created_date": None,
+                            "created_date_utc": None,
+                            "good_till_date": None,
+                            "attached_terms": None,
+                        }
+                    )
+                    value["account"]["balances"]["deposit"] = "501"
+                    value["account"]["balances"]["available"] = "1499"
+                elif mutation == "receipt-id-reused":
+                    receipts = document["receipts"]
+                    receipts[2]["receipt_id"] = receipts[1]["receipt_id"]
+                elif mutation == "receipt-unreserved":
+                    document["receipts"][2]["request_id"] = str(uuid4())
+                elif mutation == "request-id-reused":
+                    receipts = document["receipts"]
+                    receipts[2]["request_id"] = receipts[1]["request_id"]
+                elif mutation == "receipt-bracket-outside":
+                    timing = document["receipts"][2]["timing"]
+                    timing["received_tick"] = timing["received_tick"] + 1
+                elif mutation == "receipt-missing-tick":
+                    document["receipts"][2]["timing"].pop("started_tick")
+                elif mutation == "receipt-invalid-timestamp":
+                    document["receipts"][2]["timing"]["started_at"] = (
+                        "2026-99-99T00:00:00+00:00"
+                    )
+                elif mutation == "receipt-invalid-bracket":
+                    timing = document["receipts"][2]["timing"]
+                    timing["started_at"] = (
+                        datetime.fromisoformat(timing["received_at"])
+                        + timedelta(seconds=1)
+                    ).isoformat()
+                elif mutation.startswith("deviation-") or mutation == (
+                    "compound-abnormal"
+                ):
+                    value["positions"][0]["open_level"] = str(level)
+                    if mutation.startswith("deviation-"):
+                        stop = Decimal(level) + (
+                            Decimal("-100")
+                            if value["positions"][0]["direction"] == "BUY"
+                            else Decimal("100")
+                        )
+                        value["positions"][0]["booked_terms"]["stop_level"]["value"] = (
+                            str(stop)
+                        )
+            elif document["last_kind"] == "confirmation":
+                if mutation == "confirmation-reference-mismatch":
+                    value["deal_reference"] = "substituted-reference"
+                elif mutation == "confirmation-reference-missing":
+                    value.pop("deal_reference")
+                if mutation.startswith("deviation-") or mutation == "compound-abnormal":
+                    value["level"] = str(level)
+                if mutation.startswith("deviation-"):
+                    value["stop_level"] = str(
+                        Decimal(level)
+                        + (
+                            Decimal("-100")
+                            if value["direction"] == "BUY"
+                            else Decimal("100")
+                        )
+                    )
+                if mutation == "compound-abnormal":
+                    value["size"] = "0.10"
+            encoded = reconciliation.canonical(document)
+            db.execute(
+                text("""
+                UPDATE mrml_authority.empirical_reconciliation_observations
+                SET canonical = :canonical,
+                    digest = CASE WHEN :corrupt_digest
+                        THEN repeat('0', 64)
+                        ELSE mrml_authority.acquisition_digest(:canonical)
+                    END
+                WHERE id = :id
+            """),
+                {
+                    "canonical": encoded,
+                    "id": row.id,
+                    "corrupt_digest": mutation == "digest-mismatch",
+                },
+            )
+
+
+@pytest.mark.parametrize(
+    ("kind", "value_type"),
+    [("positions", PositionRead), ("working_orders", WorkingOrderRead)],
+)
+def test_empirical_physical_collection_projection(kind, value_type, monkeypatch):
+    start = datetime.now(UTC)
+    received = start + timedelta(milliseconds=10)
+    native_end = received + timedelta(milliseconds=2)
+    read = PhysicalRead(kind, uuid4(), uuid4(), IGReadTiming(start, received, 1, 1.01))
+    value = value_type(
+        Provenance(
+            str(read.receipt_id), Scope("IG", "demo", "fixture"), received, kind
+        ),
+        True,
+        (),
+    )
+    journal = ObservationJournal(create_engine("postgresql+psycopg://"))
+    monkeypatch.setattr(journal, "_transaction", lambda: nullcontext(object()))
+    monkeypatch.setattr(
+        journal, "_ensure_account", lambda *args: SimpleNamespace(id=uuid4())
+    )
+    monkeypatch.setattr(journal, "_record", lambda session, row, *args: row)
+
+    with pytest.raises(ValueError, match="Invalid broker collection interval"):
+        journal.record_collection(
+            uuid4(), value, Collection("COMPLETE", start, native_end)
+        )
+    collection = reconciliation._physical_collection(read)
+    stored = journal.record_collection(uuid4(), value, collection)
+    assert (stored.started_at, stored.ended_at, value.provenance.observed_at) == (
+        start,
+        received,
+        received,
+    )
+
+
+def test_independent_issuer_to_protected_empirical_capture(prepared, peer, monkeypatch):
+    owner, _, config, opening, _, _ = prepared
+    presentation = issue(prepared)
+    assert '"timeInForce":"FILL_OR_KILL"' in presentation.effective_terms
+    assert '"size":0.10' in presentation.effective_terms
+    assert '"stopDistance":100' in presentation.effective_terms
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    result = ProtectedEmpiricalOpenCapture(config).assess(opening.id, peer)
+    assert result.eligibility.eligible, result.eligibility.refusals
+    assert not result.eligibility.dispatch_authorized
+    assert result.action.policy_sha256 == SHA256
+    assert result.action.wire_sha256 == presentation.wire.digest
+    assert result.action.wire_sha256 != result.action.fingerprint
+    assert result.action.authorization == presentation.authorization_id
+    by_kind = {reading.kind: reading for reading in result.capture.observations}
+    assert by_kind["fx"].receipt_id == by_kind["quote"].receipt_id
+    assert result.capture.fx is result.capture.quote
+    assert {reading.session for reading in by_kind.values()} == {
+        result.capture.session.generation,
+    }
+    assert len(broker.calls) == 8
+    assert sum(call["method"] == "POST" for call in broker.calls) == 1
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+    with owner.connect() as db:
+        for table in (
+            "public.execution_approvals",
+            "public.execution_claims",
+            "mrml_authority.dispatch_attempts",
+            "mrml_authority.native_open_decisions",
+        ):
+            assert db.exec_driver_sql(f"SELECT count(*) FROM {table}").scalar_one() == 0
+
+
+def test_wrong_principal_or_retired_policy_refuses_before_broker(
+    prepared, peer, monkeypatch
+):
+    owner, _, config, opening, _, _ = prepared
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    with pytest.raises(AcquisitionRefused, match="approval unavailable"):
+        ProtectedEmpiricalOpenCapture(config).assess(opening.id, peer)
+    approval = issue(prepared)
+    changed = replace(config, operators={key: uuid4() for key in config.operators})
+    with pytest.raises(AcquisitionRefused, match="approval unavailable"):
+        ProtectedEmpiricalOpenCapture(changed).assess(opening.id, peer)
+    with owner.begin() as db:
+        db.execute(
+            text("""
+            UPDATE mrml_authority.mini_policy_approvals
+            SET retired_at = clock_timestamp() WHERE policy_id = :policy
+        """),
+            {"policy": approval.policy_id},
+        )
+    with pytest.raises(AcquisitionRefused, match="approval unavailable"):
+        ProtectedEmpiricalOpenCapture(config).assess(opening.id, peer)
+    assert broker.calls == []
+
+
+def test_mismatched_reviewed_wire_and_role_boundaries(prepared):
+    _, url, _, opening, scope, issuer = prepared
+    with issuer.connect() as db:
+        approval = present_empirical_open(db, scope, opening.id, "fixture-operator")
+    with issuer.begin() as db, pytest.raises(DBAPIError):
+        changed = replace(approval, wire=replace(approval.wire, body=b"{}"))
+        issue_empirical_open(db, changed, approval.started_at + timedelta(seconds=90))
+    with issuer.begin() as db, pytest.raises(DBAPIError):
+        issue_empirical_open(db, approval, approval.started_at + timedelta(seconds=120))
+    with create_engine(url.set(username="mrml_admission_service")).connect() as db:
+        with pytest.raises(DBAPIError):
+            present_empirical_open(db, scope, opening.id, "fixture-operator")
+    runtime = create_engine(url.set(username="mrml_runtime"))
+    try:
+        for engine in (runtime, issuer):
+            assert_denied(
+                engine,
+                "INSERT INTO mrml_authority.empirical_open_approvals DEFAULT VALUES",
+            )
+    finally:
+        runtime.dispose()
+
+
+def test_atomic_empirical_admission(prepared, peer, monkeypatch):
+    owner, _, config, opening, _, _ = prepared
+    presentation = issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    observed = []
+
+    class Worker(ProtectedSyntheticEmpiricalAdmission):
+        def _after_admission(self, receipt, client):
+            assert client._session_observation is not None
+            observed.append((receipt, client._session_observation.generation))
+
+    Worker(config, broker)._admit(opening.id, peer)
+    [(receipt, session)] = observed
+    with owner.connect() as db:
+        row = db.execute(
+            text("""
+            SELECT d.id, d.authorization_id, d.original_xid::text,
+                e.session_id, d.claim_id, d.reservation_id, d.attestation_id,
+                h.id AS hold, e.canonical::jsonb AS document
+            FROM mrml_authority.empirical_open_decisions d
+            JOIN mrml_authority.empirical_open_evidence e ON e.id = d.acquisition_id
+            JOIN mrml_authority.native_recovery_holds h ON h.id = d.hold_id
+            JOIN public.execution_claims c ON c.empirical_decision_id = d.id
+            JOIN public.execution_reservations r ON r.empirical_decision_id = d.id
+        """)
+        ).one()
+        assert tuple(row)[:-1] == (
+            receipt.decision,
+            presentation.authorization_id,
+            receipt.transaction,
+            session,
+            receipt.claim,
+            receipt.reservation,
+            receipt.attestation,
+            receipt.hold,
+        )
+        assert row.document["action"]["wire_sha256"] == presentation.wire.digest
+        assert row.document["lane"] == "connected-synthetic"
+        assert (
+            db.scalar(text("SELECT count(*) FROM mrml_authority.dispatch_attempts"))
+            == 0
+        )
+        assert (
+            db.scalar(text("SELECT count(*) FROM mrml_authority.dispatch_markers")) == 0
+        )
+    assert len(broker.calls) == 8
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+@pytest.mark.parametrize("actually_committed", [True, False])
+def test_lost_empirical_commit_acknowledgement(
+    prepared, peer, monkeypatch, actually_committed
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    reached = []
+
+    class Worker(ProtectedSyntheticEmpiricalAdmission):
+        @staticmethod
+        def _acknowledge(db):
+            db.execute("COMMIT" if actually_committed else "ROLLBACK")
+            raise OSError("synthetic acknowledgement loss")
+
+        def _after_admission(self, receipt, client):
+            reached.append(receipt)
+
+    with pytest.raises(AdmissionRecoveryPending, match="acknowledgement"):
+        Worker(config, broker)._admit(opening.id, peer)
+    with owner.connect() as db:
+        scope = db.scalar(text("SELECT id FROM public.execution_accounts"))
+        for table in (
+            "mrml_authority.empirical_open_evidence",
+            "mrml_authority.empirical_open_decisions",
+            "public.execution_claims",
+            "public.execution_reservations",
+        ):
+            assert db.scalar(text(f"SELECT count(*) FROM {table}")) == int(
+                actually_committed
+            )
+        assert (
+            db.scalar(text("SELECT count(*) FROM mrml_authority.dispatch_attempts"))
+            == 0
+        )
+    replacement = Worker(config, broker)
+    expected = "committed" if actually_committed else "not_committed"
+    assert replacement._inspect_admission(scope, peer) == expected
+    assert (config.state_directory / "pending-acquisition.json").exists()
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        replacement._admit(opening.id, peer)
+    # A worker with another private directory still sees the same account hold.
+    new_directory = config.state_directory / "other-worker"
+    new_directory.mkdir(mode=0o700)
+    isolated = Worker(replace(config, state_directory=new_directory), broker)
+    with pytest.raises(AcquisitionRefused, match="approval unavailable"):
+        isolated._admit(opening.id, peer)
+    assert reached == []
+    assert len(broker.calls) == 8
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+@pytest.mark.parametrize(
+    ("table", "trigger_name"),
+    [
+        ("mrml_authority.empirical_open_decisions", "fail_decision"),
+        ("public.execution_claims", "fail_claim"),
+    ],
+)
+def test_empirical_atomic_failure(prepared, peer, monkeypatch, table, trigger_name):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    with owner.begin() as db:
+        db.exec_driver_sql("""
+            CREATE FUNCTION public.fail_empirical_test() RETURNS trigger
+            LANGUAGE plpgsql AS $$ BEGIN
+                RAISE EXCEPTION 'Injected failure';
+            END $$;
+        """)
+        db.exec_driver_sql(
+            f"CREATE TRIGGER {trigger_name} BEFORE INSERT ON {table} FOR EACH ROW "
+            "EXECUTE FUNCTION public.fail_empirical_test()"
+        )
+    worker = ProtectedSyntheticEmpiricalAdmission(config, broker)
+    with pytest.raises(AcquisitionRefused, match="admission unavailable"):
+        worker._admit(opening.id, peer)
+    with owner.connect() as db:
+        scope = db.scalar(text("SELECT id FROM public.execution_accounts"))
+        for relation in (
+            "mrml_authority.empirical_open_evidence",
+            "mrml_authority.empirical_open_decisions",
+            "public.execution_claims",
+            "public.execution_reservations",
+        ):
+            assert db.scalar(text(f"SELECT count(*) FROM {relation}")) == 0
+    assert worker._inspect_admission(scope, peer) == "not_committed"
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+def test_connected_eligibility_refusal_creates_no_authority(
+    prepared, peer, monkeypatch
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=0)
+    worker = ProtectedSyntheticEmpiricalAdmission(config, broker)
+    with pytest.raises(AcquisitionRefused, match="eligibility refused"):
+        worker._admit(opening.id, peer)
+    with owner.connect() as db:
+        for table in (
+            "mrml_authority.native_recovery_holds",
+            "mrml_authority.empirical_open_evidence",
+            "mrml_authority.empirical_open_decisions",
+            "public.execution_claims",
+        ):
+            assert db.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+@pytest.mark.parametrize(
+    ("path", "replacement"),
+    [
+        (("action", "canonical"), "{}"),
+        (("action", "fingerprint"), "0" * 64),
+        (("action", "wire_sha256"), "0" * 64),
+        (("action", "policy_sha256"), "0" * 64),
+        (("purpose",), "NORMAL_OPERATIONAL"),
+        (("lane",), "historical-diagnostic"),
+        (("lane",), "component-rehearsal"),
+        (("capture", "observations", 2, "receipt_id"), "a" * 32),
+        (("capture", "fx"), {}),
+    ],
+)
+def test_empirical_writer_refuses_mismatched_evidence(
+    prepared, peer, monkeypatch, path, replacement
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    encode = empirical._canonical
+
+    def substitute(document):
+        serialized = json.loads(encode(document))
+        parent = serialized
+        for key in path[:-1]:
+            parent = parent[key]
+        parent[path[-1]] = replacement
+        return encode(serialized)
+
+    monkeypatch.setattr(empirical, "_canonical", substitute)
+    # This regression exercises the database guard in isolation. Separate
+    # connected tests exercise the earlier deterministic replay boundary.
+    monkeypatch.setattr(empirical, "replay_empirical_open", lambda *a, **kw: None)
+    worker = ProtectedSyntheticEmpiricalAdmission(config, broker)
+    with pytest.raises(AcquisitionRefused, match="admission unavailable"):
+        worker._admit(opening.id, peer)
+    with owner.connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM public.execution_claims")) == 0
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+def test_connected_scope_and_expired_approval_refusals(prepared, peer, monkeypatch):
+    _, _, config, opening, scope, issuer = prepared
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    with issuer.begin() as db:
+        approval = present_empirical_open(db, scope, opening.id, "fixture-operator")
+        issue_empirical_open(db, approval, approval.started_at + timedelta(seconds=1))
+    changed = replace(config, account_id="another-account")
+    with pytest.raises(AcquisitionRefused, match="approval unavailable"):
+        ProtectedSyntheticEmpiricalAdmission(changed, broker)._admit(opening.id, peer)
+    time.sleep(1.05)
+    with pytest.raises(AcquisitionRefused, match="approval unavailable"):
+        ProtectedSyntheticEmpiricalAdmission(config, broker)._admit(opening.id, peer)
+    assert broker.calls == []
+
+
+def test_gate_change_during_empirical_acquisition(prepared, peer, monkeypatch):
+    owner, _, config, opening, scope, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+
+    class Worker(ProtectedSyntheticEmpiricalAdmission):
+        def _commit(self, *args):
+            GateJournal(owner).restrict(
+                uuid4(),
+                scope,
+                expected_revision=0,
+                actor="fixture-operator",
+                decided_at=datetime.now(UTC),
+            )
+            return super()._commit(*args)
+
+    with pytest.raises(AcquisitionRefused, match="admission unavailable"):
+        Worker(config, broker)._admit(opening.id, peer)
+    with owner.connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM public.execution_claims")) == 0
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+@pytest.mark.parametrize("connected", [False, True])
+def test_competing_empirical_workers_create_one_claim(
+    prepared, peer, monkeypatch, connected
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    other_directory = config.state_directory / "competitor"
+    other_directory.mkdir(mode=0o700)
+    configurations = (config, replace(config, state_directory=other_directory))
+    brokers = [
+        transport(monkeypatch, market=native_v2_payload(), funds=2000)
+        for _ in configurations
+    ]
+    ready = Barrier(2)
+    fixture = SyntheticOpenFixture("lost_response", [])
+    base = (
+        ProtectedSyntheticEmpiricalDispatch
+        if connected
+        else ProtectedSyntheticEmpiricalAdmission
+    )
+    if connected:
+        for broker in brokers:
+            broker.responses = chain(
+                broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True})]
+            )
+
+    class Worker(base):
+        def _commit(self, *args):
+            ready.wait(timeout=3)
+            return super()._commit(*args)
+
+    def try_admission(worker):
+        try:
+            worker._admit(opening.id, peer)
+        except AcquisitionRefused:
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(
+            pool.map(
+                try_admission,
+                [
+                    Worker(settings, source, *((fixture,) if connected else ()))
+                    for settings, source in zip(configurations, brokers, strict=True)
+                ],
+            )
+        )
+    assert sorted(results) == [False, True]
+    assert len(fixture.calls) == int(connected)
+    with owner.connect() as db:
+        for table in (
+            "mrml_authority.native_recovery_holds",
+            "mrml_authority.empirical_open_decisions",
+            "public.execution_claims",
+        ):
+            assert db.scalar(text(f"SELECT count(*) FROM {table}")) == 1
+    assert all(
+        "/positions/otc" not in call["url"]
+        for source in brokers
+        for call in source.calls
+    )
+
+
+def test_empirical_deadline_rechecked_at_commit(prepared, peer, monkeypatch):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+
+    class Worker(ProtectedSyntheticEmpiricalAdmission):
+        @staticmethod
+        def _acknowledge(db):
+            # Delay after the worker's final check, before PostgreSQL sees COMMIT.
+            db.execute("SELECT pg_sleep(5.1)")
+            ProtectedSyntheticEmpiricalAdmission._acknowledge(db)
+
+    # Allow the injected sleep to complete. The deferred trigger must refuse it.
+    class DelayedWorker(Worker):
+        def _connect(self):
+            db = super()._connect()
+            db.execute("SET statement_timeout = '7s'")
+            return db
+
+    with pytest.raises(AcquisitionRefused, match="commit refused"):
+        DelayedWorker(config, broker)._admit(opening.id, peer)
+    with owner.connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM public.execution_claims")) == 0
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+def test_expiry_while_waiting_for_empirical_account_lock(prepared, peer, monkeypatch):
+    owner, _, config, opening, scope, issuer = prepared
+    with issuer.begin() as db:
+        approval = present_empirical_open(db, scope, opening.id, "fixture-operator")
+        issue_empirical_open(db, approval, approval.started_at + timedelta(seconds=2))
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    locked = Event()
+
+    def hold_account():
+        with owner.begin() as db:
+            db.execute(
+                text("SELECT id FROM public.execution_accounts FOR UPDATE")
+            ).one()
+            locked.set()
+            db.execute(text("SELECT pg_sleep(2.1)"))
+
+    class Worker(ProtectedSyntheticEmpiricalAdmission):
+        def _commit(self, *args):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                blocker = pool.submit(hold_account)
+                assert locked.wait(timeout=2)
+                try:
+                    return super()._commit(*args)
+                finally:
+                    blocker.result()
+
+    with pytest.raises(AcquisitionRefused, match="admission unavailable"):
+        Worker(config, broker)._admit(opening.id, peer)
+    with owner.connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM public.execution_claims")) == 0
+    assert len(broker.calls) == 8
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+def test_consumed_open_has_no_replacement_approval(prepared, peer, monkeypatch):
+    owner, _, config, opening, scope, issuer = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    ProtectedSyntheticEmpiricalAdmission(config, broker)._admit(opening.id, peer)
+    contender = commit(
+        GateJournal(owner), replace(REQUEST_V2, request_reference="second-open")
+    )
+    with issuer.begin() as db:
+        presentation = present_empirical_open(
+            db, scope, contender.id, "fixture-operator"
+        )
+        with pytest.raises(DBAPIError):
+            issue_empirical_open(
+                db, presentation, presentation.started_at + timedelta(seconds=90)
+            )
+    assert all("/positions/otc" not in call["url"] for call in broker.calls)
+
+
+@pytest.mark.parametrize("prepared", ["BUY", "SELL"], indirect=True)
+def test_connected_open_dispatch(prepared, peer, monkeypatch):
+    owner, _, config, opening, _, _ = prepared
+    presentation = issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True})]
+    )
+    mutation = SyntheticOpenFixture(
+        _FixtureReply(200, b'{"dealReference":"empirical-open"}'), []
+    )
+
+    ProtectedSyntheticEmpiricalDispatch(config, broker, mutation)._admit(
+        opening.id, peer
+    )
+    assert mutation.calls == [presentation.wire]
+    assert len(broker.calls) == 9
+    assert (config.state_directory / f"dispatch-{opening.id}.json").exists()
+    with owner.connect() as db:
+        row = db.execute(
+            text("""
+            SELECT a.wire_sha256, a.purpose, m.reserved_reads, o.outcome,
+                o.acknowledgement
+            FROM mrml_authority.dispatch_attempts a
+            JOIN mrml_authority.dispatch_markers m ON m.attempt_id = a.id
+            JOIN mrml_authority.empirical_dispatch_outcomes o ON o.attempt_id = a.id
+            JOIN mrml_authority.empirical_open_decisions d
+                ON d.id = a.empirical_decision_id AND d.original_xid = a.admission_xid
+        """)
+        ).one()
+        assert tuple(row) == (
+            presentation.wire.digest,
+            "connected-synthetic",
+            1,
+            "acknowledged",
+            "empirical-open",
+        )
+        assert (
+            db.scalar(text("SELECT count(*) FROM public.broker_gate_transitions")) == 0
+        )
+
+
+@pytest.mark.parametrize("stage", ["fence", "marker"])
+@pytest.mark.parametrize("committed", [True, False])
+def test_empirical_dispatch_write_acknowledgement_loss(
+    prepared, peer, monkeypatch, stage, committed
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    fixture = SyntheticOpenFixture("lost_response", [])
+
+    class Worker(ProtectedSyntheticEmpiricalDispatch):
+        def _dispatch_commit(self, db, current):
+            if current == stage:
+                db.execute("COMMIT" if committed else "ROLLBACK")
+                raise OSError("synthetic commit acknowledgement loss")
+            super()._dispatch_commit(db, current)
+
+    with pytest.raises(AdmissionRecoveryPending, match=stage):
+        Worker(config, broker, fixture)._admit(opening.id, peer)
+    with owner.connect() as db:
+        scope = db.scalar(text("SELECT id FROM public.execution_accounts"))
+        assert db.scalar(
+            text("SELECT count(*) FROM mrml_authority.dispatch_attempts")
+        ) == (1 if stage == "marker" or committed else 0)
+        assert db.scalar(
+            text("SELECT count(*) FROM mrml_authority.dispatch_markers")
+        ) == (1 if stage == "marker" and committed else 0)
+    assert (config.state_directory / f"dispatch-{opening.id}.json").exists()
+    replacement = Worker(config, broker, fixture)
+    assert replacement._inspect_admission(scope, peer) == "committed"
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        replacement._admit(opening.id, peer)
+    alternate = config.state_directory / "alternate"
+    alternate.mkdir(mode=0o700)
+    with pytest.raises(AcquisitionRefused):
+        Worker(replace(config, state_directory=alternate), broker, fixture)._admit(
+            opening.id, peer
+        )
+    assert fixture.calls == []
+
+
+@pytest.mark.parametrize(
+    ("response", "outcome"),
+    [
+        ("refused", "refused"),
+        ("timeout", "timeout"),
+        ("lost_response", "lost_response"),
+        (_FixtureReply(200, b"not-json"), "malformed"),
+        (_FixtureReply(200, b'{"dealReference":"wrong"}'), "reference_mismatch"),
+    ],
+)
+def test_empirical_dispatch_records_one_transport_outcome(
+    prepared, peer, monkeypatch, response, outcome
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True})]
+    )
+    fixture = SyntheticOpenFixture(response, [])
+    worker = ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)
+    worker._admit(opening.id, peer)
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        worker._admit(opening.id, peer)
+    assert len(fixture.calls) == 1
+    with owner.connect() as db:
+        assert (
+            db.scalar(
+                text("SELECT outcome FROM mrml_authority.empirical_dispatch_outcomes")
+            )
+            == outcome
+        )
+
+
+@pytest.mark.parametrize(
+    ("path", "replacement"),
+    [
+        (("capture", "exposure", "account", "balances", "available"), "4000"),
+        (("capture", "quote", "v4_quote", "price_ladder", 0, "bid"), "1"),
+        (("capture", "observations", 2, "timing", "started_tick"), 1.0),
+        (("eligibility", "required_sek"), "9"),
+        (("eligibility", "monotonic_before"), "999999999"),
+        (("eligibility", "refusals"), [["different", "risk"]]),
+    ],
+)
+def test_empirical_replay_refuses_consistent_digests(
+    prepared, peer, monkeypatch, path, replacement
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    fixture = SyntheticOpenFixture("lost_response", [])
+    encode = empirical._canonical
+
+    def substitute(document):
+        serialized = json.loads(encode(document))
+        parent = serialized
+        for key in path[:-1]:
+            parent = parent[key]
+        parent[path[-1]] = replacement
+        return encode(serialized)
+
+    monkeypatch.setattr(empirical, "_canonical", substitute)
+    worker = ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)
+    with pytest.raises(AcquisitionRefused, match="replay refused"):
+        worker._admit(opening.id, peer)
+    assert fixture.calls == []
+    with owner.connect() as db:
+        assert (
+            db.scalar(text("SELECT count(*) FROM mrml_authority.dispatch_attempts"))
+            == 0
+        )
+
+
+@pytest.mark.parametrize(
+    ("stage", "fences", "markers", "invocations"),
+    [
+        ("fence", 0, 0, 0),
+        ("mark", 1, 0, 0),
+        ("preflight", 1, 1, 0),
+        ("outcome", 1, 1, 1),
+    ],
+)
+def test_empirical_dispatch_worker_interruption(
+    prepared, peer, monkeypatch, stage, fences, markers, invocations
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True})]
+    )
+    fixture = SyntheticOpenFixture("lost_response", [])
+
+    class Interrupted(ProtectedSyntheticEmpiricalDispatch):
+        def _phase(self, db, binding, current, payload=None):
+            if current == stage:
+                raise RuntimeError("synthetic process interruption")
+            return super()._phase(db, binding, current, payload)
+
+    with pytest.raises(RuntimeError, match="process interruption"):
+        Interrupted(config, broker, fixture)._admit(opening.id, peer)
+    with owner.connect() as db:
+        for table, count in (
+            ("dispatch_attempts", fences),
+            ("dispatch_markers", markers),
+            ("empirical_dispatch_outcomes", 0),
+        ):
+            assert (
+                db.scalar(text(f"SELECT count(*) FROM mrml_authority.{table}")) == count
+            )
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)._admit(
+            opening.id, peer
+        )
+    assert (config.state_directory / f"dispatch-{opening.id}.json").exists()
+    assert len(fixture.calls) == invocations
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "decision",
+        "admission_xid",
+        "claim",
+        "reservation",
+        "attestation",
+        "acquisition",
+        "hold",
+        "session",
+        "scope",
+        "principal",
+        "approval",
+        "policy",
+        "fingerprint",
+        "wire",
+    ],
+)
+def test_dispatch_refuses_inexact_durable_chain(prepared, peer, monkeypatch, invalid):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    fixture = SyntheticOpenFixture("lost_response", [])
+
+    class Substituted(ProtectedSyntheticEmpiricalDispatch):
+        def _phase(self, db, binding, stage, payload=None):
+            if stage == "verify":
+                binding = binding | {
+                    invalid: "0" if invalid == "admission_xid" else str(uuid4())
+                }
+            return super()._phase(db, binding, stage, payload)
+
+    with pytest.raises(AcquisitionRefused):
+        Substituted(config, broker, fixture)._admit(opening.id, peer)
+    assert fixture.calls == []
+    with owner.connect() as db:
+        assert (
+            db.scalar(text("SELECT count(*) FROM mrml_authority.dispatch_attempts"))
+            == 0
+        )
+
+
+@pytest.mark.parametrize("shift", [-1.0, 0.2])
+def test_dispatch_blocks_clock_regression_and_elapsed_disagreement(
+    prepared, peer, monkeypatch, shift
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    fixture = SyntheticOpenFixture("lost_response", [])
+    monkeypatch.setattr(dispatch, "monotonic", lambda: time.monotonic() + shift)
+    with pytest.raises(AcquisitionRefused, match="clock or deadline"):
+        ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)._admit(
+            opening.id, peer
+        )
+    with owner.connect() as db:
+        assert (
+            db.scalar(text("SELECT count(*) FROM mrml_authority.dispatch_attempts"))
+            == 0
+        )
+    assert fixture.calls == []
+
+
+@pytest.mark.parametrize("updates", [{"dealingEnabled": False}, {"accountId": "wrong"}])
+def test_dispatch_refuses_failed_same_session_preflight(
+    prepared, peer, monkeypatch, updates
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True, **updates})]
+    )
+    fixture = SyntheticOpenFixture("lost_response", [])
+    with pytest.raises(AcquisitionRefused):
+        ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)._admit(
+            opening.id, peer
+        )
+    assert fixture.calls == []
+    with owner.connect() as db:
+        assert (
+            db.scalar(
+                text("SELECT reserved_reads FROM mrml_authority.dispatch_markers")
+            )
+            == 1
+        )
+        assert (
+            db.scalar(
+                text("SELECT count(*) FROM mrml_authority.empirical_dispatch_outcomes")
+            )
+            == 0
+        )
+
+
+def test_dispatch_replays_the_readback_document(prepared, peer, monkeypatch):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    fixture = SyntheticOpenFixture("lost_response", [])
+
+    class AlteredReadback(ProtectedSyntheticEmpiricalDispatch):
+        def _phase(self, db, binding, stage, payload=None):
+            value = super()._phase(db, binding, stage, payload)
+            if stage != "verify":
+                return value
+            document = json.loads(value)
+            document["eligibility"]["economics"]["native_reference"] = "1"
+            altered = empirical._canonical(document)
+            binding["admission_marker"]["sha256"] = empirical.digest(altered)
+            return altered
+
+    with pytest.raises(AcquisitionRefused, match="replay refused"):
+        AlteredReadback(config, broker, fixture)._admit(opening.id, peer)
+    with owner.connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM public.execution_claims")) == 1
+        assert (
+            db.scalar(text("SELECT count(*) FROM mrml_authority.dispatch_attempts"))
+            == 0
+        )
+    assert fixture.calls == []
+
+
+def test_dispatch_refuses_exhausted_preflight_budget(prepared, peer, monkeypatch):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    fixture = SyntheticOpenFixture("lost_response", [])
+    # Fault injection models a lifecycle with only seven read slots left.
+    policy = dispatch.APPROVED
+    monkeypatch.setattr(
+        dispatch,
+        "APPROVED",
+        replace(policy, reconciliation=replace(policy.reconciliation, rolling_reads=7)),
+    )
+    with pytest.raises(AcquisitionRefused, match="read budget exhausted"):
+        ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)._admit(
+            opening.id, peer
+        )
+    assert fixture.calls == []
+    assert len(broker.calls) == 8
+    with owner.connect() as db:
+        assert (
+            db.scalar(
+                text(
+                    "SELECT count(*) FROM mrml_authority.empirical_dispatch_preflights"
+                )
+            )
+            == 0
+        )
+
+
+def test_dispatch_clock_preserves_cumulative_offset_envelope():
+    origin = datetime(2026, 12, 9, tzinfo=UTC)
+    clock = dispatch._Continuity(
+        origin,
+        100.0,
+        origin + timedelta(seconds=3),
+        Decimal("103"),
+        ((origin - timedelta(milliseconds=60), 100.0),),
+    )
+    clock.observe(origin + timedelta(milliseconds=230), 100.2)
+    # This point is only 10ms from the previous check and 40ms from the
+    # evaluation anchor, but is exactly 100ms from the original low offset.
+    with pytest.raises(AcquisitionRefused, match="clock or deadline"):
+        clock.observe(origin + timedelta(milliseconds=440), 100.4)
+
+
+@pytest.mark.parametrize(
+    (
+        "quantity",
+        "controlled",
+        "available_adjustment",
+        "confirmation_quantity",
+        "confirmation_stop",
+        "outcome",
+        "commit_mode",
+        "transport_outcome",
+        "rejected",
+        "protection_case",
+    ),
+    [
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "expected",
+            "finalized",
+            "acknowledged",
+            False,
+            None,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "expected",
+            "journal-substitution",
+            "acknowledged",
+            False,
+            None,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "expected",
+            "polling",
+            "acknowledged",
+            False,
+            None,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "expected",
+            "source-reader",
+            "acknowledged",
+            False,
+            None,
+        ),
+        (
+            "0.10",
+            False,
+            "0.01",
+            "0.10",
+            "10711",
+            "expected",
+            "committed",
+            "acknowledged",
+            False,
+            None,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "expected",
+            "aborted",
+            "acknowledged",
+            False,
+            None,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "expected",
+            "interrupted",
+            "acknowledged",
+            False,
+            None,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "expected",
+            "competing",
+            "acknowledged",
+            False,
+            None,
+        ),
+        (
+            "0.10",
+            False,
+            "0.02",
+            "0.10",
+            "10711",
+            "abnormal",
+            None,
+            "acknowledged",
+            False,
+            None,
+        ),
+        (
+            "0.05",
+            False,
+            "0.00",
+            "0.05",
+            "10711",
+            "abnormal",
+            None,
+            "acknowledged",
+            False,
+            None,
+        ),
+        (
+            "0.05",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "abnormal",
+            None,
+            "acknowledged",
+            False,
+            None,
+        ),
+        (
+            "0.10",
+            True,
+            "0.00",
+            "0.10",
+            "10711",
+            "abnormal",
+            None,
+            "acknowledged",
+            False,
+            None,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10712",
+            "abnormal",
+            None,
+            "acknowledged",
+            False,
+            None,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "expected",
+            "finalized-uncertain",
+            "lost_response",
+            False,
+            None,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "rejected",
+            "finalized-rejected",
+            "acknowledged",
+            True,
+            None,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "abnormal",
+            "finalized-abnormal",
+            "acknowledged",
+            False,
+            "missing-position-stop",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "abnormal",
+            "missing-confirmation-stop",
+            "acknowledged",
+            False,
+            "missing-confirmation-stop",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "abnormal",
+            "mismatched-stop",
+            "acknowledged",
+            False,
+            "mismatched-stop",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "abnormal",
+            "absent-booked-terms",
+            "acknowledged",
+            False,
+            "absent-booked-terms",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "unresolved",
+            "finalized-unresolved",
+            "acknowledged",
+            False,
+            "malformed-stop-number",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "unresolved",
+            None,
+            "acknowledged",
+            False,
+            "position-size-missing",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "unresolved",
+            None,
+            "acknowledged",
+            False,
+            "position-size-number",
+        ),
+        *[
+            (
+                "0.10",
+                False,
+                "0.00",
+                "0.10",
+                "10711",
+                "unresolved",
+                None,
+                "acknowledged",
+                False,
+                case,
+            )
+            for case in (
+                "position-size-null",
+                "position-size-malformed",
+                "account-balance-number",
+                "confirmation-reference-missing",
+                "source-session-mismatch",
+                "source-reference-mismatch",
+            )
+        ],
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "unresolved",
+            None,
+            "acknowledged",
+            False,
+            "positions-not-array",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "unresolved",
+            None,
+            "acknowledged",
+            False,
+            "source-attempt-mismatch",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "unresolved",
+            None,
+            "acknowledged",
+            False,
+            "confirmation-reference-mismatch",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "unresolved",
+            None,
+            "acknowledged",
+            False,
+            "receipt-invalid-bracket",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "unresolved",
+            None,
+            "acknowledged",
+            False,
+            "digest-mismatch",
+        ),
+        *[
+            (
+                "0.10",
+                False,
+                adjustment,
+                "0.10",
+                "10711",
+                expected,
+                None,
+                "acknowledged",
+                False,
+                case,
+            )
+            for case, adjustment, expected in (
+                ("financial-tolerance-positive", "0.01", "expected"),
+                ("financial-tolerance-negative", "-0.01", "expected"),
+                ("financial-tolerance-negative-outside", "-0.010001", "abnormal"),
+            )
+        ],
+        (
+            "0.10",
+            False,
+            "0.010001",
+            "0.10",
+            "10711",
+            "abnormal",
+            None,
+            "acknowledged",
+            False,
+            "financial-tolerance-outside",
+        ),
+        *[
+            (
+                "0.10",
+                False,
+                "0.00",
+                "0.10",
+                "10711",
+                expected,
+                None,
+                "acknowledged",
+                False,
+                case,
+            )
+            for case, expected in (
+                ("deviation-positive-boundary", "expected"),
+                ("deviation-positive-outside", "abnormal"),
+                ("deviation-negative-boundary", "expected"),
+                ("deviation-negative-outside", "abnormal"),
+                ("margin-zero", "expected"),
+                ("margin-500", "expected"),
+                ("margin-below-zero", "abnormal"),
+                ("margin-above-500", "abnormal"),
+                ("additional-position", "abnormal"),
+                ("additional-working-order", "abnormal"),
+                ("scope-currency-eur", "unresolved"),
+                ("account-currency-eur", "unresolved"),
+                ("compound-abnormal", "abnormal"),
+                ("receipt-id-reused", "unresolved"),
+                ("receipt-unreserved", "unresolved"),
+                ("receipt-bracket-outside", "unresolved"),
+                ("receipt-missing-tick", "unresolved"),
+                ("request-id-reused", "unresolved"),
+                ("unrecorded-reservation", "unresolved"),
+                ("recording-before-receipt", "unresolved"),
+                ("receipt-invalid-timestamp", "unresolved"),
+                ("financial-nan", "unresolved"),
+                ("financial-infinity", "unresolved"),
+            )
+        ],
+    ],
+)
+@pytest.mark.parametrize("prepared", ["BUY", "SELL"], indirect=True)
+def test_empirical_postdispatch_reads_are_durable(
+    prepared,
+    peer,
+    monkeypatch,
+    quantity,
+    controlled,
+    available_adjustment,
+    confirmation_quantity,
+    confirmation_stop,
+    outcome,
+    commit_mode,
+    transport_outcome,
+    rejected,
+    protection_case,
+):
+    owner, url, config, opening, _, _ = prepared
+    side = json.loads(opening.canonical_request)["side"]
+    confirmation_stop = str(
+        Decimal("10911") + Decimal(confirmation_stop) - Decimal("10711")
+        if side == "SELL"
+        else Decimal(confirmation_stop)
+    )
+    principal = next(iter(config.operators.values()))
+    presentation = issue(prepared, valid_for=20)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    confirmation = (
+        {
+            "dealReference": "empirical-open",
+            "dealStatus": "REJECTED",
+            "reason": "MARKET_CLOSED",
+        }
+        if rejected
+        else {
+            "dealReference": "empirical-open",
+            "dealStatus": "ACCEPTED",
+            "status": "OPEN",
+            "dealId": "booked-mini",
+            "affectedDeals": [{"dealId": "booked-mini", "status": "OPENED"}],
+            "epic": REQUEST_V2.instrument,
+            "direction": side,
+            "size": confirmation_quantity,
+            "level": "10811",
+            "stopLevel": confirmation_stop,
+        }
+    )
+    if protection_case == "missing-confirmation-stop":
+        confirmation.pop("stopLevel")
+    position = {
+        "market": {"epic": REQUEST_V2.instrument, "marketStatus": "TRADEABLE"},
+        "position": {
+            "dealId": "booked-mini",
+            "dealReference": "empirical-open",
+            "size": quantity,
+            "direction": side,
+            "level": "10811",
+            "stopLevel": "10911" if side == "SELL" else "10711",
+            "controlledRisk": controlled,
+        },
+    }
+    if protection_case == "missing-position-stop":
+        position["position"].pop("stopLevel")
+    elif protection_case == "mismatched-stop":
+        position["position"]["stopLevel"] = "10712" if side == "BUY" else "10912"
+    margin_deposit = {
+        "margin-zero": Decimal("0"),
+        "margin-500": Decimal("500"),
+        "margin-below-zero": Decimal("-0.01"),
+        "margin-above-500": Decimal("500.0001"),
+    }.get(protection_case, Decimal("125"))
+    account = {
+        "accountId": config.account_id,
+        "currency": "SEK",
+        "status": "ENABLED",
+        "accountType": "CFD",
+        "balance": {
+            "balance": 2000,
+            "available": str(
+                Decimal("2000") - margin_deposit + Decimal(available_adjustment)
+            ),
+            "deposit": str(margin_deposit),
+            "profitLoss": 0,
+        },
+    }
+    read_responses = [
+        {**SESSION_INFO, "dealingEnabled": True},
+        confirmation,
+        SESSION_INFO,
+        {"accounts": [account]},
+        {"positions": [] if rejected else [position]},
+        {"workingOrders": []},
+        SESSION_INFO,
+    ]
+    if commit_mode == "polling":
+        read_responses[1:1] = [
+            Stream({"errorCode": "error.confirms.deal-not-found"}, status=404),
+            Stream({"errorCode": "error.confirms.deal-not-found"}, status=404),
+        ]
+    broker.responses = chain(
+        broker.responses,
+        (
+            response if isinstance(response, Stream) else Stream(response)
+            for response in read_responses
+        ),
+    )
+    dispatch_reply = (
+        _FixtureReply(200, b'{"dealReference":"empirical-open"}')
+        if transport_outcome == "acknowledged"
+        else transport_outcome
+    )
+    fixture = SyntheticOpenFixture(dispatch_reply, [])
+    worker = ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)
+    worker._admit(opening.id, peer)
+    assert fixture.calls == [presentation.wire]
+    assert len(broker.calls) == (17 if commit_mode == "polling" else 15)
+    with owner.connect() as db:
+        receipts = db.scalars(
+            text("""
+            SELECT kind FROM mrml_authority.empirical_reconciliation_reads
+            ORDER BY reserved_at
+        """)
+        ).all()
+        expected_receipts = [
+            "confirmation",
+            "session",
+            "accounts",
+            "positions",
+            "working_orders",
+            "session",
+        ]
+        if commit_mode == "polling":
+            expected_receipts[1:1] = ["confirmation", "confirmation"]
+        assert receipts == expected_receipts
+        observations = db.scalars(
+            text("""
+            SELECT canonical::jsonb
+            FROM mrml_authority.empirical_reconciliation_observations
+            ORDER BY recorded_at
+        """)
+        ).all()
+        terminal_confirmation = next(
+            observation
+            for observation in observations
+            if observation["value"] is not None
+        )
+        inventory_observation = next(
+            observation
+            for observation in observations
+            if isinstance(observation["value"], dict)
+            and "positions" in observation["value"]
+        )
+        if commit_mode == "polling":
+            assert [observation["value"] for observation in observations[:3]] == [
+                None,
+                None,
+                terminal_confirmation["value"],
+            ]
+        if rejected:
+            assert terminal_confirmation["value"]["deal_status"] == "REJECTED"
+            assert inventory_observation["value"]["positions"] == []
+        else:
+            assert terminal_confirmation["value"]["deal_id"] == "booked-mini"
+            assert (
+                inventory_observation["value"]["positions"][0]["deal_id"]
+                == "booked-mini"
+            )
+        attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
+    if protection_case in {
+        "absent-booked-terms",
+        "malformed-stop-number",
+        "scope-currency-eur",
+        "account-currency-eur",
+        "additional-position",
+        "additional-working-order",
+        "compound-abnormal",
+        "receipt-id-reused",
+        "receipt-unreserved",
+        "receipt-bracket-outside",
+        "receipt-missing-tick",
+        "request-id-reused",
+        "unrecorded-reservation",
+        "recording-before-receipt",
+        "receipt-invalid-timestamp",
+        "financial-nan",
+        "financial-infinity",
+        "position-size-missing",
+        "position-size-null",
+        "position-size-number",
+        "position-size-malformed",
+        "positions-not-array",
+        "account-balance-number",
+        "source-attempt-mismatch",
+        "source-session-mismatch",
+        "source-reference-mismatch",
+        "confirmation-reference-mismatch",
+        "confirmation-reference-missing",
+        "receipt-invalid-bracket",
+        "digest-mismatch",
+    } or (protection_case is not None and protection_case.startswith("deviation-")):
+        initial = HistoricalEmpiricalOpen(config).inspect(attempt, peer)
+        reference_level = initial["attribution"].reference_level
+        assert reference_level is not None
+        requested_deviation = {
+            "deviation-positive-boundary": Decimal("50"),
+            "deviation-positive-outside": Decimal("50.0001"),
+            "deviation-negative-boundary": Decimal("-50"),
+            "deviation-negative-outside": Decimal("-50.0001"),
+        }.get(protection_case)
+        sign = Decimal(1 if side == "BUY" else -1)
+        adjusted_level = (
+            reference_level + requested_deviation / sign
+            if requested_deviation is not None
+            else reference_level + Decimal("51") / sign
+        )
+        rewrite_synthetic_reconciliation_source(
+            owner,
+            attempt,
+            protection_case,
+            adjusted_level,
+        )
+    with owner.begin() as db:
+        db.execute(
+            text("""
+            UPDATE mrml_authority.mini_policy_approvals
+            SET retired_at = clock_timestamp() WHERE policy_id = :policy
+        """),
+            {"policy": presentation.policy_id},
+        )
+    replay_inputs = {}
+    replay = reconciliation._replay_attribution
+
+    def capture_replay(snapshot, action, eligibility):
+        replay_inputs.update(
+            snapshot=deepcopy(snapshot), action=action, eligibility=eligibility
+        )
+        return replay(snapshot, action, eligibility)
+
+    monkeypatch.setattr(reconciliation, "_replay_attribution", capture_replay)
+    try:
+        historical = HistoricalEmpiricalOpen(config).inspect(attempt, peer)
+    except (AcquisitionRefused, InvalidOperation, ValueError):
+        if protection_case not in {
+            "malformed-stop-number",
+            "scope-currency-eur",
+            "account-currency-eur",
+            "receipt-id-reused",
+            "receipt-unreserved",
+            "receipt-bracket-outside",
+            "receipt-missing-tick",
+            "request-id-reused",
+            "unrecorded-reservation",
+            "recording-before-receipt",
+            "receipt-invalid-timestamp",
+            "financial-nan",
+            "financial-infinity",
+            "position-size-missing",
+            "position-size-null",
+            "position-size-number",
+            "position-size-malformed",
+            "positions-not-array",
+            "account-balance-number",
+            "source-attempt-mismatch",
+            "source-session-mismatch",
+            "source-reference-mismatch",
+            "confirmation-reference-mismatch",
+            "confirmation-reference-missing",
+            "receipt-invalid-bracket",
+            "digest-mismatch",
+        }:
+            raise
+        attributed = None
+    else:
+        assert historical["reference"] == "empirical-open"
+        assert historical["exposure_pending"] is True
+        attributed = historical["attribution"]
+        assert attributed.outcome == outcome, attributed.findings
+    sql_results = {}
+    for timezone in ("UTC", "Europe/Stockholm"):
+        with owner.connect() as db:
+            db.exec_driver_sql(f"SET TIME ZONE '{timezone}'")
+            db.exec_driver_sql("SET SESSION AUTHORIZATION mrml_reconciliation_service")
+            sql_results[timezone] = json.loads(
+                db.scalar(
+                    text("""
+                    SELECT mrml_acquisition_api.empirical_native_successor_predicate(
+                        :attempt, :principal, :account
+                    )::text
+                """),
+                    {
+                        "attempt": attempt,
+                        "principal": principal,
+                        "account": config.account_id,
+                    },
+                ),
+                parse_float=Decimal,
+            )
+            db.exec_driver_sql("RESET SESSION AUTHORIZATION")
+    sql_attribution = sql_results["UTC"]
+    assert sql_results["Europe/Stockholm"] == sql_attribution
+    assert sql_attribution["outcome"] == outcome, sql_attribution
+    assert isinstance(sql_attribution["findings"], list)
+    assert all(isinstance(item, str) for item in sql_attribution["findings"])
+    if protection_case == "receipt-invalid-timestamp":
+        assert sql_attribution["findings"] == ["malformed_source"]
+    if attributed is not None:
+        if attributed.outcome != "unresolved":
+            assert sql_attribution["findings"] == list(attributed.findings)
+            assert sql_attribution.get("deal_id") == attributed.deal_id
+            for field in (
+                "quantity",
+                "execution_level",
+                "reference_level",
+                "adverse_deviation",
+                "account_margin_sek",
+                "candidate_margin_sek",
+                "stressed_margin_sek",
+                "margin_difference_sek",
+                "stressed_margin_difference_sek",
+            ):
+                expected = getattr(attributed, field)
+                actual = sql_attribution.get(field)
+                if expected is None:
+                    assert actual is None, (field, actual)
+                else:
+                    actual_decimal = Decimal(str(actual))
+                    tolerance = (
+                        Decimal("1e-24") if "difference" in field else Decimal(0)
+                    )
+                    assert abs(actual_decimal - expected) <= tolerance, (
+                        field,
+                        actual,
+                        expected,
+                    )
+        else:
+            assert sql_attribution.get("deal_id") is None
+            assert sql_attribution.get("quantity") is None
+        if attributed.outcome != "unresolved" and rejected:
+            assert (attributed.deal_id, attributed.quantity) == (None, None)
+        elif attributed.outcome != "unresolved":
+            assert (attributed.deal_id, attributed.quantity) == (
+                "booked-mini",
+                Decimal("0.05")
+                if protection_case == "compound-abnormal"
+                else Decimal(quantity),
+            )
+            expected_margin = (
+                None
+                if protection_case
+                in {
+                    "additional-position",
+                    "additional-working-order",
+                    "compound-abnormal",
+                }
+                else margin_deposit
+            )
+            assert attributed.account_margin_sek == expected_margin
+            assert attributed.reference_level is not None
+            assert attributed.adverse_deviation == (
+                Decimal("1") if side == "BUY" else Decimal("-1")
+            ) * (attributed.execution_level - attributed.reference_level)
+    snapshot = replay_inputs["snapshot"]
+    action, eligibility = replay_inputs["action"], replay_inputs["eligibility"]
+    if commit_mode in {"polling", "source-reader"}:
+        with pytest.raises(JournalStorageError):
+            reconciliation.replay_empirical_gate_evidence(snapshot, GateJournal(owner))
+        with owner.connect() as db:
+            assert (
+                db.scalar(text("SELECT count(*) FROM public.broker_observations")) == 0
+            )
+            assert (
+                db.scalar(text("SELECT count(*) FROM public.broker_assessments")) == 0
+            )
+    if commit_mode == "source-reader":
+        with owner.connect() as db:
+            db.exec_driver_sql("SET SESSION AUTHORIZATION mrml_reconciliation_service")
+            source = db.execute(
+                text("""
+                SELECT mrml_acquisition_api.read_empirical_reconciliation_source(
+                    :attempt, :principal, :account
+                )
+            """),
+                {
+                    "attempt": attempt,
+                    "principal": principal,
+                    "account": config.account_id,
+                },
+            ).scalar_one()
+            refused = db.execute(
+                text("""
+                SELECT mrml_acquisition_api.read_empirical_reconciliation_source(
+                    :attempt, :principal, :account
+                )
+            """),
+                {
+                    "attempt": attempt,
+                    "principal": principal,
+                    "account": "unrelated-account",
+                },
+            ).scalar_one()
+            db.exec_driver_sql("RESET SESSION AUTHORIZATION")
+        assert source["attempt"] == str(attempt)
+        assert source["principal"] == str(principal)
+        assert source["scope"] == snapshot["scope"]
+        assert source["document"] == snapshot["document"]
+        assert source["digest"] == snapshot["digest"]
+        assert (
+            len(
+                [
+                    observation
+                    for observation in source["observations"]
+                    if observation["canonical"] is not None
+                ]
+            )
+            == 2
+        )
+        assert refused is None
+        terminal_model = reconciliation._decode(
+            terminal_confirmation["value"], IGConfirmation
+        )
+        exposure_model = reconciliation._decode(
+            inventory_observation["value"], IGNativeExposure
+        )
+        standalone = reconciliation.attribute_open(
+            terminal_model,
+            replace(
+                exposure_model,
+                account=replace(exposure_model.account, currency="EUR"),
+            ),
+            eligibility,
+            snapshot["reference"],
+            json.loads(action.canonical)["side"],
+        )
+        assert standalone.outcome == "abnormal"
+        assert set(standalone.findings) == {
+            "account_financial_consistency",
+            "account_margin",
+        }
+        original_decode = reconciliation._decode
+        for field in ("account_scope", "account"):
+            with monkeypatch.context() as patch:
+
+                def decode_non_sek(value, expected_type, *, field=field):
+                    result = original_decode(value, expected_type)
+                    if expected_type is not IGNativeExposure:
+                        return result
+                    if field == "account_scope":
+                        return replace(
+                            result,
+                            account_scope=replace(result.account_scope, currency="EUR"),
+                        )
+                    return replace(
+                        result,
+                        account=replace(result.account, currency="EUR"),
+                    )
+
+                patch.setattr(reconciliation, "_decode", decode_non_sek)
+                with pytest.raises(
+                    AcquisitionRefused, match="inventory scope mismatch"
+                ):
+                    reconciliation._replay_attribution(snapshot, action, eligibility)
+        return
+    if commit_mode == "polling":
+        return
+    with owner.connect() as db:
+        native_foundation = db.scalar(
+            text("""
+            SELECT version_num = '0033_empirical_native_successor'
+            FROM public.alembic_version
+        """)
+        )
+        atomic_finalizer = db.scalar(
+            text("""
+            SELECT version_num = '0034_empirical_open_atomic'
+            FROM public.alembic_version
+        """)
+        )
+    if atomic_finalizer:
+        with owner.begin() as db:
+            db.exec_driver_sql("ALTER ROLE mrml_reconciliation_service LOGIN")
+            db.exec_driver_sql(
+                f"GRANT CONNECT ON DATABASE {url.database} "
+                "TO mrml_reconciliation_service"
+            )
+        service = create_engine(url.set(username="mrml_reconciliation_service"))
+        protected = ProtectedOpenReconciliation(service, action.scope, config.operators)
+        try:
+            identity = {
+                "attempt": attempt,
+                "principal": principal,
+                "account": config.account_id,
+            }
+            finalize = text("""
+                SELECT mrml_acquisition_api.finalize_empirical_open(
+                    :attempt, :principal, :account
+                )
+            """)
+            if commit_mode == "finalized":
+                with service.connect() as db:
+                    assert db.scalar(text("SELECT session_user")) == (
+                        "mrml_reconciliation_service"
+                    )
+                for incorrect in (
+                    {"attempt": uuid4()},
+                    {"principal": uuid4()},
+                    {"account": "unrelated-account"},
+                ):
+                    with pytest.raises(DBAPIError, match="Exact empirical OPEN source"):
+                        with service.begin() as db:
+                            db.execute(finalize, identity | incorrect)
+                for table in (
+                    "public.broker_observations",
+                    "public.broker_assessments",
+                    "public.broker_gate_transitions",
+                    "mrml_authority.empirical_reconciliation_observations",
+                    "mrml_authority.empirical_native_projection_lineage",
+                    "mrml_authority.empirical_native_reconciliation_lineage",
+                    "mrml_authority.empirical_open_reconciliation_results",
+                    "mrml_authority.native_recovery_events",
+                ):
+                    assert_denied(service, f"INSERT INTO {table} DEFAULT VALUES")
+                assert_denied(service, "SET ROLE mrml_admission_owner")
+                assert_denied(
+                    service,
+                    """
+                    SELECT mrml_acquisition_api.record_empirical_open_reconciliation(
+                        NULL::uuid, NULL::uuid, NULL::text, NULL::text, NULL::text,
+                        NULL::uuid, NULL::integer, NULL::uuid, NULL::uuid, NULL::uuid,
+                        NULL::uuid, NULL::uuid, NULL::timestamptz, NULL::timestamptz,
+                        NULL::jsonb, NULL::jsonb
+                    )
+                    """,
+                )
+                for role in ("mrml_runtime", "mrml_issuer", "mrml_admission_service"):
+                    caller = create_engine(url.set(username=role))
+                    try:
+                        with pytest.raises(DBAPIError) as error, caller.begin() as db:
+                            assert db.scalar(text("SELECT session_user")) == role
+                            db.execute(finalize, identity)
+                        assert error.value.orig.sqlstate == "42501"
+                    finally:
+                        caller.dispose()
+            if outcome == "unresolved":
+                with service.begin() as db:
+                    assert db.scalar(finalize, identity)["outcome"] == "unresolved"
+
+            if commit_mode == "journal-substitution":
+                journal = ObservationJournal(owner)
+                unrelated_ack = Acknowledgement(
+                    Provenance(
+                        "ordinary-unrelated-ack",
+                        action.scope,
+                        datetime.now(UTC),
+                        "attempt-response",
+                    ),
+                    "unrelated-reference",
+                )
+                with (
+                    pytest.raises(DBAPIError, match="requires native lineage"),
+                    journal._sessions.begin() as session,
+                ):
+                    journal.record_transaction(
+                        uuid4(), opening.id, unrelated_ack, session=session
+                    )
+                # Seed a historical generic row to test the finalizer's own guard.
+                with journal._transaction() as session:
+                    session.execute(
+                        text("SET LOCAL session_replication_role = replica")
+                    )
+                    journal.record_transaction(
+                        uuid4(), opening.id, unrelated_ack, session=session
+                    )
+                with pytest.raises(
+                    DBAPIError, match="Exact pending empirical OPEN hold"
+                ):
+                    with service.begin() as db:
+                        db.execute(finalize, identity)
+            finalizing_modes = {
+                "finalized",
+                "finalized-uncertain",
+                "finalized-abnormal",
+                "finalized-rejected",
+                "finalized-unresolved",
+                "committed",
+                "aborted",
+                "interrupted",
+                "competing",
+            }
+            if commit_mode not in finalizing_modes:
+                with owner.connect() as db:
+                    assert (
+                        db.scalar(
+                            text("""
+                        SELECT count(*) FROM
+                            mrml_authority.empirical_open_reconciliation_results
+                    """)
+                        )
+                        == 0
+                    )
+                    assert (
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_gate_transitions")
+                        )
+                        == 0
+                    )
+                return
+
+            if commit_mode in {"committed", "aborted"}:
+
+                def identify_finalizer_write(
+                    connection, cursor, statement, parameters, context, executemany
+                ):
+                    if "finalize_empirical_open" in statement:
+                        connection.info["finalizer_write"] = True
+
+                def lose_commit_acknowledgement(connection):
+                    if not connection.info.pop("finalizer_write", False):
+                        return
+                    if commit_mode == "committed":
+                        connection.connection.driver_connection.commit()
+                    raise OperationalError(
+                        None, None, OSError("synthetic reconciliation commit loss")
+                    )
+
+                event.listen(service, "before_cursor_execute", identify_finalizer_write)
+                event.listen(service, "commit", lose_commit_acknowledgement)
+
+            if commit_mode == "interrupted":
+                with owner.begin() as db:
+                    db.exec_driver_sql("""
+                        CREATE FUNCTION public.fail_empirical_open_finalize()
+                        RETURNS trigger LANGUAGE plpgsql AS $$
+                        BEGIN
+                            RAISE EXCEPTION 'synthetic finalizer interruption';
+                        END;
+                        $$
+                    """)
+                    db.exec_driver_sql("""
+                        CREATE TRIGGER fail_empirical_open_finalize
+                        BEFORE INSERT ON
+                            mrml_authority.empirical_open_reconciliation_results
+                        FOR EACH ROW EXECUTE FUNCTION
+                            public.fail_empirical_open_finalize()
+                    """)
+
+            try:
+                if commit_mode == "competing":
+                    both_callers = Barrier(2, timeout=5)
+
+                    def rendezvous(worker):
+                        both_callers.wait()
+                        return worker.reconcile_empirical_open(attempt, peer)
+
+                    competitors = [
+                        protected,
+                        ProtectedOpenReconciliation(
+                            service, action.scope, config.operators
+                        ),
+                    ]
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        actual = list(pool.map(rendezvous, competitors))
+                    assert actual == ["expected", "expected"]
+                elif commit_mode == "aborted":
+                    with pytest.raises(
+                        ReconciliationRefused, match="could not be verified"
+                    ):
+                        protected.reconcile_empirical_open(attempt, peer)
+                elif commit_mode == "interrupted":
+                    before = None
+                    with owner.connect() as db:
+                        before = (
+                            db.scalar(
+                                text("SELECT count(*) FROM public.broker_observations")
+                            ),
+                            db.scalar(
+                                text("SELECT count(*) FROM public.broker_assessments")
+                            ),
+                        )
+                    with pytest.raises(
+                        ReconciliationRefused, match="could not be verified"
+                    ):
+                        protected.reconcile_empirical_open(attempt, peer)
+                    with owner.connect() as db:
+                        assert (
+                            db.scalar(
+                                text("SELECT count(*) FROM public.broker_observations")
+                            ),
+                            db.scalar(
+                                text("SELECT count(*) FROM public.broker_assessments")
+                            ),
+                        ) == before
+                elif commit_mode in {"finalized", "finalized-uncertain"}:
+                    with service.begin() as db:
+                        direct_result = db.scalar(finalize, identity)
+                    assert direct_result["outcome"] == "expected"
+                    assert direct_result["source_sha256"] == snapshot["digest"]
+                else:
+                    expected = {
+                        "finalized-abnormal": "abnormal",
+                        "finalized-rejected": "rejected",
+                        "finalized-unresolved": "unresolved",
+                        "committed": "expected",
+                    }[commit_mode]
+                    assert protected.reconcile_empirical_open(attempt, peer) == expected
+
+                with owner.connect() as db:
+                    stored = db.execute(
+                        text("""
+                        SELECT result.outcome, result.deal_id, result.quantity,
+                            result.transition_id, result.assessment_id,
+                            result.acknowledgement_id,
+                            mrml_authority.native_hold_state(result.hold_id)
+                                AS hold_state
+                        FROM mrml_authority.empirical_open_reconciliation_results result
+                        WHERE result.attempt_id = :attempt
+                    """),
+                        {"attempt": attempt},
+                    ).one_or_none()
+                    if outcome == "unresolved" or commit_mode in {
+                        "aborted",
+                        "interrupted",
+                    }:
+                        assert stored is None
+                    else:
+                        assert stored is not None
+                        assert stored.outcome == outcome
+                        assert stored.hold_state == (
+                            "committed" if outcome == "expected" else "pending"
+                        )
+                        assert (stored.transition_id is not None) == (
+                            outcome == "expected"
+                        )
+                        if outcome == "expected" and commit_mode not in {
+                            "aborted",
+                            "interrupted",
+                        }:
+                            assert stored.quantity == Decimal("0.10")
+                            assert stored.assessment_id is not None
+                            if transport_outcome != "acknowledged":
+                                assert stored.acknowledgement_id is None
+                    assert db.scalar(
+                        text("SELECT count(*) FROM public.broker_gate_transitions")
+                    ) == (
+                        1
+                        if outcome == "expected"
+                        and commit_mode not in {"aborted", "interrupted"}
+                        else 0
+                    )
+                    assert (
+                        db.scalar(
+                            text(
+                                "SELECT count(*) FROM mrml_authority.dispatch_attempts"
+                            )
+                        )
+                        == 1
+                    )
+                    accepted = outcome == "expected" and commit_mode not in {
+                        "aborted",
+                        "interrupted",
+                    }
+                    assert db.scalar(
+                        text("""
+                        SELECT count(*)
+                        FROM mrml_authority.empirical_native_reconciliation_lineage
+                    """)
+                    ) == int(stored is not None)
+                    assert db.scalar(
+                        text("""
+                        SELECT count(*)
+                        FROM mrml_authority.empirical_native_projection_lineage
+                    """)
+                    ) == (
+                        (5 if transport_outcome == "acknowledged" else 4)
+                        if accepted
+                        else 0
+                    )
+                    assert db.scalar(
+                        text("""
+                        SELECT count(*)
+                        FROM mrml_authority.native_recovery_events
+                        WHERE state = 'committed'
+                    """)
+                    ) == int(accepted)
+                    assert (
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_observations")
+                        )
+                        == (4 if transport_outcome == "acknowledged" else 3) * accepted
+                    )
+                    assert db.scalar(
+                        text("SELECT count(*) FROM public.broker_assessments")
+                    ) == int(accepted)
+                    assert db.scalar(
+                        text("SELECT mrml_authority.native_hold_state(:hold)"),
+                        {"hold": snapshot["hold"]},
+                    ) == ("committed" if accepted else "pending")
+                assert fixture.calls == [presentation.wire]
+
+                if outcome == "expected" and commit_mode not in {
+                    "aborted",
+                    "interrupted",
+                }:
+                    with service.begin() as db:
+                        readback = db.scalar(
+                            text("""
+                            SELECT mrml_acquisition_api
+                                .read_empirical_open_finalization(
+                                    :attempt, :principal, :account
+                                )
+                        """),
+                            {
+                                "attempt": attempt,
+                                "principal": principal,
+                                "account": config.account_id,
+                            },
+                        )
+                    assert Decimal(
+                        str(readback["close_predecessor"]["quantity"])
+                    ) == Decimal("0.10")
+                    assert readback["close_predecessor"]["stop_status"] == "available"
+                    runtime = create_engine(url.set(username="mrml_runtime"))
+                    try:
+                        with owner.connect() as db:
+                            decided_at, recorded_at = db.execute(
+                                text("""
+                                SELECT decided_at, recorded_at
+                                FROM public.broker_gate_transitions
+                                WHERE id = :transition
+                            """),
+                                {"transition": readback["transition_id"]},
+                            ).one()
+                        replayed = GateJournal(runtime).recover_gate(
+                            action.scope, at=recorded_at
+                        )
+                        assert replayed.outstanding_claims == (), (
+                            replayed.blockers,
+                            decided_at,
+                            recorded_at,
+                        )
+                        assert len(replayed.attributable_positions) == 1
+                        assert (
+                            replayed.attributable_positions[0].deal_id == "booked-mini"
+                        )
+                    finally:
+                        runtime.dispose()
+                    assert (
+                        protected.reconcile_empirical_open(attempt, peer) == "expected"
+                    )
+                    with owner.connect() as db:
+                        assert (
+                            db.scalar(
+                                text("""
+                            SELECT count(*) FROM
+                                mrml_authority.empirical_open_reconciliation_results
+                        """)
+                            )
+                            == 1
+                        )
+            finally:
+                if commit_mode == "interrupted":
+                    with owner.begin() as db:
+                        db.exec_driver_sql("""
+                            DROP TRIGGER fail_empirical_open_finalize
+                            ON mrml_authority.empirical_open_reconciliation_results
+                        """)
+                        db.exec_driver_sql("""
+                            DROP FUNCTION public.fail_empirical_open_finalize()
+                        """)
+                if commit_mode in {"committed", "aborted"}:
+                    event.remove(service, "commit", lose_commit_acknowledgement)
+                    event.remove(
+                        service,
+                        "before_cursor_execute",
+                        identify_finalizer_write,
+                    )
+        finally:
+            service.dispose()
+            with owner.begin() as db:
+                db.exec_driver_sql("ALTER ROLE mrml_reconciliation_service NOLOGIN")
+                db.exec_driver_sql(
+                    f"REVOKE CONNECT ON DATABASE {url.database} "
+                    "FROM mrml_reconciliation_service"
+                )
+        return
+    if native_foundation:
+        service = create_engine(config.database_dsn)
+        try:
+            assert_denied(
+                service,
+                """
+                SELECT mrml_acquisition_api.record_empirical_open_reconciliation(
+                    NULL::uuid, NULL::uuid, NULL::text, NULL::text, NULL::text,
+                    NULL::uuid, NULL::integer, NULL::uuid, NULL::uuid, NULL::uuid,
+                    NULL::uuid, NULL::uuid, NULL::timestamptz, NULL::timestamptz,
+                    NULL::jsonb, NULL::jsonb
+                )
+                """,
+            )
+            assert_denied(
+                service,
+                """
+                SELECT mrml_acquisition_api.record_empirical_open_attribution(
+                    NULL::uuid, NULL::uuid, NULL::text, NULL::text, NULL::text
+                )
+                """,
+            )
+        finally:
+            service.dispose()
+        with owner.connect() as db:
+            status = db.execute(
+                text("""
+                SELECT mrml_authority.native_hold_state(d.hold_id),
+                    (SELECT count(*) FROM
+                        mrml_authority.empirical_open_reconciliation_results r
+                     WHERE r.attempt_id = a.id),
+                    (SELECT count(*) FROM
+                        mrml_authority.empirical_native_reconciliation_lineage l
+                     WHERE l.attempt_id = a.id),
+                    (SELECT count(*) FROM public.broker_gate_transitions t
+                     WHERE t.claim_id = a.claim_id
+                        AND t.reason = 'OPENING_RESOLVED')
+                FROM mrml_authority.dispatch_attempts a
+                JOIN mrml_authority.empirical_open_decisions d
+                    ON d.id = a.empirical_decision_id
+                WHERE a.id = :attempt
+            """),
+                {"attempt": attempt},
+            ).one()
+        assert tuple(status) == ("pending", 0, 0, 0)
+        return
+    if outcome in {"expected", "abnormal", "rejected"}:
+        with owner.connect() as db:
+            expiry = db.scalar(
+                text("""
+            SELECT d.expires_at
+            FROM mrml_authority.empirical_open_decisions d
+            JOIN mrml_authority.dispatch_attempts a
+                ON a.empirical_decision_id = d.id
+            WHERE a.id = :attempt
+        """),
+                {"attempt": attempt},
+            )
+        time.sleep(max(0, (expiry - datetime.now(UTC)).total_seconds() + 0.05))
+        assert datetime.now(UTC) >= expiry
+        service = create_engine(config.database_dsn)
+        protected = ProtectedOpenReconciliation(service, action.scope, config.operators)
+        with pytest.raises(
+            ReconciliationRefused, match="Exact empirical OPEN evidence unavailable"
+        ):
+            ProtectedOpenReconciliation(
+                owner, action.scope, config.operators
+            ).reconcile_empirical_open(attempt, peer)
+        assert_denied(
+            service,
+            "INSERT INTO mrml_authority.empirical_open_reconciliation_results "
+            "DEFAULT VALUES",
+        )
+        attribution_document = json.dumps(
+            asdict(attributed),
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        if outcome == "expected":
+            with pytest.raises(DBAPIError):
+                with service.begin() as db:
+                    db.execute(
+                        text("""
+                        SELECT mrml_acquisition_api
+                            .record_empirical_open_reconciliation(
+                                :attempt, :principal, :account, :source,
+                                :attribution, :transition, 1, :assessment, :ack,
+                                :confirmation, :positions, :orders, :decided,
+                                :recorded, CAST('[]' AS jsonb), CAST('[]' AS jsonb)
+                            )
+                    """),
+                        {
+                            "attempt": attempt,
+                            "principal": principal,
+                            "account": config.account_id,
+                            "source": snapshot["digest"],
+                            "attribution": attribution_document,
+                            "transition": uuid4(),
+                            "assessment": uuid4(),
+                            "ack": uuid4(),
+                            "confirmation": uuid4(),
+                            "positions": uuid4(),
+                            "orders": uuid4(),
+                            "decided": datetime.now(UTC),
+                            "recorded": datetime.now(UTC),
+                        },
+                    )
+        elif outcome == "abnormal":
+            substituted = asdict(attributed) | {"deal_id": "unrelated-deal"}
+            with pytest.raises(DBAPIError):
+                with service.begin() as db:
+                    db.execute(
+                        text("""
+                        SELECT mrml_acquisition_api
+                            .record_empirical_open_attribution(
+                                :attempt, :principal, :account, :source,
+                                :attribution
+                            )
+                    """),
+                        {
+                            "attempt": attempt,
+                            "principal": principal,
+                            "account": config.account_id,
+                            "source": snapshot["digest"],
+                            "attribution": json.dumps(
+                                substituted,
+                                sort_keys=True,
+                                separators=(",", ":"),
+                                default=str,
+                            ),
+                        },
+                    )
+            for identity_override in (
+                {"source": "0" * 64},
+                {"principal": uuid4()},
+                {"account": "wrong-account"},
+            ):
+                parameters = {
+                    "attempt": attempt,
+                    "principal": principal,
+                    "account": config.account_id,
+                    "source": snapshot["digest"],
+                    "attribution": attribution_document,
+                } | identity_override
+                with pytest.raises(DBAPIError):
+                    with service.begin() as db:
+                        db.execute(
+                            text("""
+                            SELECT mrml_acquisition_api
+                                .record_empirical_open_attribution(
+                                    :attempt, :principal, :account, :source,
+                                    :attribution
+                                )
+                        """),
+                            parameters,
+                        )
+        if commit_mode in {"committed", "aborted"}:
+
+            def identify_reconciliation_write(
+                connection, cursor, statement, parameters, context, executemany
+            ):
+                if "record_empirical_open_reconciliation" in statement:
+                    connection.info["reconciliation_write"] = True
+
+            def lose_commit_acknowledgement(connection):
+                if not connection.info.pop("reconciliation_write", False):
+                    return
+                if commit_mode == "committed":
+                    connection.connection.driver_connection.commit()
+                raise OperationalError(
+                    None, None, OSError("synthetic reconciliation commit loss")
+                )
+
+            event.listen(
+                service, "before_cursor_execute", identify_reconciliation_write
+            )
+            event.listen(service, "commit", lose_commit_acknowledgement)
+        interrupted_counts = None
+        try:
+            if commit_mode == "interrupted":
+                with owner.connect() as db:
+                    before_counts = (
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_observations")
+                        ),
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_assessments")
+                        ),
+                    )
+                original_reconcile = protected._reconcile_empirical_open_replayed
+
+                def interrupt_before_result(*args, **kwargs):
+                    raise ReconciliationRefused("synthetic interruption")
+
+                protected._reconcile_empirical_open_replayed = interrupt_before_result
+                with pytest.raises(
+                    ReconciliationRefused, match="synthetic interruption"
+                ):
+                    protected.reconcile_empirical_open(attempt, peer)
+                protected._reconcile_empirical_open_replayed = original_reconcile
+                with owner.connect() as db:
+                    interrupted_counts = (
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_observations")
+                        ),
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_assessments")
+                        ),
+                    )
+                assert interrupted_counts[0] > before_counts[0]
+                assert interrupted_counts[1] == before_counts[1] + 1
+            if commit_mode == "competing":
+                readback_barrier = Barrier(2)
+                peers = [
+                    protected,
+                    ProtectedOpenReconciliation(
+                        service, action.scope, config.operators
+                    ),
+                ]
+                for worker in peers:
+                    original_readback = worker._read_empirical_reconciliation
+
+                    def synchronized_readback(*args, _read=original_readback):
+                        result = _read(*args)
+                        if result is None:
+                            readback_barrier.wait(timeout=10)
+                        return result
+
+                    worker._read_empirical_reconciliation = synchronized_readback
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    results = list(
+                        pool.map(
+                            lambda worker: worker.reconcile_empirical_open(
+                                attempt, peer
+                            ),
+                            peers,
+                        )
+                    )
+                assert results == ["expected", "expected"]
+            elif commit_mode == "aborted":
+                with pytest.raises(
+                    ReconciliationRefused, match="could not be verified"
+                ):
+                    protected.reconcile_empirical_open(attempt, peer)
+            else:
+                assert protected.reconcile_empirical_open(attempt, peer) == outcome
+            if interrupted_counts is not None:
+                with owner.connect() as db:
+                    assert (
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_observations")
+                        ),
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_assessments")
+                        ),
+                    ) == interrupted_counts
+            with owner.connect() as db:
+                if commit_mode == "aborted":
+                    assert (
+                        db.scalar(
+                            text("""
+                        SELECT count(*) FROM
+                            mrml_authority.empirical_open_reconciliation_results
+                    """)
+                        )
+                        == 0
+                    )
+                    assert (
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_gate_transitions")
+                        )
+                        == 0
+                    )
+                    assert (
+                        db.scalar(
+                            text("""
+                        SELECT mrml_authority.native_hold_state(d.hold_id)
+                        FROM mrml_authority.empirical_open_decisions d
+                        JOIN mrml_authority.dispatch_attempts a
+                            ON a.empirical_decision_id = d.id
+                        WHERE a.id = :attempt
+                    """),
+                            {"attempt": attempt},
+                        )
+                        == "pending"
+                    )
+                else:
+                    result = db.execute(
+                        text("""
+                        SELECT r.outcome, r.deal_id, r.quantity, r.successor_revision,
+                            r.transition_id, r.acknowledgement_id,
+                            r.assessment_id,
+                            mrml_authority.native_hold_state(r.hold_id) AS hold_state
+                        FROM mrml_authority.empirical_open_reconciliation_results r
+                        WHERE r.attempt_id = :attempt
+                    """),
+                        {"attempt": attempt},
+                    ).one()
+                    assert result.outcome == outcome
+                    assert (result.transition_id is not None) == (outcome == "expected")
+                    if outcome == "expected":
+                        assert tuple(result)[:4] == (
+                            "expected",
+                            "booked-mini",
+                            Decimal("0.10"),
+                            1,
+                        )
+                    elif outcome == "abnormal":
+                        assert tuple(result)[:3] == (
+                            "abnormal",
+                            "booked-mini",
+                            Decimal(quantity),
+                        )
+                    else:
+                        assert result.outcome == "rejected"
+                        assert result.deal_id is None and result.quantity is None
+                    assert result.hold_state == (
+                        "committed" if outcome == "expected" else "pending"
+                    )
+                    if outcome == "expected" and transport_outcome != "acknowledged":
+                        assert result.acknowledgement_id is None
+                        assert (
+                            db.scalar(
+                                text("""
+                                SELECT transaction_count
+                                FROM public.broker_assessments
+                                WHERE id = :assessment
+                            """),
+                                {"assessment": result.assessment_id},
+                            )
+                            == 1
+                        )
+                    assert db.scalar(
+                        text("SELECT count(*) FROM public.broker_gate_transitions")
+                    ) == (1 if outcome == "expected" else 0)
+            if commit_mode != "aborted":
+                with service.begin() as db:
+                    assert (
+                        db.scalar(
+                            text("""
+                            SELECT mrml_acquisition_api
+                                .read_empirical_open_reconciliation(
+                                    :attempt, :principal, :account
+                                )
+                        """),
+                            {
+                                "attempt": attempt,
+                                "principal": uuid4(),
+                                "account": config.account_id,
+                            },
+                        )
+                        is None
+                    )
+                    assert (
+                        db.scalar(
+                            text("""
+                            SELECT mrml_acquisition_api
+                                .read_empirical_open_reconciliation(
+                                    :attempt, :principal, :account
+                                )
+                        """),
+                            {
+                                "attempt": attempt,
+                                "principal": principal,
+                                "account": "wrong-account",
+                            },
+                        )
+                        is None
+                    )
+                with pytest.raises(
+                    ReconciliationRefused,
+                    match="Independent protected empirical CLOSE acquisition required",
+                ):
+                    ProtectedOpenReconciliation(
+                        owner, action.scope
+                    ).evaluate_full_close(attempt, uuid4(), None)
+            assert len(fixture.calls) == 1
+        finally:
+            service.dispose()
+    for corrupt in (
+        "missing",
+        "duplicate",
+        "extra_reservation",
+        "scope",
+        "kind",
+        "request",
+        "reused",
+        "reused_receipt",
+        "chronology",
+    ):
+        changed = deepcopy(snapshot)
+        if corrupt == "missing":
+            changed["observations"].pop()
+        elif corrupt == "duplicate":
+            changed["observations"][1]["id"] = changed["observations"][0]["id"]
+        elif corrupt == "extra_reservation":
+            changed["observations"].append(
+                {
+                    "id": str(uuid4()),
+                    "scope": changed["scope"],
+                    "attempt": changed["attempt"],
+                    "kind": "confirmation",
+                    "reserved_at": changed["anchor"],
+                    "recorded_at": None,
+                    "canonical": None,
+                    "digest": None,
+                }
+            )
+        elif corrupt == "scope":
+            changed["observations"][0]["scope"] = str(uuid4())
+        elif corrupt == "kind":
+            changed["observations"][0]["kind"] = "positions"
+        elif corrupt == "request":
+            document = json.loads(changed["observations"][0]["canonical"])
+            document["receipts"][0]["request_id"] = str(uuid4())
+            raw = reconciliation.canonical(document)
+            changed["observations"][0]["canonical"] = raw
+            changed["observations"][0]["digest"] = reconciliation.digest(raw)
+        elif corrupt == "reused":
+            inventory_row = next(
+                row
+                for row in changed["observations"]
+                if row["canonical"] is not None
+                and len(json.loads(row["canonical"])["receipts"]) == 5
+            )
+            document = json.loads(inventory_row["canonical"])
+            document["receipts"][0]["request_id"] = changed["observations"][0]["id"]
+            raw = reconciliation.canonical(document)
+            inventory_row["canonical"] = raw
+            inventory_row["digest"] = reconciliation.digest(raw)
+        elif corrupt == "reused_receipt":
+            inventory_row = next(
+                row
+                for row in changed["observations"]
+                if row["canonical"] is not None
+                and len(json.loads(row["canonical"])["receipts"]) == 5
+            )
+            document = json.loads(inventory_row["canonical"])
+            document["receipts"][1]["receipt_id"] = document["receipts"][0][
+                "receipt_id"
+            ]
+            raw = reconciliation.canonical(document)
+            inventory_row["canonical"] = raw
+            inventory_row["digest"] = reconciliation.digest(raw)
+        else:
+            row = changed["observations"][0]
+            document = json.loads(row["canonical"])
+            row["reserved_at"] = (
+                datetime.fromisoformat(document["receipts"][0]["timing"]["started_at"])
+                + timedelta(seconds=1)
+            ).isoformat()
+        with pytest.raises(AcquisitionRefused, match="reservation|identity"):
+            replay(changed, action, eligibility)
+    replacement = ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        replacement._admit(opening.id, peer)
+    assert len(fixture.calls) == 1
+
+
+def test_empirical_read_budget_survives_new_service_connections(
+    prepared, peer, monkeypatch
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True})]
+    )
+    fixture = SyntheticOpenFixture("lost_response", [])
+    ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)._admit(
+        opening.id, peer
+    )
+    with owner.connect() as db:
+        attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
+    principal = next(iter(config.operators.values()))
+    reserve = (
+        "SELECT mrml_acquisition_api.reserve_empirical_reconciliation_read"
+        "(%s,%s,%s,%s,%s)"
+    )
+
+    def acquire(kind):
+        with psycopg.connect(config.database_dsn, autocommit=True) as db:
+            db.execute("SET synchronous_commit = on")
+            db.execute(reserve, (attempt, principal, config.account_id, uuid4(), kind))
+
+    acquire("confirmation")
+    with pytest.raises(psycopg.Error, match="read budget refused"):
+        acquire("confirmation")
+    # Credits committed without an observed response still consume the shared
+    # budget. Authentication is excluded, and the original eight GETs count.
+    for _ in range(11):
+        acquire("accounts")
+    with pytest.raises(psycopg.Error, match="read budget refused"):
+        acquire("accounts")
+    with owner.connect() as db:
+        assert (
+            db.scalar(
+                text("""
+            SELECT count(*) FROM mrml_authority.empirical_reconciliation_reads
+        """)
+            )
+            == 12
+        )
+    assert len(broker.calls) == 9
+    assert len(fixture.calls) == 1
+
+
+def test_empirical_inventory_read_duration_is_bounded(prepared, peer, monkeypatch):
+    _, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    confirmation = {
+        "dealReference": "empirical-open",
+        "dealStatus": "ACCEPTED",
+        "status": "OPEN",
+        "dealId": "booked-mini",
+        "affectedDeals": [{"dealId": "booked-mini", "status": "OPENED"}],
+        "epic": REQUEST_V2.instrument,
+        "direction": "BUY",
+        "size": "0.10",
+        "level": "10811",
+        "stopLevel": "10711",
+    }
+    account = {
+        "accountId": config.account_id,
+        "currency": "SEK",
+        "status": "ENABLED",
+        "accountType": "CFD",
+        "balance": {
+            "balance": 2000,
+            "available": 1875,
+            "deposit": 125,
+            "profitLoss": 0,
+        },
+    }
+    position = {
+        "market": {"epic": REQUEST_V2.instrument, "marketStatus": "TRADEABLE"},
+        "position": {
+            "dealId": "booked-mini",
+            "dealReference": "empirical-open",
+            "size": "0.10",
+            "direction": "BUY",
+            "level": "10811",
+            "stopLevel": "10711",
+            "controlledRisk": False,
+        },
+    }
+    broker.responses = chain(
+        broker.responses,
+        map(
+            Stream,
+            (
+                {**SESSION_INFO, "dealingEnabled": True},
+                confirmation,
+                SESSION_INFO,
+                {"accounts": [account]},
+                {"positions": [position]},
+                {"workingOrders": []},
+                SESSION_INFO,
+            ),
+        ),
+    )
+    original = IGClient.get_native_exposure
+
+    def overlong_inventory(self, *args, **kwargs):
+        exposure = original(self, *args, **kwargs)
+        transport = self._session
+        last = transport.reads[-1]
+        timing = replace(
+            last.timing,
+            received_tick=last.timing.started_tick + 2.0,
+        )
+        transport.reads[-1] = replace(last, timing=timing)
+        return exposure
+
+    monkeypatch.setattr(IGClient, "get_native_exposure", overlong_inventory)
+    fixture = SyntheticOpenFixture(
+        _FixtureReply(200, b'{"dealReference":"empirical-open"}'), []
+    )
+    with pytest.raises(AcquisitionRefused, match="request deadline"):
+        ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)._admit(
+            opening.id, peer
+        )
+    assert len(fixture.calls) == 1
+
+
+def test_empirical_observation_commit_uncertainty_never_retries_open(
+    prepared, peer, monkeypatch
+):
+    owner, _, config, opening, _, _ = prepared
+    issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    confirmation = {
+        "dealReference": "empirical-open",
+        "dealStatus": "ACCEPTED",
+        "status": "OPEN",
+        "dealId": "booked-mini",
+        "affectedDeals": [{"dealId": "booked-mini", "status": "OPENED"}],
+        "epic": REQUEST_V2.instrument,
+        "direction": "BUY",
+        "size": "0.10",
+        "level": "10811",
+        "stopLevel": "10711",
+    }
+    broker.responses = chain(
+        broker.responses,
+        map(
+            Stream,
+            (
+                {**SESSION_INFO, "dealingEnabled": True},
+                confirmation,
+            ),
+        ),
+    )
+    fixture = SyntheticOpenFixture(
+        _FixtureReply(200, b'{"dealReference":"empirical-open"}'), []
+    )
+
+    class LostObservationAcknowledgement:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self.connection.__exit__(*args)
+
+        def __getattr__(self, name):
+            return getattr(self.connection, name)
+
+        def execute(self, query, params=None):
+            result = self.connection.execute(query, params)
+            if "record_empirical_reconciliation_observation" in query:
+                raise psycopg.OperationalError("synthetic commit acknowledgement loss")
+            return result
+
+    class Worker(ProtectedSyntheticEmpiricalOpenReads):
+        def _connect(self):
+            return LostObservationAcknowledgement(super()._connect())
+
+    with pytest.raises(AcquisitionRefused, match="read persistence refused"):
+        Worker(config, broker, fixture)._admit(opening.id, peer)
+    with owner.connect() as db:
+        assert (
+            db.scalar(
+                text(
+                    "SELECT count(*) FROM mrml_authority.empirical_reconciliation_reads"
+                )
+            )
+            == 1
+        )
+        assert (
+            db.scalar(
+                text(
+                    "SELECT count(*) FROM "
+                    "mrml_authority.empirical_reconciliation_observations"
+                )
+            )
+            == 1
+        )
+        attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
+    historical = HistoricalEmpiricalOpen(config).inspect(attempt, peer)
+    assert historical["attribution"].outcome == "unresolved"
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)._admit(
+            opening.id, peer
+        )
+    assert len(fixture.calls) == 1

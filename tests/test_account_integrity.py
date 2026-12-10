@@ -318,7 +318,8 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
                 text("""
             SELECT rolname FROM pg_roles
             WHERE rolname IN ('mrml_runtime', 'mrml_issuer')
-            AND (has_schema_privilege(oid, 'mrml_authority', 'USAGE')
+            AND (NOT has_schema_privilege(oid, 'mrml_authority', 'USAGE')
+                OR has_schema_privilege(oid, 'mrml_authority', 'CREATE')
                 OR has_schema_privilege(oid, 'mrml_acquisition_api', 'USAGE')
                 OR has_function_privilege(
                     oid, 'mrml_authority.lock_account(uuid)', 'EXECUTE'))
@@ -326,6 +327,20 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
             ).all()
             == []
         )
+        assert set(
+            conn.execute(
+                text("""
+            SELECT r.rolname, p.oid::regprocedure::text
+            FROM pg_roles r CROSS JOIN pg_proc p
+            WHERE r.rolname IN ('mrml_runtime', 'mrml_issuer')
+                AND p.pronamespace = 'mrml_authority'::regnamespace
+                AND has_function_privilege(r.oid, p.oid, 'EXECUTE')
+        """)
+            )
+        ) == {
+            (role, "mrml_authority.empirical_open_gate_replay(uuid,uuid)")
+            for role in ("mrml_runtime", "mrml_issuer")
+        }
         assert not conn.scalar(
             text("""
             SELECT EXISTS (
@@ -346,10 +361,10 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
             WHERE p.pronamespace = 'mrml_acquisition_api'::regnamespace
         """)
         ).all()
-        assert all(executable for _, executable in signatures)
         assert {
             signature.removeprefix("mrml_acquisition_api.")
-            for signature, _ in signatures
+            for signature, executable in signatures
+            if executable
         } == {
             "resolve_intent(uuid)",
             "record_capture(uuid,uuid,uuid,uuid,uuid,uuid,text)",
@@ -363,6 +378,33 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
             "establish_native_hold(jsonb,xid8,integer)",
             "inspect_native_hold(uuid,uuid)",
             "recover_native_hold(uuid,uuid,jsonb,text)",
+            "read_empirical_open(uuid,uuid)",
+            "establish_empirical_hold(uuid,uuid,uuid,uuid,xid8,integer,jsonb)",
+            "inspect_empirical_hold(uuid,uuid,jsonb)",
+            "empirical_dispatch_phase(jsonb,text,jsonb)",
+            "empirical_reconciliation_snapshot(uuid,uuid,text)",
+            "record_empirical_reconciliation_observation(uuid,uuid,text,uuid,text)",
+            "reserve_empirical_reconciliation_read(uuid,uuid,text,uuid,text)",
+            "empirical_reconciliation_scope_allowed(uuid)",
+            "lock_empirical_reconciliation_scope(uuid,uuid,text)",
+            "empirical_reconciliation_context(uuid,uuid,text)",
+            "read_empirical_open_reconciliation(uuid,uuid,text)",
+            "write_empirical_open(uuid,text,timestamp with time zone)",
+        }
+        assert {
+            signature.removeprefix("mrml_acquisition_api.")
+            for signature, executable in signatures
+            if not executable
+        } == {
+            "record_empirical_open_reconciliation(uuid,uuid,text,text,text,uuid,"
+            "integer,uuid,uuid,uuid,uuid,uuid,timestamp with time zone,"
+            "timestamp with time zone,jsonb,jsonb)",
+            "record_empirical_open_attribution(uuid,uuid,text,text,text)",
+            "read_empirical_reconciliation_source(uuid,uuid,text)",
+            "empirical_native_successor_predicate(uuid,uuid,text)",
+            "finalize_empirical_open(uuid,uuid,text)",
+            "read_empirical_open_finalization(uuid,uuid,text)",
+            "lock_empirical_open_finalization_scope(uuid,uuid,text)",
         }
         assert not conn.scalar(
             text("""
@@ -585,7 +627,8 @@ def test_populated_upgrade_and_downgrade_preserve_0012_history(isolated_db):  # 
                     table: conn.execute(
                         text(f"""
                             SELECT to_jsonb(row) - 'operational_decision_id'
-                                - 'native_decision_id'
+                                - 'native_decision_id' - 'empirical_decision_id'
+                                - 'legacy_authorization_id'
                             FROM {table} AS row ORDER BY to_jsonb(row)::text
                         """)
                     )
@@ -617,6 +660,19 @@ def test_populated_upgrade_and_downgrade_preserve_0012_history(isolated_db):  # 
                 ).scalar_one()
                 is None
             )
+            assert (
+                conn.scalar(
+                    text("SELECT empirical_decision_id FROM public.execution_claims")
+                )
+                is None
+            )
+            assert conn.execute(
+                text("""
+                    SELECT empirical_decision_id,
+                        legacy_authorization_id = authorization_id
+                    FROM public.execution_reservations
+                """)
+            ).one() == (None, True)
         command.downgrade(config, PREVIOUS)
         provision(owner)
         assert before == snapshot()

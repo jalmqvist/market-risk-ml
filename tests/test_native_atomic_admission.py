@@ -729,14 +729,58 @@ def test_scoped_api_denials_and_backing_privileges(rehearsal):
                 WHERE rolname = 'mrml_admission_owner'
             """)
             )
-            assert (
-                conn.scalar(
-                    text("""
-                SELECT count(*) FROM pg_proc p JOIN pg_roles r ON p.proowner = r.oid
+            owned_routines = conn.scalars(
+                text("""
+                SELECT n.nspname || '.' || p.proname
+                FROM pg_proc p JOIN pg_roles r ON p.proowner = r.oid
+                JOIN pg_namespace n ON n.oid = p.pronamespace
                 WHERE r.rolname = 'mrml_admission_owner'
-            """)
-                )
-                == 10
+                """)
+            ).all()
+            assert sorted(owned_routines) == sorted(
+                [
+                    f"mrml_acquisition_api.{name}"
+                    for name in (
+                        "resolve_intent",
+                        "record_capture",
+                        "resolve_native_intent",
+                        "record_native_capture",
+                        "native_open_inputs",
+                        "write_native_open",
+                        "read_native_open",
+                        "establish_native_hold",
+                        "inspect_native_hold",
+                        "recover_native_hold",
+                        "establish_empirical_hold",
+                        "write_empirical_open",
+                        "inspect_empirical_hold",
+                        "empirical_dispatch_phase",
+                        "empirical_reconciliation_snapshot",
+                        "read_empirical_reconciliation_source",
+                        "record_empirical_reconciliation_observation",
+                        "reserve_empirical_reconciliation_read",
+                        "empirical_reconciliation_context",
+                        "empirical_reconciliation_scope_allowed",
+                        "lock_empirical_reconciliation_scope",
+                        "read_empirical_open_reconciliation",
+                        "record_empirical_open_reconciliation",
+                        "record_empirical_open_attribution",
+                        "empirical_native_successor_predicate",
+                        "finalize_empirical_open",
+                        "read_empirical_open_finalization",
+                        "lock_empirical_open_finalization_scope",
+                    )
+                ]
+                + [
+                    "mrml_authority.bind_empirical_reconciliation_inputs",
+                    "mrml_authority.bind_empirical_open_reconciliation_result",
+                    "mrml_authority.bind_empirical_native_projection",
+                    "mrml_authority.empirical_observation_digest",
+                    "mrml_authority.empirical_open_gate_replay",
+                    "mrml_authority.empirical_projection_json",
+                    "mrml_authority.empirical_projection_timestamp",
+                    "public.mrml_check_broker_assessment_manifest",
+                ]
             )
             assert not conn.scalar(
                 text("""

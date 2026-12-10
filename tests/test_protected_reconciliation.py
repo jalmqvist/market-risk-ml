@@ -1,15 +1,17 @@
 """Protected OPEN proof and full CLOSE rehearsal on disposable PostgreSQL."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from threading import Barrier
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine, event, text
-from sqlalchemy.exc import DBAPIError, OperationalError
+from sqlalchemy.exc import DBAPIError, OperationalError, SQLAlchemyError
 from test_approval_policy import approve, publish
 from test_execution_reservation import binding
 from test_ig_mini_risk import native_v2_payload
@@ -33,7 +35,12 @@ from mrml.broker.evidence import (
     WorkingOrderRead,
 )
 from mrml.broker.gate import GateEvidenceError, GateJournal
-from mrml.broker.journal import ApprovedRequest, JournalConflict, JournalStorageError
+from mrml.broker.journal import (
+    _PROTECTED_ACCOUNT_LOCK_SCOPE,
+    ApprovedRequest,
+    JournalConflict,
+    JournalStorageError,
+)
 from mrml.broker.observations import AssessmentInputs, Collection
 from mrml.broker.protected_reconciliation import (
     ExposureReadback,
@@ -67,6 +74,61 @@ CLOSE = ApprovedRequest(
     "-",
     target_deal_id=DEAL,
 )
+
+
+def test_reconciliation_readback_distinguishes_database_error_from_absence():
+    class FailedSession:
+        def scalar(self, *_args, **_kwargs):
+            raise SQLAlchemyError("synthetic read failure")
+
+    class EmptySession:
+        def scalar(self, *_args, **_kwargs):
+            return None
+
+    @contextmanager
+    def transaction(session):
+        yield session
+
+    protected = object.__new__(ProtectedOpenReconciliation)
+    identities = (
+        uuid4(),
+        uuid4(),
+        SCOPE.account_id,
+        "digest",
+        "{}",
+        "digest",
+        "expected",
+        "acknowledged",
+    )
+    protected._gate = SimpleNamespace(_transaction=lambda: transaction(FailedSession()))
+    with pytest.raises(ReconciliationRefused, match="readback unavailable"):
+        protected._read_empirical_reconciliation(*identities)
+
+    protected._gate = SimpleNamespace(_transaction=lambda: transaction(EmptySession()))
+    assert protected._read_empirical_reconciliation(*identities) is None
+
+
+def test_observation_lock_reuses_only_matching_protected_account_lock():
+    scope_id = uuid4()
+
+    class Session:
+        info = {}
+
+        def scalar(self, query):
+            self.query = query
+            return SimpleNamespace(id=scope_id)
+
+    session = Session()
+    assert GateJournal._account(session, SCOPE, lock=True).id == scope_id
+    assert session.query._for_update_arg is not None
+
+    session.info[_PROTECTED_ACCOUNT_LOCK_SCOPE] = scope_id
+    assert GateJournal._account(session, SCOPE, lock=True).id == scope_id
+    assert session.query._for_update_arg is None
+
+    session.info[_PROTECTED_ACCOUNT_LOCK_SCOPE] = uuid4()
+    with pytest.raises(JournalConflict, match="lock scope mismatch"):
+        GateJournal._account(session, SCOPE, lock=True)
 
 
 @pytest.fixture

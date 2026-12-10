@@ -8,7 +8,7 @@ from decimal import Decimal
 from enum import StrEnum
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from mrml.broker.evidence import (
@@ -26,7 +26,7 @@ from mrml.broker.journal import (
     _canonical,
     _opaque,
 )
-from mrml.broker.journal_models import IntentRow
+from mrml.broker.journal_models import ClaimRow, IntentRow
 from mrml.broker.observation_models import AssessmentRow, ObservationRow
 from mrml.broker.observations import (
     Assessment,
@@ -469,7 +469,46 @@ class GateJournal(ObservationJournal):
         attributed_deals: set[str] = set()
         for claim in claims:
             resolution = None
-            assessment = self._latest_assessment(session, claim)
+            recorded = next(
+                (item for item in reversed(history) if item.claim_id == claim.id), None
+            )
+            empirical = False
+            if session.bind is not None and session.bind.dialect.name == "postgresql":
+                empirical = bool(
+                    session.scalar(
+                        select(ClaimRow.id).where(
+                            ClaimRow.scope_id == account_id,
+                            ClaimRow.id == claim.id,
+                            text("empirical_decision_id IS NOT NULL"),
+                        )
+                    )
+                )
+            if empirical:
+                replay = None
+                if recorded is not None:
+                    replay = session.scalar(
+                        text("""
+                        SELECT mrml_authority.empirical_open_gate_replay(
+                            :claim, :transition
+                        )
+                    """),
+                        {"claim": claim.id, "transition": recorded.id},
+                    )
+                assessment = (
+                    session.scalar(
+                        select(AssessmentRow).where(
+                            AssessmentRow.id == replay["assessment_id"],
+                            AssessmentRow.scope_id == account_id,
+                            AssessmentRow.intent_id == claim.intent_id,
+                        )
+                    )
+                    if isinstance(replay, dict) and replay.get("assessment_id")
+                    else None
+                )
+                if recorded is not None and assessment is None:
+                    blockers.add(Blocker.EVIDENCE_UNREPLAYABLE)
+            else:
+                assessment = self._latest_assessment(session, claim)
             if assessment is None:
                 blockers.add(Blocker.CONFIRMATION_MISSING)
             else:
@@ -480,10 +519,10 @@ class GateJournal(ObservationJournal):
                     blockers.update(self._assessment_blockers(replay))
                 except ReplayUnavailable:
                     blockers.add(Blocker.EVIDENCE_UNREPLAYABLE)
-            recorded = next(
-                (item for item in reversed(history) if item.claim_id == claim.id), None
-            )
-            if recorded is not None:
+            if recorded is not None and (
+                not empirical
+                or (assessment is not None and assessment.id == recorded.assessment_id)
+            ):
                 try:
                     resolution = self._recover_resolution(
                         session,

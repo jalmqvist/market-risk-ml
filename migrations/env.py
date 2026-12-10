@@ -4,7 +4,7 @@ import os
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import engine_from_config, inspect, pool
 
 from mrml.broker import (
     approval_models,  # noqa: F401
@@ -44,6 +44,22 @@ _AUTHORITY_BINDINGS = {
         "foreign_key_constraint",
         "fk_reservation_native_decision",
     ),
+    ("execution_claims", "column", "empirical_decision_id"),
+    ("execution_claims", "unique_constraint", "uq_claim_empirical_binding"),
+    ("execution_claims", "foreign_key_constraint", "fk_claim_empirical_decision"),
+    ("execution_reservations", "column", "empirical_decision_id"),
+    ("execution_reservations", "column", "legacy_authorization_id"),
+    ("execution_reservations", "unique_constraint", "uq_reservation_empirical_binding"),
+    (
+        "execution_reservations",
+        "foreign_key_constraint",
+        "execution_reservations_legacy_authorization_id_fkey",
+    ),
+    (
+        "execution_reservations",
+        "foreign_key_constraint",
+        "fk_reservation_empirical_decision",
+    ),
     ("execution_approvals", "unique_constraint", "uq_approval_time_binding"),
     ("execution_reservations", "unique_constraint", "uq_reservation_decision_binding"),
 }
@@ -56,6 +72,21 @@ def include_object(obj, name, type_, reflected, compare_to) -> bool:
         and type_ in {"column", "unique_constraint", "foreign_key_constraint", "index"}
     ):
         return (obj.table.name, type_, name) not in _AUTHORITY_BINDINGS
+    if (
+        not reflected
+        and compare_to is None
+        and type_ == "foreign_key_constraint"
+        and obj.table.name == "execution_reservations"
+        and list(obj.columns.keys()) == ["authorization_id"]
+    ):
+        # Revision 0024 routes the legacy FK through a stored discriminator.
+        # Keep the original ORM FK for SQLite and older PostgreSQL revisions.
+        bind = context.get_bind()
+        if bind.dialect.name == "postgresql":
+            return not any(
+                column["name"] == "legacy_authorization_id"
+                for column in inspect(bind).get_columns("execution_reservations")
+            )
     return True
 
 
