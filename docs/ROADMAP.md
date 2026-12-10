@@ -1,24 +1,81 @@
-# MRML Roadmap (v0.11, status reconciled 2026-12-08)
+# MRML Roadmap (v0.12, rc1 scope reset 2026-12-10)
 
-> **Current status (2026-12-08).** On `komplett/mrml` at `0019_protected_recovery`, 3C.3B and 3C.3C authenticated read-only acceptance are complete; one diagnostic native evidence record is independently verified. L2A/L2B timing studies and L2C documentation are accepted. Both units are stopped; operational admission and dispatch remain disabled, both decision barriers and all seven empirical blockers remain active, and production clock quality is unset. **Zero IG orders have been opened or closed through MRML.** Repository implementation covers [2C.4 offline reconciliation and full CLOSE eligibility](audit/MRML_E2C_2C4_PROTECTED_RECONCILIATION.md). [3C.3C acceptance](audit/MRML_E2C_2C3C3C_AUTHENTICATED_ACQUISITION_ACCEPTANCE.md) · [Pre-release readiness](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#e2c-2c3c3c-maintainer-checkpoint-2026-12-08).
+> **Last deployed acceptance (2026-12-08).** On `komplett/mrml` at `0019_protected_recovery`, 3C.3B and 3C.3C authenticated read-only acceptance are complete; one diagnostic native evidence record is independently verified. L2A/L2B timing studies and L2C documentation are accepted. Both units are stopped; operational admission and dispatch remain disabled, both decision barriers and all seven empirical blockers remain active, and production clock quality is unset. **Zero IG orders have been opened or closed through MRML.** Repository implementation covers [2C.4 offline reconciliation and full CLOSE eligibility](audit/MRML_E2C_2C4_PROTECTED_RECONCILIATION.md). [3C.3C acceptance](audit/MRML_E2C_2C3C3C_AUTHENTICATED_ACQUISITION_ACCEPTANCE.md) · [Pre-release readiness](audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#e2c-2c3c3c-maintainer-checkpoint-2026-12-08).
 
-## rc1 implementation focus (decision 2026-12-08)
+## rc1 implementation focus (decision 2026-12-10; supersedes 2026-12-08 sequencing)
 
-Freeze the first release at one configured IG demo account, EUR/USD Mini,
-one exact 0.10-contract market OPEN and one separately approved full CLOSE.
-Prioritize the smallest trustworthy vertical lifecycle over generic
-infrastructure. The [rc1 lifecycle contract](architecture/MRML_RC1_DEMO_LIFECYCLE_CONTRACT.md) defines R1–R10,
-the distinct empirical demo authority and observation-freshness design,
-required reviews and explicit non-goals. Each implementation PR must
-justify its contribution to a named release invariant.
+The release contract is unchanged: one configured IG demo SEK CFD account,
+EUR/USD Mini, one exact 0.10-contract market OPEN with the reviewed ordinary
+stop, and one independently approved full CLOSE, followed by independently
+verified flat exposure and reconciled journal. No live trading, strategy
+integration, additional instruments/accounts, GUI or general execution
+framework is a prerequisite. See the [rc1 lifecycle contract](architecture/MRML_RC1_DEMO_LIFECYCLE_CONTRACT.md).
 
-Sequence: 2C.4 offline reconciliation/CLOSE eligibility, 2C.5 minimal
-IG adapter and same-session one-shot dispatch; empirical admission
-integration and synthetic full lifecycle; separate B3/B4 actual demo
-acceptance; rc1 packaging. These are dependency gates, not mandatory
-one-PR allocations. No broker access or authority is enabled by the
-design decision. Exact empirical policy limits and blocker dispositions
-require separate review before enablement.
+### Current position and scope reset
+
+PR #65 remains a draft. At reviewed head `b79cfd85b61ea07f7a0c64d3604f9692dc2324c7`
+it adds 11,867 lines across 34 files and eleven migrations (0023–0033).
+Its independent approval, protected acquisition, atomic OPEN admission,
+one-shot synthetic dispatch, durable read budget and historical native
+attribution are substantially established. The new SQL predicate is
+non-authorizing; authoritative OPEN reconciliation, connected CLOSE,
+real mutation transport, deployment and actual lifecycle acceptance remain
+outstanding. The latest audit reports 191 connected tests passed and 150
+related regression tests passed with 39 skips; exact-head comprehensive CI
+is not established (action_required). These are reported results, not
+independent reruns. Maintainer L8G independently established the earlier
+101-test connected baseline. The deployment remains frozen at 0019 on
+komplett; ryzzie and historical databases remain unchanged. No MRML orders
+have been submitted to IG.
+
+The bottleneck is execution integration, not missing general platform
+foundations. Preserve the existing architecture and safety invariants.
+The cost of duplicated Python/SQL decoding, role provisioning, migrations
+and differential verification must not turn rc1 into an open-ended
+production assurance programme. Retain the protected authority boundary
+and F18 fix; replace exhaustive F34 representation equivalence with the
+finite, threat-model-based acceptance contract below and in the release
+contract. No known reachable unsafe positive authority result may be waived.
+Do not start another general predicate-hardening phase.
+
+### Remaining critical path (five work packages)
+
+| Package | Deliverable and exit criterion | Invariants | Focused effort |
+| --- | --- | --- | --- |
+| W1 — Finish PR #65 | Native-backed atomic OPEN result, exact source-linked journal projection, successor transition and hold resolution; connected synthetic OPEN and bounded adversarial acceptance; exact-head comprehensive checks before merge | R6–R7 (preserve R1–R5) | 2–4 days |
+| W2 — Connected CLOSE | Reuse OPEN components; fresh exact attributed residual, separate approval/consumption, one-shot full CLOSE, independent final flat reconciliation; complete synthetic lifecycle and abnormal/uncertain refusal tests | R2–R9 | 2–4 days |
+| W3 — Actual demo adapter and minimal terminal workflow | Fixed demo transport and same-session safeguards, reviewed bounded mutation I/O/lock timeout behavior, existing service integration, separately isolated finalizer, minimal operator commands and abnormal runbook; offline deployment-ready review | R1–R10 | 1–3 days |
+| W4 — Consolidated deployment and B3/B4 | Verify exact installed version, roles/credentials/services, migration and recovery acceptance on komplett; separately approve policy and B3 OPEN, then independently authorize B4 CLOSE from fresh reconciled exposure; independently verify final flat state | R1–R9 | 1–3 days |
+| W5 — Package rc1 | Versioned artifacts, instructions/configuration, sanitized acceptance evidence and explicit limitations | R10 | 0.5–1 day |
+
+Total planning range: **6.5–15 focused development days**, central
+assumption approximately two working weeks. This is conditional on scope
+discipline and reuse, not a calendar commitment. Broker behavior, integration,
+deployment and CI may change the estimate. Re-estimate at each package exit;
+do not add packages merely to increase assurance coverage.
+
+W1 next: 65D.5B atomic integration, with bounded F34 review and tests before
+any authoritative positive result is accepted, followed by 65D.5C acceptance.
+No further 65D.5A expansion checkpoint. A known reachable authority flaw
+blocks completion; record non-blocking residual limitations and defer them.
+An unresolved or abnormal attempt retains its hold; no automatic recovery
+resend, second OPEN or blind CLOSE. W2 must not be built as a parallel
+execution framework. Actual broker requests and deployment require separate
+explicit maintainer authorization; this roadmap authorizes neither.
+
+### Development stopping rules
+
+Define the package's acceptance tests, named R-invariants and non-goals
+before implementation. Reuse existing code and journals; require a concrete
+release-blocking invariant or demonstrated defect for any new migration,
+service, abstraction or security layer. Keep changes reviewable and run
+focused tests before substantial SQL changes; perform full required CI and
+PostgreSQL verification at merge boundaries, with explicit skip inventory.
+Do not relax safety or required checks to meet an estimate. Report any
+unavailable environment or failed check as a blocker, not a pass.
+Preserve all historical audits and evidence. The dated implementation
+records below remain historical; their earlier sequencing is superseded
+where it conflicts with this five-package critical path.
 
 ## Scope baseline and guiding principle (v0)
 
@@ -1131,7 +1188,7 @@ recommendation provider. This is not authorization for live-capital trading.
 
 ### Critical path and explicit non-goals
 
-The **first pre-release** critical path is **bounded A foundation → B2-S4 → B3 → B4 → minimal D terminal verification**. The execution-specific subset of C (correct size, stop, funds/margin, account scope, fresh exposure, single-use approval and duplicate protection) is mandatory before B3, while comprehensive C follows the manual platform prototype. The broader platform/research evolution remains A → B → C → D → E → F, but its exhaustive C program is **not** a gate for the first manual demo lifecycle. Broker operations and reconciliation precede strategy integration. MPML historical parity, full strategy benchmarking and new
+The historical milestone mapping for the **first pre-release** is **bounded A foundation → B2-S4 → B3 → B4 → minimal D terminal verification**. The controlling delivery sequence is W1–W5 at the top of this roadmap. The execution-specific subset of C (correct size, stop, funds/margin, account scope, fresh exposure, single-use approval and duplicate protection) is mandatory before B3, while comprehensive C follows the manual platform prototype. The broader platform/research evolution remains A → B → C → D → E → F, but its exhaustive C program is **not** a gate for the first manual demo lifecycle. Broker operations and reconciliation precede strategy integration. MPML historical parity, full strategy benchmarking and new
 MSML phase research are not prerequisites for the platform PoC.
 
 Outside initial scope:
