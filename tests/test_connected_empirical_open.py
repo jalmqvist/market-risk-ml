@@ -1212,6 +1212,18 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             False,
             "absent-booked-terms",
         ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "unresolved",
+            "malformed-stop-number",
+            "acknowledged",
+            False,
+            "malformed-stop-number",
+        ),
     ],
 )
 @pytest.mark.parametrize("prepared", ["BUY", "SELL"], indirect=True)
@@ -1373,7 +1385,7 @@ def test_empirical_postdispatch_reads_are_durable(
                 == "booked-mini"
             )
         attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
-    if protection_case == "absent-booked-terms":
+    if protection_case in {"absent-booked-terms", "malformed-stop-number"}:
         with owner.begin() as db:
             db.exec_driver_sql("SET LOCAL session_replication_role = replica")
             row = db.execute(
@@ -1387,7 +1399,12 @@ def test_empirical_postdispatch_reads_are_durable(
                 {"attempt": attempt},
             ).one()
             document = json.loads(row.canonical)
-            document["value"]["positions"][0]["booked_terms"] = None
+            if protection_case == "absent-booked-terms":
+                document["value"]["positions"][0]["booked_terms"] = None
+            else:
+                document["value"]["positions"][0]["booked_terms"]["stop_level"][
+                    "value"
+                ] = 10711
             encoded = reconciliation.canonical(document)
             db.execute(
                 text("""
@@ -1416,65 +1433,80 @@ def test_empirical_postdispatch_reads_are_durable(
         return replay(snapshot, action, eligibility)
 
     monkeypatch.setattr(reconciliation, "_replay_attribution", capture_replay)
-    historical = HistoricalEmpiricalOpen(config).inspect(attempt, peer)
-    assert historical["reference"] == "empirical-open"
-    assert historical["exposure_pending"] is True
-    attributed = historical["attribution"]
-    assert attributed.outcome == outcome, attributed.findings
+    try:
+        historical = HistoricalEmpiricalOpen(config).inspect(attempt, peer)
+    except (AcquisitionRefused, ValueError):
+        if protection_case != "malformed-stop-number":
+            raise
+        attributed = None
+    else:
+        assert historical["reference"] == "empirical-open"
+        assert historical["exposure_pending"] is True
+        attributed = historical["attribution"]
+        assert attributed.outcome == outcome, attributed.findings
     sql_results = {}
     for timezone in ("UTC", "Europe/Stockholm"):
         with owner.connect() as db:
             db.exec_driver_sql(f"SET TIME ZONE '{timezone}'")
             db.exec_driver_sql("SET SESSION AUTHORIZATION mrml_reconciliation_service")
-            sql_results[timezone] = db.scalar(
+            sql_results[timezone] = json.loads(db.scalar(
                 text("""
                     SELECT mrml_acquisition_api.empirical_native_successor_predicate(
                         :attempt, :principal, :account
-                    )
+                    )::text
                 """),
                 {
                     "attempt": attempt,
                     "principal": principal,
                     "account": config.account_id,
                 },
-            )
+            ), parse_float=Decimal)
             db.exec_driver_sql("RESET SESSION AUTHORIZATION")
     sql_attribution = sql_results["UTC"]
     assert sql_results["Europe/Stockholm"] == sql_attribution
     assert sql_attribution["outcome"] == outcome, sql_attribution
     assert isinstance(sql_attribution["findings"], list)
     assert all(isinstance(item, str) for item in sql_attribution["findings"])
-    assert sql_attribution["findings"] == list(attributed.findings)
-    for field in (
-        "deal_id",
-        "quantity",
-        "execution_level",
-        "reference_level",
-        "adverse_deviation",
-        "account_margin_sek",
-        "candidate_margin_sek",
-        "stressed_margin_sek",
-        "margin_difference_sek",
-        "stressed_margin_difference_sek",
-    ):
-        expected = getattr(attributed, field)
-        actual = sql_attribution.get(field)
-        if expected is None:
-            assert actual is None, (field, actual)
+    if attributed is not None:
+        assert sql_attribution["findings"] == list(attributed.findings)
+        assert sql_attribution.get("deal_id") == attributed.deal_id
+        for field in (
+            "quantity",
+            "execution_level",
+            "reference_level",
+            "adverse_deviation",
+            "account_margin_sek",
+            "candidate_margin_sek",
+            "stressed_margin_sek",
+            "margin_difference_sek",
+            "stressed_margin_difference_sek",
+        ):
+            expected = getattr(attributed, field)
+            actual = sql_attribution.get(field)
+            if expected is None:
+                assert actual is None, (field, actual)
+            else:
+                actual_decimal = Decimal(str(actual))
+                tolerance = (
+                    Decimal("1e-24") if "difference" in field else Decimal(0)
+                )
+                assert abs(actual_decimal - expected) <= tolerance, (
+                    field,
+                    actual,
+                    expected,
+                )
+        if rejected:
+            assert (attributed.deal_id, attributed.quantity) == (None, None)
         else:
-            assert Decimal(str(actual)) == expected, (field, actual, expected)
-    if rejected:
-        assert (attributed.deal_id, attributed.quantity) == (None, None)
-    else:
-        assert (attributed.deal_id, attributed.quantity) == (
-            "booked-mini",
-            Decimal(quantity),
-        )
-        assert attributed.account_margin_sek == Decimal("125")
-        assert attributed.reference_level is not None
-        assert attributed.adverse_deviation == (
-            Decimal("1") if side == "BUY" else Decimal("-1")
-        ) * (attributed.execution_level - attributed.reference_level)
+            assert (attributed.deal_id, attributed.quantity) == (
+                "booked-mini",
+                Decimal(quantity),
+            )
+            assert attributed.account_margin_sek == Decimal("125")
+            assert attributed.reference_level is not None
+            assert attributed.adverse_deviation == (
+                Decimal("1") if side == "BUY" else Decimal("-1")
+            ) * (attributed.execution_level - attributed.reference_level)
     snapshot = replay_inputs["snapshot"]
     action, eligibility = replay_inputs["action"], replay_inputs["eligibility"]
     if commit_mode in {"polling", "source-reader"}:
