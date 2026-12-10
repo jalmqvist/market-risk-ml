@@ -231,6 +231,44 @@ def upgrade() -> None:
         FOR EACH ROW EXECUTE FUNCTION
             mrml_authority.bind_empirical_native_projection();
 
+        CREATE FUNCTION
+        mrml_acquisition_api.lock_empirical_open_finalization_scope(
+            wanted_attempt uuid, wanted_principal uuid, wanted_account text
+        ) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER
+        SET search_path = pg_catalog, pg_temp AS $$
+        DECLARE source jsonb; scope uuid;
+        BEGIN
+            IF session_user <> 'mrml_reconciliation_service'
+                OR wanted_attempt IS NULL OR wanted_principal IS NULL
+                OR wanted_account IS NULL THEN
+                RAISE EXCEPTION 'Restricted empirical finalization lock required';
+            END IF;
+            PERFORM mrml_authority.require_recovery_transaction(true);
+            source := mrml_acquisition_api.read_empirical_reconciliation_source(
+                wanted_attempt, wanted_principal, wanted_account
+            );
+            IF source IS NULL THEN
+                RAISE EXCEPTION 'Exact empirical finalization source required';
+            END IF;
+            scope := (source->>'scope')::uuid;
+            PERFORM mrml_authority.lock_account(scope);
+            source := mrml_acquisition_api.read_empirical_reconciliation_source(
+                wanted_attempt, wanted_principal, wanted_account
+            );
+            IF source IS NULL OR source->>'scope' IS DISTINCT FROM scope::text
+                OR source->>'attempt' IS DISTINCT FROM wanted_attempt::text
+                OR source->>'principal' IS DISTINCT FROM wanted_principal::text
+                OR source->>'account' IS DISTINCT FROM wanted_account THEN
+                RAISE EXCEPTION 'Empirical finalization scope changed';
+            END IF;
+            RETURN scope;
+        END;
+        $$;
+        REVOKE ALL ON FUNCTION
+            mrml_acquisition_api.lock_empirical_open_finalization_scope(
+                uuid,uuid,text
+            ) FROM PUBLIC;
+
         CREATE FUNCTION mrml_acquisition_api.read_empirical_open_finalization(
             wanted_attempt uuid, wanted_principal uuid, wanted_account text
         ) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
@@ -239,6 +277,8 @@ def upgrade() -> None:
             expected_event boolean; expected_transition boolean;
             projection_count integer; transaction_count integer;
             assessment_count integer; input_count integer;
+            inventory_document jsonb; confirmation_document jsonb;
+            position_document jsonb;
         BEGIN
             IF session_user <> 'mrml_reconciliation_service'
                 OR wanted_attempt IS NULL OR wanted_principal IS NULL
@@ -283,6 +323,20 @@ def upgrade() -> None:
                 RAISE EXCEPTION 'Empirical finalization source binding mismatch';
             END IF;
             IF result_row.outcome = 'expected' THEN
+                SELECT (item->>'canonical')::jsonb->'value'
+                INTO STRICT confirmation_document
+                FROM jsonb_array_elements(source->'observations') AS item
+                WHERE (item->>'canonical')::jsonb->>'last_kind' = 'confirmation'
+                    AND (item->>'canonical')::jsonb->'value' <> 'null'::jsonb
+                    AND (item->>'canonical')::jsonb->'value'->>'deal_status'
+                        = 'ACCEPTED';
+                SELECT (item->>'canonical')::jsonb->'value'
+                INTO STRICT inventory_document
+                FROM jsonb_array_elements(source->'observations') AS item
+                WHERE (item->>'canonical')::jsonb->>'last_kind' = 'session';
+                SELECT position INTO STRICT position_document
+                FROM jsonb_array_elements(inventory_document->'positions') AS position
+                WHERE position->>'deal_id' = result_row.deal_id;
                 SELECT count(*) INTO projection_count
                 FROM mrml_authority.empirical_native_projection_lineage line
                 WHERE line.attempt_id = wanted_attempt;
@@ -337,6 +391,20 @@ def upgrade() -> None:
                     OR NOT expected_transition OR NOT expected_event
                     OR mrml_authority.native_hold_state(result_row.hold_id)
                         <> 'committed'
+                    OR position_document->>'direction' IS DISTINCT FROM
+                        ((source->>'document')::jsonb->'action'->>'side')
+                    OR position_document->>'epic' IS DISTINCT FROM
+                        ((source->>'document')::jsonb->'action'->>'instrument')
+                    OR NULLIF(position_document->>'size', 'null')::numeric
+                        IS DISTINCT FROM result_row.quantity
+                    OR position_document->'booked_terms'->'stop_level'->>'status'
+                        IS DISTINCT FROM 'available'
+                    OR position_document->'booked_terms'->'stop_level'->'value'
+                        IS DISTINCT FROM confirmation_document->'stop_level'
+                    OR position_document->'booked_terms'->'limit_level'->>'status'
+                        IS DISTINCT FROM 'missing'
+                    OR confirmation_document->'limit_level' IS DISTINCT FROM
+                        'null'::jsonb
                     OR NOT EXISTS (
                         SELECT FROM mrml_authority.empirical_native_projection_lineage line
                         WHERE line.attempt_id = wanted_attempt
@@ -406,8 +474,19 @@ def upgrade() -> None:
                     THEN jsonb_build_object(
                         'deal_id', result_row.deal_id,
                         'quantity', result_row.quantity,
-                        'side', ((source->>'document')::jsonb
-                            ->'action'->>'side'),
+                        'instrument', ((source->>'document')::jsonb
+                            ->'action'->>'instrument'),
+                        'side', position_document->>'direction',
+                        'stop_level', position_document
+                            ->'booked_terms'->'stop_level'->'value',
+                        'stop_status', position_document
+                            ->'booked_terms'->'stop_level'->>'status',
+                        'limit_level', position_document
+                            ->'booked_terms'->'limit_level'->'value',
+                        'limit_status', position_document
+                            ->'booked_terms'->'limit_level'->>'status',
+                        'confirmation_stop_level',
+                            confirmation_document->'stop_level',
                         'successor_revision', result_row.successor_revision
                     )
                     ELSE NULL
@@ -939,12 +1018,24 @@ def upgrade() -> None:
             JOIN mrml_authority.native_recovery_holds hold
                 ON (hold.scope_id, hold.id, hold.original_xid) =
                    (result.scope_id, result.hold_id, result.original_xid)
-            WHERE session_user IN (
+            WHERE (
+                    session_user IN (
                     'mrml_runtime', 'mrml_issuer', 'mrml_admission_service',
                     'mrml_reconciliation_service'
+                    )
+                    OR pg_has_role(
+                        session_user, 'mrml_admission_owner', 'MEMBER'
+                    )
                 )
                 AND result.claim_id = wanted_claim
                 AND result.outcome = 'expected'
+                AND result.deal_id = native.attribution->>'deal_id'
+                AND result.quantity =
+                    NULLIF(native.attribution->>'quantity', '')::numeric
+                AND native.attribution->>'outcome' = 'expected'
+                AND native.attribution->'findings' = '[]'::jsonb
+                AND attempt.evidence_digest = result.source_sha256
+                AND hold.service_name = 'mrml_admission_service'
                 AND result.attribution_sha256 =
                     mrml_authority.acquisition_digest(result.attribution)
                 AND mrml_authority.native_hold_state(hold.id) = 'committed'
@@ -982,6 +1073,14 @@ def upgrade() -> None:
                     SELECT count(*) FROM public.broker_assessments assessment
                     WHERE assessment.scope_id = result.scope_id
                         AND assessment.intent_id = result.intent_id
+                        AND assessment.id = result.assessment_id
+                        AND assessment.status = 'MATCHED'
+                        AND assessment.reason = 'OPEN_POSITION_MATCHED'
+                ) = 1
+                AND (
+                    SELECT count(*) FROM public.broker_gate_transitions other
+                    WHERE other.scope_id = result.scope_id
+                        AND other.claim_id = result.claim_id
                 ) = 1
                 AND (
                     SELECT count(*) FROM public.broker_assessment_inputs input
@@ -1000,16 +1099,6 @@ def upgrade() -> None:
             mrml_authority.empirical_open_gate_replay(uuid,uuid) FROM PUBLIC;
 
         REVOKE ALL ON FUNCTION
-            mrml_acquisition_api.finalize_empirical_open(uuid,uuid,text),
-            mrml_acquisition_api.read_empirical_open_finalization(uuid,uuid,text)
-            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service;
-        REVOKE ALL ON FUNCTION
-            mrml_authority.empirical_open_gate_replay(uuid,uuid)
-            FROM PUBLIC, mrml_reconciliation_service;
-        REVOKE ALL ON mrml_authority.empirical_native_projection_lineage
-            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service,
-                mrml_reconciliation_service;
-        REVOKE ALL ON FUNCTION
             mrml_authority.empirical_projection_json(jsonb),
             mrml_authority.empirical_projection_timestamp(timestamptz),
             mrml_authority.empirical_observation_digest(
@@ -1018,61 +1107,109 @@ def upgrade() -> None:
             ),
             mrml_authority.bind_empirical_native_projection()
             FROM PUBLIC;
-
-        ALTER FUNCTION mrml_authority.empirical_projection_json(jsonb)
-            OWNER TO mrml_admission_owner;
-        ALTER FUNCTION mrml_authority.empirical_projection_timestamp(timestamptz)
-            OWNER TO mrml_admission_owner;
-        ALTER FUNCTION mrml_authority.empirical_observation_digest(
-            uuid,uuid,uuid,text,text,text,timestamptz,timestamptz,timestamptz,
-            text,text,integer,integer,jsonb
-        ) OWNER TO mrml_admission_owner;
-        ALTER FUNCTION mrml_authority.bind_empirical_native_projection()
-            OWNER TO mrml_admission_owner;
-        ALTER FUNCTION mrml_acquisition_api.finalize_empirical_open(uuid,uuid,text)
-            OWNER TO mrml_admission_owner;
-        ALTER FUNCTION
-            mrml_acquisition_api.read_empirical_open_finalization(uuid,uuid,text)
-            OWNER TO mrml_admission_owner;
-        ALTER FUNCTION mrml_authority.empirical_open_gate_replay(uuid,uuid)
-            OWNER TO mrml_admission_owner;
-
-        GRANT EXECUTE ON FUNCTION
-            mrml_authority.empirical_projection_json(jsonb),
-            mrml_authority.empirical_projection_timestamp(timestamptz),
-            mrml_authority.empirical_observation_digest(
-                uuid,uuid,uuid,text,text,text,timestamptz,timestamptz,timestamptz,
-                text,text,integer,integer,jsonb
-            )
-            TO mrml_admission_owner;
-        GRANT SELECT, INSERT ON
-            mrml_authority.empirical_native_projection_lineage,
-            mrml_authority.empirical_native_reconciliation_lineage,
-            mrml_authority.empirical_open_reconciliation_results
-            TO mrml_admission_owner;
-        GRANT INSERT ON public.broker_observations,
-            public.broker_assessments, public.broker_assessment_inputs
-            TO mrml_admission_owner;
-        GRANT SELECT ON public.broker_observations,
-            public.broker_assessments, public.broker_assessment_inputs,
-            public.broker_gate_transitions
-            TO mrml_admission_owner;
-        GRANT EXECUTE ON FUNCTION
-            mrml_acquisition_api.read_empirical_reconciliation_source(uuid,uuid,text),
-            mrml_acquisition_api.empirical_native_successor_predicate(uuid,uuid,text),
-            mrml_authority.lock_account(uuid),
-            mrml_authority.require_recovery_transaction(boolean),
-            mrml_authority.native_hold_state(uuid),
-            mrml_authority.acquisition_digest(text)
-            TO mrml_admission_owner;
-        GRANT EXECUTE ON FUNCTION
-            mrml_acquisition_api.finalize_empirical_open(uuid,uuid,text),
-            mrml_acquisition_api.read_empirical_open_finalization(uuid,uuid,text)
-            TO mrml_reconciliation_service;
-        GRANT EXECUTE ON FUNCTION
-            mrml_authority.empirical_open_gate_replay(uuid,uuid)
-            TO mrml_runtime, mrml_issuer, mrml_admission_service,
-                mrml_reconciliation_service;
+        REVOKE ALL ON FUNCTION
+            mrml_acquisition_api.lock_empirical_open_finalization_scope(
+                uuid,uuid,text
+            ) FROM PUBLIC;
+        DO $privileges$
+        BEGIN
+            IF EXISTS (
+                SELECT FROM pg_roles WHERE rolname = 'mrml_admission_owner'
+            ) THEN
+                ALTER FUNCTION mrml_authority.empirical_projection_json(jsonb)
+                    OWNER TO mrml_admission_owner;
+                ALTER FUNCTION
+                    mrml_authority.empirical_projection_timestamp(timestamptz)
+                    OWNER TO mrml_admission_owner;
+                ALTER FUNCTION mrml_authority.empirical_observation_digest(
+                    uuid,uuid,uuid,text,text,text,timestamptz,timestamptz,timestamptz,
+                    text,text,integer,integer,jsonb
+                ) OWNER TO mrml_admission_owner;
+                ALTER FUNCTION
+                    mrml_authority.bind_empirical_native_projection()
+                    OWNER TO mrml_admission_owner;
+                ALTER FUNCTION
+                    mrml_acquisition_api.finalize_empirical_open(uuid,uuid,text)
+                    OWNER TO mrml_admission_owner;
+                ALTER FUNCTION
+                    mrml_acquisition_api.read_empirical_open_finalization(
+                        uuid,uuid,text
+                    ) OWNER TO mrml_admission_owner;
+                ALTER FUNCTION
+                    mrml_acquisition_api.lock_empirical_open_finalization_scope(
+                        uuid,uuid,text
+                    ) OWNER TO mrml_admission_owner;
+                ALTER FUNCTION mrml_authority.empirical_open_gate_replay(uuid,uuid)
+                    OWNER TO mrml_admission_owner;
+                GRANT EXECUTE ON FUNCTION
+                    mrml_authority.empirical_projection_json(jsonb),
+                    mrml_authority.empirical_projection_timestamp(timestamptz),
+                    mrml_authority.empirical_observation_digest(
+                        uuid,uuid,uuid,text,text,text,timestamptz,timestamptz,
+                        timestamptz,text,text,integer,integer,jsonb
+                    )
+                    TO mrml_admission_owner;
+                GRANT SELECT, INSERT ON
+                    mrml_authority.empirical_native_projection_lineage,
+                    mrml_authority.empirical_native_reconciliation_lineage,
+                    mrml_authority.empirical_open_reconciliation_results
+                    TO mrml_admission_owner;
+                GRANT INSERT ON public.broker_observations,
+                    public.broker_assessments, public.broker_assessment_inputs
+                    TO mrml_admission_owner;
+                GRANT SELECT ON public.broker_observations,
+                    public.broker_assessments, public.broker_assessment_inputs,
+                    public.broker_gate_transitions
+                    TO mrml_admission_owner;
+                GRANT EXECUTE ON FUNCTION
+                    mrml_acquisition_api.read_empirical_reconciliation_source(
+                        uuid,uuid,text
+                    ),
+                    mrml_acquisition_api.empirical_native_successor_predicate(
+                        uuid,uuid,text
+                    ),
+                    mrml_authority.lock_account(uuid),
+                    mrml_authority.require_recovery_transaction(boolean),
+                    mrml_authority.native_hold_state(uuid),
+                    mrml_authority.acquisition_digest(text)
+                    TO mrml_admission_owner;
+            END IF;
+            IF EXISTS (
+                SELECT FROM pg_roles WHERE rolname = 'mrml_reconciliation_service'
+            ) THEN
+                GRANT EXECUTE ON FUNCTION
+                    mrml_acquisition_api.finalize_empirical_open(uuid,uuid,text),
+                    mrml_acquisition_api.read_empirical_open_finalization(
+                        uuid,uuid,text
+                    ),
+                    mrml_acquisition_api.lock_empirical_open_finalization_scope(
+                        uuid,uuid,text
+                    ),
+                    mrml_acquisition_api.lock_empirical_open_finalization_scope(
+                        uuid,uuid,text
+                    ),
+                    mrml_authority.empirical_open_gate_replay(uuid,uuid)
+                    TO mrml_reconciliation_service;
+            END IF;
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'mrml_runtime') THEN
+                GRANT EXECUTE ON FUNCTION
+                    mrml_authority.empirical_open_gate_replay(uuid,uuid)
+                    TO mrml_runtime;
+            END IF;
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'mrml_issuer') THEN
+                GRANT EXECUTE ON FUNCTION
+                    mrml_authority.empirical_open_gate_replay(uuid,uuid)
+                    TO mrml_issuer;
+            END IF;
+            IF EXISTS (
+                SELECT FROM pg_roles WHERE rolname = 'mrml_admission_service'
+            ) THEN
+                GRANT EXECUTE ON FUNCTION
+                    mrml_authority.empirical_open_gate_replay(uuid,uuid)
+                    TO mrml_admission_service;
+            END IF;
+        END
+        $privileges$;
     """)
 
 
@@ -1097,6 +1234,10 @@ def downgrade() -> None:
         DROP FUNCTION mrml_acquisition_api.finalize_empirical_open(uuid,uuid,text);
         DROP FUNCTION
             mrml_acquisition_api.read_empirical_open_finalization(uuid,uuid,text);
+        DROP FUNCTION
+            mrml_acquisition_api.lock_empirical_open_finalization_scope(
+                uuid,uuid,text
+            );
         DROP TRIGGER bind_empirical_native_assessment_input
             ON public.broker_assessment_inputs;
         DROP TRIGGER bind_empirical_native_assessment

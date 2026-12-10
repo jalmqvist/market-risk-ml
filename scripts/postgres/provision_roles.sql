@@ -24,7 +24,7 @@ BEGIN
     acquisition_api := acquisition_api OR EXISTS (
         SELECT FROM public.alembic_version
         WHERE version_num IN ('0032_empirical_recon_uncertain',
-            '0033_empirical_native_successor')
+            '0033_empirical_native_successor', '0034_empirical_open_atomic')
     );
     IF acquisition_api AND NOT EXISTS (
         SELECT FROM pg_namespace
@@ -40,7 +40,7 @@ BEGIN
     authority_schema := authority_schema OR EXISTS (
         SELECT FROM public.alembic_version
         WHERE version_num IN ('0032_empirical_recon_uncertain',
-            '0033_empirical_native_successor')
+            '0033_empirical_native_successor', '0034_empirical_open_atomic')
     );
     IF authority_schema AND NOT EXISTS (
         SELECT FROM pg_namespace
@@ -64,7 +64,7 @@ BEGIN
     approval_schema := approval_schema OR EXISTS (
         SELECT FROM public.alembic_version
         WHERE version_num IN ('0032_empirical_recon_uncertain',
-            '0033_empirical_native_successor')
+            '0033_empirical_native_successor', '0034_empirical_open_atomic')
     );
     IF (SELECT count(*) FROM public.alembic_version) <> 1
         OR (NOT approval_schema AND NOT EXISTS (
@@ -91,7 +91,9 @@ BEGIN
     END IF;
     IF EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0033_empirical_native_successor'
+        WHERE version_num IN (
+            '0033_empirical_native_successor', '0034_empirical_open_atomic'
+        )
     ) AND NOT EXISTS (
         SELECT FROM pg_roles WHERE rolname = 'mrml_reconciliation_service'
     ) THEN
@@ -149,7 +151,15 @@ BEGIN
                             to_regprocedure('mrml_acquisition_api.read_empirical_open_reconciliation(uuid,uuid,text)'),
                             to_regprocedure('mrml_acquisition_api.record_empirical_open_attribution(uuid,uuid,text,text,text)'),
                             to_regprocedure('mrml_authority.bind_empirical_reconciliation_inputs()'),
-                            to_regprocedure('mrml_authority.bind_empirical_open_reconciliation_result()')
+                            to_regprocedure('mrml_authority.bind_empirical_open_reconciliation_result()'),
+                            to_regprocedure('mrml_acquisition_api.finalize_empirical_open(uuid,uuid,text)'),
+                            to_regprocedure('mrml_acquisition_api.read_empirical_open_finalization(uuid,uuid,text)'),
+                            to_regprocedure('mrml_acquisition_api.lock_empirical_open_finalization_scope(uuid,uuid,text)'),
+                            to_regprocedure('mrml_authority.empirical_open_gate_replay(uuid,uuid)'),
+                            to_regprocedure('mrml_authority.empirical_projection_json(jsonb)'),
+                            to_regprocedure('mrml_authority.empirical_projection_timestamp(timestamptz)'),
+                            to_regprocedure('mrml_authority.empirical_observation_digest(uuid,uuid,uuid,text,text,text,timestamptz,timestamptz,timestamptz,text,text,integer,integer,jsonb)'),
+                            to_regprocedure('mrml_authority.bind_empirical_native_projection()')
                         ), false)
                     )
             ) THEN
@@ -251,7 +261,7 @@ DO $$ BEGIN
     ) OR EXISTS (
         SELECT FROM public.alembic_version
         WHERE version_num IN ('0032_empirical_recon_uncertain',
-            '0033_empirical_native_successor')
+            '0033_empirical_native_successor', '0034_empirical_open_atomic')
     ) THEN
         -- Read-only access supports existing full-close evidence verification.
         GRANT SELECT ON public.execution_approvals, public.execution_claims,
@@ -270,7 +280,7 @@ DO $$ BEGIN
     ) OR EXISTS (
         SELECT FROM public.alembic_version
         WHERE version_num IN ('0032_empirical_recon_uncertain',
-            '0033_empirical_native_successor')
+            '0033_empirical_native_successor', '0034_empirical_open_atomic')
     ) THEN
         REVOKE ALL ON SCHEMA mrml_acquisition_api
             FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service,
@@ -319,7 +329,7 @@ DO $$ BEGIN
     ) OR EXISTS (
         SELECT FROM public.alembic_version
         WHERE version_num IN ('0032_empirical_recon_uncertain',
-            '0033_empirical_native_successor')
+            '0033_empirical_native_successor', '0034_empirical_open_atomic')
     ) THEN
         REVOKE ALL ON mrml_authority.native_evidence
             FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
@@ -345,7 +355,7 @@ DO $$ BEGIN
     ) OR EXISTS (
         SELECT FROM public.alembic_version
         WHERE version_num IN ('0032_empirical_recon_uncertain',
-            '0033_empirical_native_successor')
+            '0033_empirical_native_successor', '0034_empirical_open_atomic')
     ) THEN
         GRANT EXECUTE ON FUNCTION public.mrml_present_approval_policy(text, text),
             public.mrml_issue_approval_v2(
@@ -361,7 +371,7 @@ DO $$ BEGIN
     ) OR EXISTS (
         SELECT FROM public.alembic_version
         WHERE version_num IN ('0032_empirical_recon_uncertain',
-            '0033_empirical_native_successor')
+            '0033_empirical_native_successor', '0034_empirical_open_atomic')
     ) THEN
         GRANT UPDATE (id) ON public.execution_accounts TO mrml_admission_owner;
         GRANT EXECUTE ON FUNCTION mrml_authority.lock_account(uuid)
@@ -418,7 +428,7 @@ DO $$ BEGIN
     ) OR EXISTS (
         SELECT FROM public.alembic_version
         WHERE version_num IN ('0032_empirical_recon_uncertain',
-            '0033_empirical_native_successor')
+            '0033_empirical_native_successor', '0034_empirical_open_atomic')
     ) THEN
         GRANT SELECT ON mrml_authority.native_recovery_holds, mrml_authority.native_recovery_events
             TO mrml_admission_owner;
@@ -454,7 +464,7 @@ DO $$ BEGIN
     ) OR EXISTS (
         SELECT FROM public.alembic_version
         WHERE version_num IN ('0032_empirical_recon_uncertain',
-            '0033_empirical_native_successor')
+            '0033_empirical_native_successor', '0034_empirical_open_atomic')
     ) THEN
         GRANT EXECUTE ON FUNCTION public.mrml_present_empirical_open(uuid, text, text),
             public.mrml_issue_empirical_open(uuid, text, text, uuid, uuid, uuid, text,
@@ -470,7 +480,7 @@ DO $$ BEGIN
     ) OR EXISTS (
         SELECT FROM public.alembic_version
         WHERE version_num IN ('0032_empirical_recon_uncertain',
-            '0033_empirical_native_successor')
+            '0033_empirical_native_successor', '0034_empirical_open_atomic')
     ) THEN
         GRANT SELECT ON mrml_authority.empirical_open_approvals,
             mrml_authority.empirical_open_decisions,
@@ -503,7 +513,7 @@ DO $$ BEGIN
     ) OR EXISTS (
         SELECT FROM public.alembic_version
         WHERE version_num IN ('0032_empirical_recon_uncertain',
-            '0033_empirical_native_successor')
+            '0033_empirical_native_successor', '0034_empirical_open_atomic')
     ) THEN
         GRANT SELECT, INSERT ON mrml_authority.dispatch_attempts,
             mrml_authority.dispatch_markers, mrml_authority.empirical_dispatch_preflights,
@@ -523,7 +533,7 @@ DO $$ BEGIN
     ) OR EXISTS (
         SELECT FROM public.alembic_version
         WHERE version_num IN ('0032_empirical_recon_uncertain',
-            '0033_empirical_native_successor')
+            '0033_empirical_native_successor', '0034_empirical_open_atomic')
     ) THEN
         GRANT SELECT, INSERT ON mrml_authority.empirical_reconciliation_reads
             TO mrml_admission_owner;
@@ -560,7 +570,7 @@ DO $$ BEGIN
     ) OR EXISTS (
         SELECT FROM public.alembic_version
         WHERE version_num IN ('0032_empirical_recon_uncertain',
-            '0033_empirical_native_successor')
+            '0033_empirical_native_successor', '0034_empirical_open_atomic')
     ) THEN
         DO $rls$
         DECLARE relation_name text; scope_column text;
@@ -745,7 +755,9 @@ END $$;
 DO $$ BEGIN
     IF EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0033_empirical_native_successor'
+        WHERE version_num IN (
+            '0033_empirical_native_successor', '0034_empirical_open_atomic'
+        )
     ) THEN
         REVOKE ALL ON SCHEMA public, mrml_authority, mrml_acquisition_api
             FROM mrml_reconciliation_service;
@@ -803,6 +815,95 @@ DO $$ BEGIN
         ) ON public.broker_assessments FROM mrml_admission_service;
         REVOKE INSERT (assessment_id, ordinal, scope_id, intent_id, observation_id)
             ON public.broker_assessment_inputs FROM mrml_admission_service;
+
+        IF EXISTS (
+            SELECT FROM public.alembic_version
+            WHERE version_num = '0034_empirical_open_atomic'
+        ) THEN
+            GRANT USAGE ON SCHEMA mrml_authority
+                TO mrml_admission_owner, mrml_reconciliation_service;
+            ALTER FUNCTION mrml_acquisition_api.finalize_empirical_open(
+                uuid,uuid,text
+            ) OWNER TO mrml_admission_owner;
+            ALTER FUNCTION mrml_acquisition_api.read_empirical_open_finalization(
+                uuid,uuid,text
+            ) OWNER TO mrml_admission_owner;
+            ALTER FUNCTION
+                mrml_acquisition_api.lock_empirical_open_finalization_scope(
+                    uuid,uuid,text
+                ) OWNER TO mrml_admission_owner;
+            REVOKE ALL ON FUNCTION
+                mrml_acquisition_api.finalize_empirical_open(uuid,uuid,text),
+                mrml_acquisition_api.read_empirical_open_finalization(uuid,uuid,text),
+                mrml_acquisition_api.lock_empirical_open_finalization_scope(
+                    uuid,uuid,text
+                )
+                FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service;
+            GRANT EXECUTE ON FUNCTION
+                mrml_acquisition_api.finalize_empirical_open(uuid,uuid,text),
+                mrml_acquisition_api.read_empirical_open_finalization(uuid,uuid,text),
+                mrml_acquisition_api.lock_empirical_open_finalization_scope(
+                    uuid,uuid,text
+                )
+                TO mrml_admission_owner, mrml_reconciliation_service;
+
+            ALTER FUNCTION mrml_authority.empirical_open_gate_replay(uuid,uuid)
+                OWNER TO mrml_admission_owner;
+            ALTER FUNCTION mrml_authority.empirical_projection_json(jsonb)
+                OWNER TO mrml_admission_owner;
+            ALTER FUNCTION
+                mrml_authority.empirical_projection_timestamp(timestamptz)
+                OWNER TO mrml_admission_owner;
+            ALTER FUNCTION mrml_authority.empirical_observation_digest(
+                uuid,uuid,uuid,text,text,text,timestamptz,timestamptz,timestamptz,
+                text,text,integer,integer,jsonb
+            ) OWNER TO mrml_admission_owner;
+            ALTER FUNCTION mrml_authority.bind_empirical_native_projection()
+                OWNER TO mrml_admission_owner;
+            GRANT EXECUTE ON FUNCTION
+                mrml_authority.empirical_projection_json(jsonb),
+                mrml_authority.empirical_projection_timestamp(timestamptz),
+                mrml_authority.empirical_observation_digest(
+                    uuid,uuid,uuid,text,text,text,timestamptz,timestamptz,
+                    timestamptz,text,text,integer,integer,jsonb
+                )
+                TO mrml_admission_owner;
+            GRANT SELECT, INSERT ON
+                mrml_authority.empirical_native_projection_lineage,
+                mrml_authority.empirical_native_reconciliation_lineage,
+                mrml_authority.empirical_open_reconciliation_results
+                TO mrml_admission_owner;
+            GRANT INSERT ON public.broker_observations,
+                public.broker_assessments, public.broker_assessment_inputs
+                TO mrml_admission_owner;
+            GRANT SELECT ON public.broker_observations,
+                public.broker_assessments, public.broker_assessment_inputs,
+                public.broker_gate_transitions
+                TO mrml_admission_owner;
+            GRANT EXECUTE ON FUNCTION
+                mrml_acquisition_api.read_empirical_reconciliation_source(
+                    uuid,uuid,text
+                ),
+                mrml_acquisition_api.empirical_native_successor_predicate(
+                    uuid,uuid,text
+                ),
+                mrml_authority.lock_account(uuid),
+                mrml_authority.require_recovery_transaction(boolean),
+                mrml_authority.native_hold_state(uuid),
+                mrml_authority.acquisition_digest(text)
+                TO mrml_admission_owner;
+            REVOKE ALL ON FUNCTION
+                mrml_authority.empirical_open_gate_replay(uuid,uuid)
+                FROM PUBLIC, mrml_reconciliation_service, mrml_runtime,
+                    mrml_issuer, mrml_admission_service;
+            GRANT EXECUTE ON FUNCTION
+                mrml_authority.empirical_open_gate_replay(uuid,uuid)
+                TO mrml_runtime, mrml_issuer, mrml_admission_service,
+                    mrml_reconciliation_service;
+            REVOKE ALL ON mrml_authority.empirical_native_projection_lineage
+                FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service,
+                    mrml_reconciliation_service;
+        END IF;
     END IF;
 END $$;
 

@@ -1197,7 +1197,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             "0.10",
             "10711",
             "expected",
-            None,
+            "finalized",
             "acknowledged",
             False,
             None,
@@ -1341,7 +1341,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             "0.10",
             "10711",
             "expected",
-            None,
+            "finalized-uncertain",
             "lost_response",
             False,
             None,
@@ -1353,7 +1353,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             "0.10",
             "10711",
             "rejected",
-            None,
+            "finalized-rejected",
             "acknowledged",
             True,
             None,
@@ -1365,7 +1365,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             "0.10",
             "10711",
             "abnormal",
-            "missing-position-stop",
+            "finalized-abnormal",
             "acknowledged",
             False,
             "missing-position-stop",
@@ -1413,7 +1413,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             "0.10",
             "10711",
             "unresolved",
-            "malformed-stop-number",
+            "finalized-unresolved",
             "acknowledged",
             False,
             "malformed-stop-number",
@@ -1612,7 +1612,7 @@ def test_empirical_postdispatch_reads_are_durable(
     rejected,
     protection_case,
 ):
-    owner, _, config, opening, _, _ = prepared
+    owner, url, config, opening, _, _ = prepared
     side = json.loads(opening.canonical_request)["side"]
     confirmation_stop = str(
         Decimal("10911") + Decimal(confirmation_stop) - Decimal("10711")
@@ -2061,6 +2061,286 @@ def test_empirical_postdispatch_reads_are_durable(
             FROM public.alembic_version
         """)
         )
+        atomic_finalizer = db.scalar(
+            text("""
+            SELECT version_num = '0034_empirical_open_atomic'
+            FROM public.alembic_version
+        """)
+        )
+    if atomic_finalizer:
+        with owner.begin() as db:
+            db.exec_driver_sql("ALTER ROLE mrml_reconciliation_service LOGIN")
+            db.exec_driver_sql(
+                f"GRANT CONNECT ON DATABASE {url.database} "
+                "TO mrml_reconciliation_service"
+            )
+        service = create_engine(
+            url.set(username="mrml_reconciliation_service")
+        )
+        protected = ProtectedOpenReconciliation(
+            service, action.scope, config.operators
+        )
+        try:
+            with pytest.raises(DBAPIError):
+                with service.begin() as db:
+                    db.execute(
+                        text("""
+                        SELECT mrml_acquisition_api.finalize_empirical_open(
+                            :attempt, :principal, :account
+                        )
+                    """),
+                        {
+                            "attempt": attempt,
+                            "principal": uuid4(),
+                            "account": config.account_id,
+                        },
+                    )
+            assert_denied(
+                service,
+                "INSERT INTO public.broker_assessments DEFAULT VALUES",
+            )
+            assert_denied(
+                service,
+                "INSERT INTO mrml_authority.empirical_native_projection_lineage "
+                "DEFAULT VALUES",
+            )
+            finalizing_modes = {
+                "finalized",
+                "finalized-uncertain",
+                "finalized-abnormal",
+                "finalized-rejected",
+                "finalized-unresolved",
+                "committed",
+                "aborted",
+                "interrupted",
+                "competing",
+            }
+            if commit_mode not in finalizing_modes:
+                with owner.connect() as db:
+                    assert db.scalar(
+                        text("""
+                        SELECT count(*) FROM
+                            mrml_authority.empirical_open_reconciliation_results
+                    """)
+                    ) == 0
+                    assert db.scalar(
+                        text("SELECT count(*) FROM public.broker_gate_transitions")
+                    ) == 0
+                return
+
+            if commit_mode in {"committed", "aborted"}:
+
+                def identify_finalizer_write(
+                    connection, cursor, statement, parameters, context, executemany
+                ):
+                    if "finalize_empirical_open" in statement:
+                        connection.info["finalizer_write"] = True
+
+                def lose_commit_acknowledgement(connection):
+                    if not connection.info.pop("finalizer_write", False):
+                        return
+                    if commit_mode == "committed":
+                        connection.connection.driver_connection.commit()
+                    raise OperationalError(
+                        None, None, OSError("synthetic reconciliation commit loss")
+                    )
+
+                event.listen(
+                    service, "before_cursor_execute", identify_finalizer_write
+                )
+                event.listen(service, "commit", lose_commit_acknowledgement)
+
+            if commit_mode == "interrupted":
+                with owner.begin() as db:
+                    db.exec_driver_sql("""
+                        CREATE FUNCTION public.fail_empirical_open_finalize()
+                        RETURNS trigger LANGUAGE plpgsql AS $$
+                        BEGIN
+                            RAISE EXCEPTION 'synthetic finalizer interruption';
+                        END;
+                        $$
+                    """)
+                    db.exec_driver_sql("""
+                        CREATE TRIGGER fail_empirical_open_finalize
+                        BEFORE INSERT ON
+                            mrml_authority.empirical_open_reconciliation_results
+                        FOR EACH ROW EXECUTE FUNCTION
+                            public.fail_empirical_open_finalize()
+                    """)
+
+            try:
+                if commit_mode == "competing":
+                    competitors = [
+                        protected,
+                        ProtectedOpenReconciliation(
+                            service, action.scope, config.operators
+                        ),
+                    ]
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        actual = list(
+                            pool.map(
+                                lambda worker: worker.reconcile_empirical_open(
+                                    attempt, peer
+                                ),
+                                competitors,
+                            )
+                        )
+                    assert actual == ["expected", "expected"]
+                elif commit_mode == "aborted":
+                    with pytest.raises(
+                        ReconciliationRefused, match="could not be verified"
+                    ):
+                        protected.reconcile_empirical_open(attempt, peer)
+                elif commit_mode == "interrupted":
+                    before = None
+                    with owner.connect() as db:
+                        before = (
+                            db.scalar(
+                                text("SELECT count(*) FROM public.broker_observations")
+                            ),
+                            db.scalar(
+                                text("SELECT count(*) FROM public.broker_assessments")
+                            ),
+                        )
+                    with pytest.raises(
+                        ReconciliationRefused, match="could not be verified"
+                    ):
+                        protected.reconcile_empirical_open(attempt, peer)
+                    with owner.connect() as db:
+                        assert (
+                            db.scalar(
+                                text("SELECT count(*) FROM public.broker_observations")
+                            ),
+                            db.scalar(
+                                text("SELECT count(*) FROM public.broker_assessments")
+                            ),
+                        ) == before
+                else:
+                    expected = {
+                        "finalized": "expected",
+                        "finalized-uncertain": "expected",
+                        "finalized-abnormal": "abnormal",
+                        "finalized-rejected": "rejected",
+                        "finalized-unresolved": "unresolved",
+                        "committed": "expected",
+                    }[commit_mode]
+                    assert protected.reconcile_empirical_open(attempt, peer) == expected
+
+                with owner.connect() as db:
+                    stored = db.execute(
+                        text("""
+                        SELECT result.outcome, result.deal_id, result.quantity,
+                            result.transition_id, result.assessment_id,
+                            result.acknowledgement_id,
+                            mrml_authority.native_hold_state(result.hold_id)
+                        FROM mrml_authority.empirical_open_reconciliation_results result
+                        WHERE result.attempt_id = :attempt
+                    """),
+                        {"attempt": attempt},
+                    ).one_or_none()
+                    if outcome == "unresolved" or commit_mode in {
+                        "aborted",
+                        "interrupted",
+                    }:
+                        assert stored is None
+                    else:
+                        assert stored is not None
+                        assert stored.outcome == outcome
+                        assert stored.hold_state == (
+                            "committed" if outcome == "expected" else "pending"
+                        )
+                        assert (stored.transition_id is not None) == (
+                            outcome == "expected"
+                        )
+                        if outcome == "expected" and commit_mode not in {
+                            "aborted",
+                            "interrupted",
+                        }:
+                            assert stored.quantity == Decimal("0.10")
+                            assert stored.assessment_id is not None
+                            if transport_outcome != "acknowledged":
+                                assert stored.acknowledgement_id is None
+                    assert db.scalar(
+                        text("SELECT count(*) FROM public.broker_gate_transitions")
+                    ) == (1 if outcome == "expected" else 0)
+                    assert db.scalar(
+                        text("SELECT count(*) FROM mrml_authority.dispatch_attempts")
+                    ) == 1
+                assert fixture.calls == [presentation.wire]
+
+                if outcome == "expected":
+                    with service.begin() as db:
+                        readback = db.scalar(
+                            text("""
+                            SELECT mrml_acquisition_api
+                                .read_empirical_open_finalization(
+                                    :attempt, :principal, :account
+                                )
+                        """),
+                            {
+                                "attempt": attempt,
+                                "principal": principal,
+                                "account": config.account_id,
+                            },
+                        )
+                    assert readback["close_predecessor"]["quantity"] == Decimal(
+                        "0.10"
+                    )
+                    assert readback["close_predecessor"]["stop_status"] == "available"
+                    runtime = create_engine(url.set(username="mrml_runtime"))
+                    try:
+                        with owner.connect() as db:
+                            evaluated_at = db.scalar(
+                                text("""
+                                SELECT evaluated_at
+                                FROM public.broker_assessments
+                                WHERE id = :assessment
+                            """),
+                                {"assessment": readback["assessment_id"]},
+                            )
+                        replayed = GateJournal(runtime).recover_gate(
+                            action.scope,
+                            at=evaluated_at + timedelta(seconds=1),
+                        )
+                        assert replayed.outstanding_claims == ()
+                        assert len(replayed.attributable_positions) == 1
+                        assert replayed.attributable_positions[0].deal_id == "booked-mini"
+                    finally:
+                        runtime.dispose()
+                    assert protected.reconcile_empirical_open(attempt, peer) == "expected"
+                    with owner.connect() as db:
+                        assert db.scalar(
+                            text("""
+                            SELECT count(*) FROM
+                                mrml_authority.empirical_open_reconciliation_results
+                        """)
+                        ) == 1
+            finally:
+                if commit_mode == "interrupted":
+                    with owner.begin() as db:
+                        db.exec_driver_sql("""
+                            DROP TRIGGER fail_empirical_open_finalize
+                            ON mrml_authority.empirical_open_reconciliation_results
+                        """)
+                        db.exec_driver_sql("""
+                            DROP FUNCTION public.fail_empirical_open_finalize()
+                        """)
+                if commit_mode in {"committed", "aborted"}:
+                    event.remove(service, "commit", lose_commit_acknowledgement)
+                    event.remove(
+                        service,
+                        "before_cursor_execute",
+                        identify_finalizer_write,
+                    )
+        finally:
+            service.dispose()
+            with owner.begin() as db:
+                db.exec_driver_sql("ALTER ROLE mrml_reconciliation_service NOLOGIN")
+                db.exec_driver_sql(
+                    f"REVOKE CONNECT ON DATABASE {url.database} "
+                    "FROM mrml_reconciliation_service"
+                )
+        return
     if native_foundation:
         service = create_engine(config.database_dsn)
         try:
