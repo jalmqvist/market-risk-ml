@@ -159,7 +159,8 @@ BEGIN
                             to_regprocedure('mrml_authority.empirical_projection_json(jsonb)'),
                             to_regprocedure('mrml_authority.empirical_projection_timestamp(timestamptz)'),
                             to_regprocedure('mrml_authority.empirical_observation_digest(uuid,uuid,uuid,text,text,text,timestamptz,timestamptz,timestamptz,text,text,integer,integer,jsonb)'),
-                            to_regprocedure('mrml_authority.bind_empirical_native_projection()')
+                            to_regprocedure('mrml_authority.bind_empirical_native_projection()'),
+                            to_regprocedure('public.mrml_check_broker_assessment_manifest()')
                         ), false)
                     )
             ) THEN
@@ -821,7 +822,23 @@ DO $$ BEGIN
             WHERE version_num = '0034_empirical_open_atomic'
         ) THEN
             GRANT USAGE ON SCHEMA mrml_authority
-                TO mrml_admission_owner, mrml_reconciliation_service;
+                TO mrml_admission_owner, mrml_reconciliation_service,
+                    mrml_runtime, mrml_issuer, mrml_admission_service;
+            ALTER FUNCTION
+                public.mrml_check_broker_assessment_manifest()
+                OWNER TO mrml_admission_owner;
+            ALTER FUNCTION
+                public.mrml_check_broker_assessment_manifest()
+                SECURITY DEFINER;
+            ALTER FUNCTION
+                public.mrml_check_broker_assessment_manifest()
+                SET search_path = pg_catalog, public, pg_temp;
+            REVOKE ALL ON FUNCTION
+                public.mrml_check_broker_assessment_manifest()
+                FROM PUBLIC;
+            GRANT EXECUTE ON FUNCTION
+                public.mrml_check_broker_assessment_manifest()
+                TO mrml_admission_owner;
             ALTER FUNCTION mrml_acquisition_api.finalize_empirical_open(
                 uuid,uuid,text
             ) OWNER TO mrml_admission_owner;

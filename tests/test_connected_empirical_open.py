@@ -2233,6 +2233,7 @@ def test_empirical_postdispatch_reads_are_durable(
                             result.transition_id, result.assessment_id,
                             result.acknowledgement_id,
                             mrml_authority.native_hold_state(result.hold_id)
+                                AS hold_state
                         FROM mrml_authority.empirical_open_reconciliation_results result
                         WHERE result.attempt_id = :attempt
                     """),
@@ -2283,9 +2284,9 @@ def test_empirical_postdispatch_reads_are_durable(
                                 "account": config.account_id,
                             },
                         )
-                    assert readback["close_predecessor"]["quantity"] == Decimal(
-                        "0.10"
-                    )
+                    assert Decimal(
+                        str(readback["close_predecessor"]["quantity"])
+                    ) == Decimal("0.10")
                     assert readback["close_predecessor"]["stop_status"] == "available"
                     runtime = create_engine(url.set(username="mrml_runtime"))
                     try:

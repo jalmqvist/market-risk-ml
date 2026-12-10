@@ -61,7 +61,7 @@ def upgrade() -> None:
             started_at timestamptz, ended_at timestamptz,
             collection_status text, target_deal_id text, member_count integer,
             schema_version integer, payload jsonb
-        ) RETURNS text LANGUAGE sql IMMUTABLE STRICT
+        ) RETURNS text LANGUAGE sql IMMUTABLE
         SET search_path = pg_catalog, pg_temp AS $$
             SELECT mrml_authority.acquisition_digest(
                 mrml_authority.empirical_projection_json(jsonb_build_object(
@@ -151,7 +151,13 @@ def upgrade() -> None:
                         NEW.member_count, NEW.schema_version, NEW.payload
                     );
                     IF linked.projection_sha256 <> expected OR
-                        linked.intent_id IS DISTINCT FROM NEW.intent_id OR
+                        (
+                            linked.intent_id IS DISTINCT FROM NEW.intent_id
+                            AND NOT (
+                                linked.projection_role IN ('positions', 'orders')
+                                AND NEW.intent_id IS NULL
+                            )
+                        ) OR
                         linked.projection_kind IS DISTINCT FROM NEW.kind OR
                         linked.attempt_id IS NULL THEN
                         RAISE EXCEPTION 'Empirical observation lineage mismatch';
@@ -392,9 +398,11 @@ def upgrade() -> None:
                     OR mrml_authority.native_hold_state(result_row.hold_id)
                         <> 'committed'
                     OR position_document->>'direction' IS DISTINCT FROM
-                        ((source->>'document')::jsonb->'action'->>'side')
+                        (((source->>'document')::jsonb
+                            ->'action'->>'canonical')::jsonb->>'side')
                     OR position_document->>'epic' IS DISTINCT FROM
-                        ((source->>'document')::jsonb->'action'->>'instrument')
+                        (((source->>'document')::jsonb
+                            ->'action'->>'canonical')::jsonb->>'instrument')
                     OR NULLIF(position_document->>'size', 'null')::numeric
                         IS DISTINCT FROM result_row.quantity
                     OR position_document->'booked_terms'->'stop_level'->>'status'
@@ -403,8 +411,9 @@ def upgrade() -> None:
                         IS DISTINCT FROM confirmation_document->'stop_level'
                     OR position_document->'booked_terms'->'limit_level'->>'status'
                         IS DISTINCT FROM 'missing'
-                    OR confirmation_document->'limit_level' IS DISTINCT FROM
-                        'null'::jsonb
+                    OR coalesce(
+                        confirmation_document->'limit_level', 'null'::jsonb
+                    ) IS DISTINCT FROM 'null'::jsonb
                     OR NOT EXISTS (
                         SELECT FROM mrml_authority.empirical_native_projection_lineage line
                         WHERE line.attempt_id = wanted_attempt
@@ -431,7 +440,7 @@ def upgrade() -> None:
                                     AND line.projection_id = observation.id
                             )
                     ) THEN
-                    RAISE EXCEPTION 'Empirical successor gate readback mismatch';
+                        RAISE EXCEPTION 'Empirical successor gate readback mismatch';
                 END IF;
             ELSE
                 expected_transition := false;
@@ -474,8 +483,8 @@ def upgrade() -> None:
                     THEN jsonb_build_object(
                         'deal_id', result_row.deal_id,
                         'quantity', result_row.quantity,
-                        'instrument', ((source->>'document')::jsonb
-                            ->'action'->>'instrument'),
+                        'instrument', (((source->>'document')::jsonb
+                            ->'action'->>'canonical')::jsonb->>'instrument'),
                         'side', position_document->>'direction',
                         'stop_level', position_document
                             ->'booked_terms'->'stop_level'->'value',
@@ -1133,6 +1142,20 @@ def upgrade() -> None:
                     mrml_authority.bind_empirical_native_projection()
                     OWNER TO mrml_admission_owner;
                 ALTER FUNCTION
+                    public.mrml_check_broker_assessment_manifest()
+                    OWNER TO mrml_admission_owner;
+                ALTER FUNCTION
+                    public.mrml_check_broker_assessment_manifest()
+                    SECURITY DEFINER;
+                ALTER FUNCTION
+                    public.mrml_check_broker_assessment_manifest()
+                    SET search_path = pg_catalog, public, pg_temp;
+                REVOKE ALL ON FUNCTION
+                    public.mrml_check_broker_assessment_manifest() FROM PUBLIC;
+                GRANT EXECUTE ON FUNCTION
+                    public.mrml_check_broker_assessment_manifest()
+                    TO mrml_admission_owner;
+                ALTER FUNCTION
                     mrml_acquisition_api.finalize_empirical_open(uuid,uuid,text)
                     OWNER TO mrml_admission_owner;
                 ALTER FUNCTION
@@ -1196,11 +1219,13 @@ def upgrade() -> None:
                     TO mrml_reconciliation_service;
             END IF;
             IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'mrml_runtime') THEN
+                GRANT USAGE ON SCHEMA mrml_authority TO mrml_runtime;
                 GRANT EXECUTE ON FUNCTION
                     mrml_authority.empirical_open_gate_replay(uuid,uuid)
                     TO mrml_runtime;
             END IF;
             IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'mrml_issuer') THEN
+                GRANT USAGE ON SCHEMA mrml_authority TO mrml_issuer;
                 GRANT EXECUTE ON FUNCTION
                     mrml_authority.empirical_open_gate_replay(uuid,uuid)
                     TO mrml_issuer;
@@ -1208,6 +1233,7 @@ def upgrade() -> None:
             IF EXISTS (
                 SELECT FROM pg_roles WHERE rolname = 'mrml_admission_service'
             ) THEN
+                GRANT USAGE ON SCHEMA mrml_authority TO mrml_admission_service;
                 GRANT EXECUTE ON FUNCTION
                     mrml_authority.empirical_open_gate_replay(uuid,uuid)
                     TO mrml_admission_service;
