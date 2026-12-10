@@ -41,7 +41,7 @@ def upgrade() -> None:
         $$;
         CREATE FUNCTION mrml_authority.empirical_projection_timestamp(
             value timestamptz
-        ) RETURNS text LANGUAGE sql IMMUTABLE STRICT
+        ) RETURNS text LANGUAGE sql IMMUTABLE
         SET search_path = pg_catalog, pg_temp AS $$
             SELECT to_char(value AT TIME ZONE 'UTC',
                     'YYYY-MM-DD"T"HH24:MI:SS')
@@ -334,7 +334,8 @@ def upgrade() -> None:
                 FROM jsonb_array_elements(source->'observations') AS item
                 WHERE (item->>'canonical')::jsonb->>'last_kind' = 'session';
                 SELECT position INTO STRICT position_document
-                FROM jsonb_array_elements(inventory_document->'positions') AS position
+                FROM jsonb_array_elements(inventory_document->'positions')
+                    AS positions(position)
                 WHERE position->>'deal_id' = result_row.deal_id;
                 SELECT count(*) INTO projection_count
                 FROM mrml_authority.empirical_native_projection_lineage line
@@ -656,7 +657,9 @@ def upgrade() -> None:
                     = 'ACCEPTED';
             SELECT item INTO STRICT inventory_record
             FROM jsonb_array_elements(source->'observations') item
-            WHERE (item->>'canonical')::jsonb->>'last_kind' = 'working_orders';
+            WHERE (item->>'canonical')::jsonb->>'last_kind' = 'session'
+                AND ((item->>'canonical')::jsonb->'value')
+                    ?& ARRAY['positions', 'working_orders'];
             confirmation_source_id := (confirmation_record->>'id')::uuid;
             inventory_source_id := (inventory_record->>'id')::uuid;
             confirmation_source_sha := confirmation_record->>'digest';
@@ -705,8 +708,8 @@ def upgrade() -> None:
                     THEN NULL
                     ELSE (
                         SELECT jsonb_agg(jsonb_build_object(
-                            'deal_id', affected->'deal_id',
-                            'effect', affected->'status'
+                            'deal_id', affected.value->'deal_id',
+                            'effect', affected.value->'status'
                         ) ORDER BY affected.ordinality)
                         FROM jsonb_array_elements(
                             confirmation->'affected_deals'
@@ -730,27 +733,27 @@ def upgrade() -> None:
                 'raw_date', confirmation->'raw_date'
             ) INTO confirmation_payload;
             SELECT coalesce(jsonb_agg(jsonb_build_object(
-                'deal_id', position->'deal_id',
-                'instrument', position->'epic',
-                'side', position->'direction',
-                'quantity', NULLIF(position->>'size', 'null')::numeric,
-                'reference', position->'deal_reference',
-                'status', position->'status',
-                'open_level', NULLIF(position->>'open_level', 'null')::numeric,
-                'created_date', position->'created_date',
-                'created_date_utc', position->'created_date_utc',
+                'deal_id', position.value->'deal_id',
+                'instrument', position.value->'epic',
+                'side', position.value->'direction',
+                'quantity', NULLIF(position.value->>'size', 'null')::numeric,
+                'reference', position.value->'deal_reference',
+                'status', position.value->'status',
+                'open_level', NULLIF(position.value->>'open_level', 'null')::numeric,
+                'created_date', position.value->'created_date',
+                'created_date_utc', position.value->'created_date_utc',
                 'stop_level', CASE
-                    WHEN position->'booked_terms'->'stop_level'->>'status'
+                    WHEN position.value->'booked_terms'->'stop_level'->>'status'
                         = 'available'
                     THEN NULLIF(
-                        position->'booked_terms'->'stop_level'->>'value',
+                        position.value->'booked_terms'->'stop_level'->>'value',
                         'null'
                     )::numeric ELSE NULL END,
                 'limit_level', CASE
-                    WHEN position->'booked_terms'->'limit_level'->>'status'
+                    WHEN position.value->'booked_terms'->'limit_level'->>'status'
                         = 'available'
                     THEN NULLIF(
-                        position->'booked_terms'->'limit_level'->>'value',
+                        position.value->'booked_terms'->'limit_level'->>'value',
                         'null'
                     )::numeric ELSE NULL END
             ) ORDER BY position.ordinality), '[]'::jsonb)
@@ -758,18 +761,20 @@ def upgrade() -> None:
             FROM jsonb_array_elements(exposure->'positions')
                 WITH ORDINALITY AS position(value, ordinality);
             SELECT coalesce(jsonb_agg(jsonb_build_object(
-                'deal_id', order_row->'deal_id',
-                'instrument', order_row->'epic',
-                'reference', order_row->'deal_reference',
-                'side', order_row->'direction',
-                'quantity', NULLIF(order_row->>'size', 'null')::numeric,
-                'status', order_row->'status',
-                'order_type', order_row->'order_type',
-                'time_in_force', order_row->'time_in_force',
-                'order_level', NULLIF(order_row->>'order_level', 'null')::numeric,
-                'created_date', order_row->'created_date',
-                'created_date_utc', order_row->'created_date_utc',
-                'good_till_date', order_row->'good_till_date'
+                'deal_id', order_row.value->'deal_id',
+                'instrument', order_row.value->'epic',
+                'reference', order_row.value->'deal_reference',
+                'side', order_row.value->'direction',
+                'quantity', NULLIF(order_row.value->>'size', 'null')::numeric,
+                'status', order_row.value->'status',
+                'order_type', order_row.value->'order_type',
+                'time_in_force', order_row.value->'time_in_force',
+                'order_level', NULLIF(
+                    order_row.value->>'order_level', 'null'
+                )::numeric,
+                'created_date', order_row.value->'created_date',
+                'created_date_utc', order_row.value->'created_date_utc',
+                'good_till_date', order_row.value->'good_till_date'
             ) ORDER BY order_row.ordinality), '[]'::jsonb)
             INTO orders_payload
             FROM jsonb_array_elements(exposure->'working_orders')
