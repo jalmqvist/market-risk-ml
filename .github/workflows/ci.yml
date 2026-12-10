@@ -2,13 +2,34 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  workflow_dispatch:
+    inputs:
+      verification:
+        description: Verification to run at the selected branch or tag
+        type: choice
+        required: true
+        default: postgres
+        options: [postgres, full]
+
+# Only PR runs supersede each other. Preserve independent manual and main runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
 
 permissions:
   contents: read
 
 jobs:
   test:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'manual test' || 'test' }}
+    if: github.event_name != 'workflow_dispatch' || inputs.verification == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,10 +41,16 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy src
-      - run: pytest
-      - run: pytest -m parity
+      - name: Draft smoke tests
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft
+        run: pytest tests/test_config.py tests/test_mpml_binding.py tests/test_replay_parity.py -m 'not parity'
+      - name: Default test suite
+        if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+        run: pytest
 
   postgres:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'manual postgres' || 'postgres' }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -44,12 +71,23 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: python -m pip install -r requirements-dev.txt
-      - run: pytest
+      - name: PostgreSQL tests
+        run: |
+          if [[ "$FOCUSED_POSTGRES" == true ]]; then
+            pytest tests/test_postgres_roles.py tests/test_market_data_storage.py -k 'test_provisioned_runtime_and_issuer or test_postgres_'
+          else
+            pytest
+          fi
         env:
-          MRML_TEST_POSTGRES_URL: postgresql+psycopg://postgres@localhost:${{ job.services.postgres.ports[5432] }}/postgres
-          MRML_TEST_ROLE_ADMIN_URL: postgresql+psycopg://postgres@localhost:${{ job.services.postgres.ports[5432] }}/postgres
+          FOCUSED_POSTGRES: ${{ github.event_name == 'workflow_dispatch' && inputs.verification == 'postgres' }}
+          MRML_TEST_POSTGRES_URL: postgresql+psycopg://postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres
+          MRML_TEST_ROLE_ADMIN_URL: postgresql+psycopg://postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres
 
   mpml-runtime:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'manual mpml-runtime' || 'mpml-runtime' }}
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.draft == false) &&
+      (github.event_name != 'workflow_dispatch' || inputs.verification == 'full')
     runs-on: ubuntu-latest
     env:
       MPML_ROOT: /tmp/market-phase-ml
@@ -75,7 +113,34 @@ jobs:
         run: |
           pytest tests/test_mpml_runtime_integration.py -m parity -rs -v \
             | tee /tmp/integration.log
-          if grep -q SKIPPED /tmp/integration.log; then
+          if grep -Eq 'SKIPPED|[1-9][0-9]* skipped' /tmp/integration.log; then
             echo "real MPML tests were skipped"; exit 1
           fi
       - run: pytest tests/test_mpml_binding.py -v
+
+  acceptance:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'manual full verification' || 'acceptance' }}
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.verification == 'full')
+    needs: [test, postgres, mpml-runtime]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all acceptance jobs to pass for this revision
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          TEST_RESULT: ${{ needs.test.result }}
+          POSTGRES_RESULT: ${{ needs.postgres.result }}
+          MPML_RESULT: ${{ needs.mpml-runtime.result }}
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+        run: |
+          {
+            printf 'Candidate head: `%s`\n\nTested revision: `%s`\n\n' "$CANDIDATE_SHA" "$GITHUB_SHA"
+            printf 'test: %s\n\npostgres: %s\n\nmpml-runtime: %s\n' "$TEST_RESULT" "$POSTGRES_RESULT" "$MPML_RESULT"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$DRAFT" == true ]]; then
+            echo "::error::Draft CI ran development checks only. Acceptance requires a ready PR."
+            exit 1
+          fi
+          if [[ "$TEST_RESULT" != success || "$POSTGRES_RESULT" != success || "$MPML_RESULT" != success ]]; then
+            echo "::error::Acceptance requires all three verification jobs to pass in this run."
+            exit 1
+          fi
