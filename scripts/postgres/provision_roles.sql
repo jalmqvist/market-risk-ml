@@ -623,6 +623,8 @@ DO $$ BEGIN
         ) ON public.broker_gate_transitions TO mrml_admission_owner;
         GRANT SELECT ON public.broker_observations, public.broker_assessments
             TO mrml_admission_owner;
+        GRANT SELECT ON public.broker_assessment_inputs
+            TO mrml_admission_owner;
         GRANT SELECT (id, scope_id, revision, reason, assessment_id,
             positions_id, orders_id, decided_at) ON public.broker_gate_transitions
             TO mrml_admission_owner;
@@ -638,11 +640,20 @@ DO $$ BEGIN
                 uuid,uuid,text,text,text,uuid,integer,uuid,uuid,uuid,uuid,uuid,
                 timestamptz,timestamptz,jsonb,jsonb
             ),
-            mrml_acquisition_api.record_empirical_open_attribution(
-                uuid,uuid,text,text,text
-            ),
             mrml_acquisition_api.read_empirical_open_reconciliation(uuid,uuid,text)
             TO mrml_admission_service;
+        DO $empirical_attribution$
+        BEGIN
+            IF to_regprocedure(
+                'mrml_acquisition_api.record_empirical_open_attribution(uuid,uuid,text,text,text)'
+            ) IS NOT NULL THEN
+                EXECUTE
+                    'GRANT EXECUTE ON FUNCTION '
+                    'mrml_acquisition_api.record_empirical_open_attribution('
+                    'uuid,uuid,text,text,text) TO mrml_admission_service';
+            END IF;
+        END;
+        $empirical_attribution$;
         ALTER FUNCTION
             mrml_acquisition_api.empirical_reconciliation_scope_allowed(uuid)
             OWNER TO mrml_admission_owner;
@@ -661,12 +672,36 @@ DO $$ BEGIN
             uuid,uuid,text,text,text,uuid,integer,uuid,uuid,uuid,uuid,uuid,
             timestamptz,timestamptz,jsonb,jsonb
         ) OWNER TO mrml_admission_owner;
-        ALTER FUNCTION mrml_acquisition_api.record_empirical_open_attribution(
-            uuid,uuid,text,text,text
-        ) OWNER TO mrml_admission_owner;
+        DO $empirical_attribution$
+        BEGIN
+            IF to_regprocedure(
+                'mrml_acquisition_api.record_empirical_open_attribution(uuid,uuid,text,text,text)'
+            ) IS NOT NULL THEN
+                EXECUTE
+                    'ALTER FUNCTION '
+                    'mrml_acquisition_api.record_empirical_open_attribution('
+                    'uuid,uuid,text,text,text) OWNER TO mrml_admission_owner';
+            END IF;
+        END;
+        $empirical_attribution$;
         ALTER FUNCTION mrml_acquisition_api.read_empirical_open_reconciliation(
             uuid,uuid,text
         ) OWNER TO mrml_admission_owner;
+        DO $empirical_input_binding$
+        BEGIN
+            IF to_regprocedure(
+                'mrml_authority.bind_empirical_reconciliation_inputs()'
+            ) IS NOT NULL THEN
+                EXECUTE
+                    'ALTER FUNCTION '
+                    'mrml_authority.bind_empirical_reconciliation_inputs() '
+                    'OWNER TO mrml_admission_owner';
+            END IF;
+        END;
+        $empirical_input_binding$;
+        ALTER FUNCTION
+            mrml_authority.bind_empirical_open_reconciliation_result()
+            OWNER TO mrml_admission_owner;
     END IF;
 END $$;
 

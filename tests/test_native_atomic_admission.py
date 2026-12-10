@@ -738,32 +738,38 @@ def test_scoped_api_denials_and_backing_privileges(rehearsal):
                 """)
             ).all()
             assert sorted(owned_routines) == sorted(
-                f"mrml_acquisition_api.{name}"
-                for name in (
-                    "resolve_intent",
-                    "record_capture",
-                    "resolve_native_intent",
-                    "record_native_capture",
-                    "native_open_inputs",
-                    "write_native_open",
-                    "read_native_open",
-                    "establish_native_hold",
-                    "inspect_native_hold",
-                    "recover_native_hold",
-                    "establish_empirical_hold",
-                    "write_empirical_open",
-                    "inspect_empirical_hold",
-                    "empirical_dispatch_phase",
-                    "empirical_reconciliation_snapshot",
-                    "record_empirical_reconciliation_observation",
-                    "reserve_empirical_reconciliation_read",
-                    "empirical_reconciliation_context",
-                    "empirical_reconciliation_scope_allowed",
-                    "lock_empirical_reconciliation_scope",
-                    "read_empirical_open_reconciliation",
-                    "record_empirical_open_reconciliation",
-                    "record_empirical_open_attribution",
-                )
+                [
+                    f"mrml_acquisition_api.{name}"
+                    for name in (
+                        "resolve_intent",
+                        "record_capture",
+                        "resolve_native_intent",
+                        "record_native_capture",
+                        "native_open_inputs",
+                        "write_native_open",
+                        "read_native_open",
+                        "establish_native_hold",
+                        "inspect_native_hold",
+                        "recover_native_hold",
+                        "establish_empirical_hold",
+                        "write_empirical_open",
+                        "inspect_empirical_hold",
+                        "empirical_dispatch_phase",
+                        "empirical_reconciliation_snapshot",
+                        "record_empirical_reconciliation_observation",
+                        "reserve_empirical_reconciliation_read",
+                        "empirical_reconciliation_context",
+                        "empirical_reconciliation_scope_allowed",
+                        "lock_empirical_reconciliation_scope",
+                        "read_empirical_open_reconciliation",
+                        "record_empirical_open_reconciliation",
+                        "record_empirical_open_attribution",
+                    )
+                ]
+                + [
+                    "mrml_authority.bind_empirical_reconciliation_inputs",
+                    "mrml_authority.bind_empirical_open_reconciliation_result",
+                ]
             )
             assert not conn.scalar(
                 text("""

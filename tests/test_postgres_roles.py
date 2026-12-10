@@ -65,6 +65,124 @@ def provision(owner):
         connection.connection.driver_connection.execute(sql)
 
 
+def test_empirical_reconciliation_provisioning_tracks_revision(isolated_db):
+    owner, _, config = isolated_db
+    attribution = "mrml_acquisition_api.record_empirical_open_attribution"
+    input_binding = "mrml_authority.bind_empirical_reconciliation_inputs"
+    result_binding = "mrml_authority.bind_empirical_open_reconciliation_result"
+    expected_functions = {attribution, input_binding, result_binding}
+    input_trigger = "bind_empirical_reconciliation_inputs"
+    result_trigger = "bind_empirical_open_reconciliation_result"
+    for revision, present in (
+        ("0030_empirical_recon_service", {result_binding}),
+        (
+            "0031_empirical_recon_readback",
+            {result_binding, input_binding},
+        ),
+        (
+            "0032_empirical_recon_uncertain",
+            {
+                attribution,
+                input_binding,
+                result_binding,
+            },
+        ),
+        ("head", set(expected_functions)),
+    ):
+        command.upgrade(config, revision)
+        provision(owner)
+        provision(owner)
+        with owner.connect() as connection:
+            actual = set(
+                connection.scalars(
+                    text("""
+                    SELECT n.nspname || '.' || p.proname
+                    FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE p.oid = ANY(ARRAY[
+                        to_regprocedure(
+                            'mrml_acquisition_api.record_empirical_open_attribution('
+                            'uuid,uuid,text,text,text)'
+                        ),
+                        to_regprocedure(
+                            'mrml_authority.bind_empirical_reconciliation_inputs()'
+                        ),
+                        to_regprocedure(
+                            'mrml_authority.bind_empirical_open_reconciliation_result()'
+                        )
+                    ]::oid[])
+                """)
+                ).all()
+            )
+            owners = {
+                f"{row[0]}": row[1]
+                for row in connection.execute(
+                    text("""
+                    SELECT n.nspname || '.' || p.proname,
+                        pg_get_userbyid(p.proowner)
+                    FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE p.oid = ANY(ARRAY[
+                        to_regprocedure(
+                            'mrml_acquisition_api.record_empirical_open_attribution('
+                            'uuid,uuid,text,text,text)'
+                        ),
+                        to_regprocedure(
+                            'mrml_authority.bind_empirical_reconciliation_inputs()'
+                        ),
+                        to_regprocedure(
+                            'mrml_authority.bind_empirical_open_reconciliation_result()'
+                        )
+                    ]::oid[])
+                """)
+                ).all()
+            }
+            attr_executable = connection.scalar(
+                text("""
+                SELECT coalesce(has_function_privilege(
+                    'mrml_admission_service',
+                    to_regprocedure(
+                        'mrml_acquisition_api.record_empirical_open_attribution('
+                        'uuid,uuid,text,text,text)'
+                    ),
+                    'EXECUTE'
+                ), false)
+            """)
+            )
+            triggers = set(
+                connection.scalars(
+                    text("""
+                    SELECT t.tgname
+                    FROM pg_trigger t
+                    WHERE NOT t.tgisinternal
+                        AND t.tgfoid = ANY(ARRAY[
+                            to_regprocedure(
+                                'mrml_authority.bind_empirical_reconciliation_inputs()'
+                            ),
+                            to_regprocedure(
+                                'mrml_authority.bind_empirical_open_reconciliation_result()'
+                            )
+                        ]::oid[])
+                """)
+                ).all()
+            )
+        assert actual == present
+        assert set(owners) == present
+        assert (
+            set(owners.values()) == {"mrml_admission_owner"}
+            if present
+            else not owners
+        )
+        assert attr_executable == (
+            attribution in present
+        )
+        assert triggers == (
+            {result_trigger, input_trigger}
+            if input_binding in present
+            else {result_trigger}
+        )
+
+
 def assert_denied(engine, statement, *, code="42501"):
     with engine.connect() as connection, pytest.raises(DBAPIError) as error:
         # Autocommit lets CREATE DATABASE reach its authorization check.

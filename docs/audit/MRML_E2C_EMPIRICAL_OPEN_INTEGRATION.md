@@ -454,6 +454,92 @@ strengthens R6–R7; independent CLOSE acquisition, eligibility, admission,
 dispatch, fresh CLOSE evidence, broker requests, and deployment changes remain
 explicit non-goals.
 
+### 65D.4B exact evidence authority correction (incomplete)
+
+The trusted source boundary remains the existing protected native acquisition
+path and its immutable canonical admission and reconciliation documents,
+receipt IDs, physical request/receipt timing and digests. These retained records
+are the only durable source from which a connected empirical reconciliation may
+claim factual support. The downstream provider-neutral journal is currently
+materialized by Python in
+`replay_empirical_gate_evidence()` and then written through the
+`mrml_admission_service` login. PostgreSQL verifies row scope, identities,
+foreign keys, assessment labels and manifest membership, but does not compare
+the journal payloads/digests to those retained native documents or independently
+derive the assessment result.
+
+F18 is therefore **not closed**. A caller holding only the restricted service
+database login can directly insert structurally valid but fabricated
+`broker_observations`, `broker_assessments` and `broker_assessment_inputs`,
+then call the protected reconciliation writer with their IDs. The writer and
+its triggers currently treat those journal rows as sufficient evidence for a
+successor and hold resolution. Direct INSERT denial on the private result table
+does not prevent that path. The current connected substitution cases use
+missing/random IDs; they do not prove refusal for existing identities with
+altered confirmation/inventory contents, inputs, assessment status, attribution,
+predecessor binding, or another account's observations. Runtime and issuer
+journal writes also require explicit testing as potential sources for an
+empirical predecessor. Python replay is not enforced at the database boundary.
+
+The current trusted computing boundary ends at the retained, immutable native
+evidence. The restricted database service login and all caller-supplied
+provider-neutral journal rows must be considered untrusted; their database
+identity and RLS scope do not establish that the facts came from the retained
+source. Closing F18 requires one of these reviewed architectures:
+
+1. Revoke service INSERT on `execution_accounts` and the three broker journal
+   tables, then replace caller-supplied journal writes with a database-owned,
+   versioned projection API that takes only the exact attempt/principal/account,
+   reads its immutable native source itself, constructs the journal rows and
+   input manifest, and computes the assessment predicate from those rows.
+   The database checks should be limited to deterministic source bindings and
+   gate predicates; any Python-only evaluator results must not be represented
+   as independently verified by SQL.
+2. Introduce a separately trusted reconciliation attestor with signing
+   material inaccessible to the service login. The attestation must cover the
+   exact source digests, deterministic projection, assessment inputs/results,
+   predecessor and outcome; a protected database verifier must reject missing,
+   invalid, replayed or cross-scope attestations. No signer interface may accept
+   arbitrary SQL-caller payloads.
+3. Stop using generic broker journal rows as the empirical authority
+   predecessor and make the successor gate consume a native-evidence-backed
+   reconciliation record whose lineage and minimal gate predicates are checked
+   within the protected database boundary.
+
+Revoking table INSERT alone, moving arbitrary payload acceptance into another
+`SECURITY DEFINER` wrapper, deterministic IDs, caller-generated digests,
+foreign keys, RLS or assessment labels alone are insufficient. The current
+repository has no database-owned native-to-provider-neutral projection, no
+cryptographic attestation/verifier boundary, and no separate trusted writer
+credential. Implementing any of these requires a focused design increment;
+the mandatory fabricated-evidence, exact-valid-identity, altered-payload,
+assessment/input substitution, attribution/predecessor and cross-account
+refusal tests are not implemented or executed here. The expected acknowledged
+and uncertain-transport paths are not re-certified as source-bound until those
+tests pass.
+
+F29 provisioning is corrected independently: the shared 0030–0032 provisioning
+block now guards the 0032-only attribution function grant and owner assignment
+by function existence, assigns the existing reconciliation-result trigger
+function to `mrml_admission_owner` from revision 0030 onward, and assigns the
+0031 input-binding trigger function only after it exists. The owner receives
+the required SELECT on assessment inputs. A PostgreSQL regression now provisions
+and reprovisions at 0030, 0031, 0032 and head, checking function presence,
+owners, service execution grant and installed trigger inventory. This test is
+implemented but not executed: the current environment has no `pytest`, Ruff or
+disposable `MRML_TEST_ROLE_ADMIN_URL`. Run it with the role-provisioning suite:
+
+```sh
+MRML_TEST_ROLE_ADMIN_URL=postgresql+psycopg://<role-admin>@<host>:<port>/<database> \
+  pytest -q tests/test_postgres_roles.py::test_empirical_reconciliation_provisioning_tracks_revision
+```
+
+The independently required PostgreSQL adversarial and privilege-dependency
+suite remains unexecuted and incomplete while F18 is open. The 65D.3 accepted
+baseline remains `ed66988ff0f1c8ecd046907b3fcf8bb5a9efb791`; its L7I/L7D2/L7K
+counts remain separate selected runs, not a single suite. There are no broker
+requests, orders, deployment changes, CLOSE work or merge in this checkpoint.
+
 ### 65D.3 PostgreSQL integration corrections (in progress)
 
 Maintainer L6 verification confirms migration `0030` installs and both F16
