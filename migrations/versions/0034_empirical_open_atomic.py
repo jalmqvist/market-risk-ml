@@ -326,12 +326,12 @@ def upgrade() -> None:
                         AND event.marker_snapshot_sha256 =
                             result_row.source_sha256
                 );
-                IF projection_count <> CASE
+                IF projection_count <> (CASE
                         WHEN result_row.acknowledgement_id IS NULL THEN 4
-                        ELSE 5 END
-                    OR transaction_count <> CASE
+                        ELSE 5 END)
+                    OR transaction_count <> (CASE
                         WHEN result_row.acknowledgement_id IS NULL THEN 1
-                        ELSE 2 END
+                        ELSE 2 END)
                     OR assessment_count <> 1
                     OR input_count <> transaction_count
                     OR NOT expected_transition OR NOT expected_event
@@ -406,7 +406,7 @@ def upgrade() -> None:
                     THEN jsonb_build_object(
                         'deal_id', result_row.deal_id,
                         'quantity', result_row.quantity,
-                        'side', (source->'document'::text::jsonb
+                        'side', ((source->>'document')::jsonb
                             ->'action'->>'side'),
                         'successor_revision', result_row.successor_revision
                     )
@@ -798,9 +798,13 @@ def upgrade() -> None:
             SELECT coalesce(jsonb_agg(item ORDER BY item), '[]'::jsonb)
             INTO evidence_ids
             FROM unnest(
-                CASE WHEN has_ack THEN
-                    ARRAY[ack_original, confirmation_receipt::text]
-                ELSE ARRAY[confirmation_receipt::text] END
+                CASE WHEN has_ack THEN ARRAY[
+                    ack_original, confirmation_receipt::text,
+                    positions_receipt::text, orders_receipt::text
+                ] ELSE ARRAY[
+                    confirmation_receipt::text, positions_receipt::text,
+                    orders_receipt::text
+                ] END
             ) item;
             SELECT jsonb_build_object(
                 'id', assessment_id, 'scope_id', scope, 'intent_id', intent,
