@@ -309,9 +309,9 @@ the connected synthetic OPEN reaches independently verified attribution. The
 previous paragraph's claimed structural CLOSE eligibility is not established:
 the test reused historical exposure after replacing its timestamps and IDs.
 That fabricated-freshness path has been removed. Empirical structural CLOSE
-evaluation now refuses until PR #66 supplies independently acquired, protected
-current exposure and verifies ordinary non-guaranteed protection. This does
-not implement CLOSE admission or dispatch.
+evaluation now refuses until a separately authorized CLOSE workstream supplies
+independently acquired, protected current exposure and verifies ordinary
+non-guaranteed protection. This does not implement CLOSE admission or dispatch.
 
 The provider-neutral positions and working-orders projections now use the
 physical request and receipt times for their collection intervals, matching
@@ -373,8 +373,8 @@ verification.
 65D.3 is limited to expected acknowledged synthetic OPEN reconciliation and
 F11–F12. Definitive rejection and uncertain transport extensions are deferred
 to 65D.4. Independent fresh protected CLOSE acquisition, CLOSE eligibility
-with that evidence, CLOSE admission, and CLOSE dispatch are non-goals and
-remain PR #66 prerequisites. The frozen empirical policy, one-shot guarantee,
+with that evidence, CLOSE admission, and CLOSE dispatch are non-goals for this
+PR #65 checkpoint. The frozen empirical policy, one-shot guarantee,
 rolling read budget, operational barriers, and permanent no-second-OPEN rule
 remain unchanged. No broker requests or deployment changes were made.
 
@@ -548,29 +548,59 @@ It separates the private native-backed result from the provider-neutral
 journal's analytical/replay role, preserves the existing single account gate
 and required assessment foreign keys with database-generated source-bound
 projections, specifies the expected/uncertain/abnormal/rejected outcomes and
-atomic hold/transition handling, and defines PR #66's structural predecessor
-without implementing CLOSE.
+atomic hold/transition handling, and defines the structural predecessor for a
+separately authorized CLOSE workstream without implementing CLOSE.
 
-The proposal also identifies a necessary trust-boundary extension: today the
-same `mrml_admission_service` can invoke the caller-payload native observation
-writer and the reconciliation writer, so PostgreSQL cannot distinguish the
-trusted collection process from direct SQL using that login. To meet the
-stated direct-SQL adversary without a cryptographic attestor, the design
-requires a narrowly scoped native collector identity that can persist retained
-source reads but cannot finalize results, transitions, or holds; the
-reconciliation login must not be able to create new source reads. This
-credential split and its deployment feasibility require independent review.
-The database still does not claim to prove broker authorship; that remains the
-existing trusted native acquisition process boundary.
+The initial 65D.4C draft proposed another native-collector identity; that
+proposal is superseded by the final refinement below. The source-writing
+collector remains `mrml_admission_service`, while only finalization moves to
+the new restricted reconciliation identity.
+
+The initial draft also noted that the same `mrml_admission_service` can invoke
+the caller-payload native observation writer and the reconciliation writer,
+so PostgreSQL cannot distinguish the trusted collection process from direct
+SQL using that login. This is addressed for the direct reconciliation-login
+threat by separating finalizer credentials; the admission credential/process
+continues to be an explicitly trusted collector boundary. The database still
+does not claim to prove broker authorship or protect against collector
+compromise.
 
 No authority-changing migration was made. Alternative 1 is retained only as a
 reviewed fallback with the same no-payload source-derived writer and least-
-privilege requirements. F18 remains open until the design is approved, the
-native-source boundary is enforceable, and the adversarial database tests pass.
+privilege requirements. F18 remains open until the credential boundary is
+implemented and the adversarial database tests pass.
 The prior F29 revision-specific provisioning correction and its tests are
 preserved. No further F29 provisioning defect was identified in this design
 checkpoint; its PostgreSQL reprovisioning regression remains unexecuted.
 No broker requests, orders, deployment changes, CLOSE work or merge occurred.
+
+### 65D.4C final design refinement (F30–F33)
+
+The reconciliation architecture document now records the refined trust
+boundary and bounded role arrangement: the existing `mrml_admission_service`
+remains the trusted native collector/admission/one-shot dispatch identity, and
+a separate DB-only `mrml_reconciliation_service` may invoke only the
+source-derived finalizer/readback APIs. The earlier suggestion to add another
+native collector identity is superseded. The deployed diagnostic socket
+currently exposes only `health`/`acquire`; the separate reconciliation unit,
+socket, credential, empirical production wiring and role activation are
+proposals, not implemented or deployment-verified. Collector-process and DBA
+compromise remain explicitly trusted risks.
+
+The design now maps the immutable admission, dispatch, confirmation, booked
+position, inventory, SEK balance and margin source fields to the exact
+expected/abnormal/rejected/unresolved classification of `attribute_open()`
+and the frozen policy. It also specifies the privilege/dependency matrix,
+outcome-specific readback, immutable historical attribution versus fresh
+current exposure, and the negative/acceptance test matrix. The 65D.3 baseline
+and F29 provisioning correction remain preserved; F29 reprovisioning tests
+are still unexecuted in this environment.
+
+F18 is not implementation-verified or closed by this design checkpoint.
+Migration 0033, its actual restricted-role adversarial tests, PostgreSQL
+provision/reprovision checks, independent fresh-exposure consumer and
+deployment acceptance remain outstanding. No authority-changing migration,
+broker request, order, deployment change or CLOSE work occurred.
 
 ### 65D.3 PostgreSQL integration corrections (in progress)
 

@@ -1,7 +1,8 @@
 # 65D.4C: native-evidence-backed empirical OPEN reconciliation
 
-Status: design proposal only; no authority-changing migration is approved by
-this document. Independent design review is required before implementation.
+Status: architecture accepted in principle; this document refines F30–F33 for
+final design review. No authority-changing migration or deployment is approved
+by this document; explicit implementation authorization remains required.
 Accepted 65D.3 baseline: `ed66988ff0f1c8ecd046907b3fcf8bb5a9efb791`.
 65D.4C refinement starts from `7729b2490603a758c3401baaf17803ff591053d2`.
 
@@ -84,12 +85,15 @@ acceptance:
 | Component | OS identity and credential custody | Database identity / capability |
 | --- | --- | --- |
 | Protected acquisition/admission/one-shot dispatch process | Keep dedicated `mrml-admission` OS user and reviewed service installation. Its root-owned mode-0640 credential file retains the existing IG demo credentials and `mrml_admission_service` DB password. The codebase has protected acquisition, empirical admission and dispatch interfaces, but the current systemd socket exposes only diagnostic `health`/`acquire`; production empirical wiring is future implementation/deployment work. | `mrml_admission_service` is the only login identity for this process. It may use only existing admission/dispatch APIs plus narrowly scoped native reconciliation reservation and source-write APIs. It cannot call the reconciliation finalizer. |
-| New reconciliation finalizer process | Dedicated non-login-shell OS user `mrml-reconciliation`, own root-owned installation, config, 0700 state directory and 0640 credential file containing only the `mrml_reconciliation_service` DB password. No IG key, username, password, broker client, dispatch continuation, or mutation library is loaded. It connects only to the reviewed PostgreSQL endpoint and a local Unix socket. | Separate `LOGIN` role `mrml_reconciliation_service`, without membership in or grant options over any other role. It can execute only the no-payload finalizer and exact protected readback APIs. |
+| New reconciliation finalizer process | Dedicated non-login-shell OS user `mrml-reconciliation`, own root-owned installation and config, `/var/lib/mrml-reconciliation` mode 0700, and `/etc/mrml/reconciliation/credentials.json` mode 0640 containing only the `mrml_reconciliation_service` DB password. No IG key, username, password, broker client, dispatch continuation, or mutation library is loaded. It connects only to the reviewed PostgreSQL endpoint and a local Unix socket. | Separate `LOGIN` role `mrml_reconciliation_service`, without membership in or grant options over any other role. It can execute only the no-payload finalizer and exact protected readback APIs. |
 | Local operator/client | Existing individually allowlisted operator UID mapped by trusted service configuration to an immutable principal UUID. The reconciliation socket authenticates with `SO_PEERCRED`; its request contains only protocol version and attempt UUID. The service derives principal from peer UID and account from its fixed scope configuration, never from caller JSON. | No database credential. It cannot choose a principal, account, evidence source, classification, or gate fields. |
 
-Install a separate root-owned socket (for example
-`/run/mrml-reconciliation/reconciliation.sock`) with a dedicated client group.
-The `mrml-reconciliation` service checks socket activation metadata and peer
+Install a separate root-owned unit/socket (for example
+`mrml-reconciliation.service` and
+`/run/mrml-reconciliation/reconciliation.sock`) with a dedicated
+`mrml-reconciliation` OS user/group and `mrml-reconciliation-client` group.
+The socket should be root-owned, mode 0660, and accessible only to approved
+operator UIDs; the service checks socket activation metadata and peer
 credentials as the existing service does. The admission service user and its
 group must not be members of the reconciliation-client group; the
 reconciliation user must not be an allowlisted operator. The installer must
@@ -101,8 +105,9 @@ to the immutable admission and dispatch records, so socket identity is not a
 replacement for database source checks.
 
 The database role itself is activated as `LOGIN` only during reviewed
-deployment, using the existing restricted HBA pattern for the exact database
-and actual local source address. Provisioning must reject superuser,
+deployment, using a distinct restricted HBA entry for
+`mrml_admission_service` and `mrml_reconciliation_service`, each scoped to the
+exact database and actual local source address. Provisioning must reject superuser,
 createdb, createrole, replication, bypassrls, unexpected object ownership,
 role memberships, grant options and connections from unapproved HBA paths.
 Do not grant either service `SET ROLE` to the other service, `mrml_admission_owner`,
@@ -138,13 +143,17 @@ This separation distinguishes credential theft from process compromise:
   owner/administrator, and compromise of the trusted collector remain
   explicitly inside the trusted computing boundary.
 
-Credential separation is feasible using the repository's existing dedicated
-systemd-service, root-owned installation/configuration, Unix socket,
-SO_PEERCRED mapping and restricted HBA pattern. It is not implemented or
-deployment-verified. A process holding both service credentials would defeat
-the credential-only separation; the units, OS users, file groups, Unix socket
-groups, database logins and operator UIDs must therefore be independently
-verified at deployment acceptance.
+The OS/service/socket/credential/HBA arrangement is feasible using the
+repository's existing deployment pattern, but separate packaging and import
+isolation must be demonstrated. The reconciler must use a minimal entry point
+and dependency set that does not import `IGClient`, empirical dispatch or
+mutation modules; it performs only local socket I/O and PostgreSQL calls.
+Deployment acceptance must include an import-surface test and verify the
+reconciler's configured database endpoint is the only network destination.
+This split is not implemented or deployment-verified. A process holding both
+service credentials would defeat the credential-only separation; the units,
+OS users, file groups, Unix socket groups, database logins and operator UIDs
+must therefore be independently verified at deployment acceptance.
 
 ### Reconciliation API
 
@@ -207,10 +216,10 @@ generic journal identity.
 
 ## 4. Exact source fields and minimal enforced predicates (F31)
 
-The finalizer's versioned SQL predicate must agree with the frozen
-`attribute_open()` classifier before it can create an expected successor.
-It must not rely on a post-commit Python replay to discover a failure. Its
-inputs are the exact immutable admission/dispatch rows plus the retained
+The finalizer's versioned SQL predicate must not create an expected successor
+for evidence that the frozen `attribute_open()` classifier calls abnormal or
+unresolved. It must not rely on a post-commit Python replay to discover a
+failure. Its inputs are the exact immutable admission/dispatch rows plus the retained
 confirmation and account-wide inventory documents, not caller summaries.
 Require their original evidence digests, exact observation/reservation IDs,
 source and response versions, request/receipt IDs, scope, session, chronological
@@ -229,20 +238,26 @@ Do not grant extra reads or extend any deadline.
 | Confirmation identity | Native confirmation: `deal_reference == allocated reference`; `deal_status == ACCEPTED`; `status == OPEN`; nonempty `deal_id`; exactly one `affected_deals` entry `(deal_id, OPENED)`; `epic == approved EPIC`; `direction == approved side`. A missing, duplicate, malformed, mismatched, or structurally incomplete confirmation is unresolved. |
 | Confirmation/booked execution agreement | Confirmation `size` equals the exact position `size`, and confirmation `level` equals the position `open_level`; both levels are finite and positive. Confirmation `stop_level` equals the position's available booked `stop_level`. Confirmation has no `limit_level`. Quantity/execution-level disagreement is factual abnormal attribution under `attribute_open()`, not expected. |
 | Exact affected deal and independent inventory | Exactly one account-wide position has `deal_id == confirmation.deal_id`; its `deal_reference` equals the original allocated reference, EPIC and direction match the approval, status is absent or `OPEN`, `open_level` is finite/positive and size positive. The accepted expected case requires this sole position's size exactly `0.10` and the complete working-order list empty. Missing/duplicate deal identity, wrong scope/reference/instrument/direction or incomplete inventory is unresolved; extra positions/orders or non-0.10 size is abnormal when identity is otherwise attributable. |
-| Ordinary exact protection | Position `booked_terms.stop_level` is `available` and equals confirmation stop. For BUY require `open_level - stop_level == 100`; for SELL require `stop_level - open_level == 100` (equivalently `sign * (open_level - stop_level) == 100`, BUY sign +1, SELL sign −1). `controlled_risk` must be available and exactly `false` (ordinary, non-guaranteed). Booked `limit_level` must be `missing`, confirmation limit absent, and both `trailing_step` and `trailing_stop_distance` must be `missing`. Missing/contradictory terms that prevent attribution are unresolved; an attributed booking with wrong/unexpected protection is abnormal. |
+| Ordinary exact protection | Position `booked_terms.stop_level` is `available` and equals confirmation stop. For BUY require `open_level - stop_level == 100`; for SELL require `stop_level - open_level == 100` (equivalently `sign * (open_level - stop_level) == 100`, BUY sign +1, SELL sign −1). `controlled_risk` must be available and exactly `false` (ordinary, non-guaranteed). Booked `limit_level` must be `missing`, confirmation limit absent, and both `trailing_step` and `trailing_stop_distance` must be `missing`. Once target deal structure is attributable, absent booked terms or any missing/unexpected/mismatched protection field is the classifier's `unexpected_protection` abnormal finding. Malformed source documents that cannot be decoded remain unresolved before classification. |
 | Execution deviation | Compare booked `open_level` to the original native reference above using `sign * (open_level - native_reference)`. Expected requires the absolute value at or below the reviewed `50` native-point threshold; exactly 50 passes, greater than 50 is abnormal. Missing original reference is not expected (the current Python classifier reports `execution_deviation`/abnormal once the deal itself is attributable); malformed source identity remains unresolved. Preserve actual signed deviation in the result. |
-| Account identity | Inventory account scope and account ID equal the exact approved IG/demo scope; `account.active is true`, `account.account_type == CFD`, `account.status == ENABLED`, and both native account-scope currency and account currency equal `SEK`. Any identity/scope mismatch is unresolved, never expected. |
+| Account identity and currency | Before `attribute_open()`, `_replay_attribution()` requires account scope and account ID to match the immutable action, `account.active is true`, `account.account_type == CFD`, `account.status == ENABLED`, and native account-scope currency `SEK`; failure of those source/scope checks is unresolved and held. Within `attribute_open()`, `account.currency` must be `SEK`; a mismatch is an abnormal financial-consistency and margin finding, not unresolved. |
 | SEK financial consistency | Read `balance`, `profit_loss`, `deposit`, and `available` from the retained native account balance. Each must be present and finite; `deposit >= 0`; `abs(available - (balance + profit_loss - deposit)) <= SEK 0.01`. Missing/nonfinite values or a failed arithmetic/currency check follow `attribute_open()` as abnormal account-financial evidence after source/account identity is otherwise established. |
 | Actual margin | Reported account margin is `deposit` only for isolated inventory (exactly one position and no working orders). It must exist, be nonnegative, account currency SEK, and be `<= SEK 500` (inclusive). Failure is abnormal. Preserve candidate/stressed-margin and their differences as audit fields when available, but they are not substitutes for actual reported margin. Do not recalculate admission stressed margin, nominal/stressed loss, opening spread, or reserve as reconciliation predicates. |
 | Final attribution | For a structurally attributable accepted booking, no findings from quantity, confirmation-size/execution agreement, protection, isolation, deviation, account consistency, or actual-margin checks means `expected`; one or more means `abnormal`. Preserve every actual finding and measured value. |
 | Definitive rejection | A matching original reference and supported `REJECTED` confirmation with reason exactly one of `MARKET_CLOSED`, `MARKET_OFFLINE`, or `INSTRUMENT_NOT_FOUND`, with complete account-wide zero positions, zero working orders and no affected deals, is `rejected`. Otherwise rejection is unresolved or conflicting, with the original hold pending. A rejected outcome never clears the hold or creates a CLOSE predecessor. |
 
-This table follows `attribute_open()` precisely on its structural-versus-factual
-distinction: missing/mismatched attempt, reference, confirmation identity,
-affected-deal identity, account identity or target-position identity is
-unresolved; an attributable accepted deal with quantity, protection, isolation,
-deviation, financial-consistency or margin findings is abnormal. Exact
-scope/session/receipt, chronology, completeness, digest, source-version and
+The SQL implementation must preserve the classifier's structural-versus-
+factual distinction: missing/mismatched reference, confirmation identity,
+affected-deal identity, or target-position identity is unresolved; an
+attributable accepted deal with quantity, protection, isolation, deviation,
+account-currency/financial-consistency or margin findings is abnormal.
+Pre-classifier scope-integrity guards in `_replay_attribution()` (including
+account scope/currency, active, account type and status) are separately
+versioned unresolved guards. Transport admissibility is also a separate
+authority precondition, not an `attribute_open()` classification rule:
+uncertain non-refused transport can be reconciled only from independent
+confirmation and inventory, while `refused` cannot yield an expected result.
+Exact session/receipt, chronology, completeness, digest, source-version and
 gate-history checks are additional database prerequisites; their failure is
 unresolved and held. On any non-expected outcome, no accepted
 `OPENING_RESOLVED` transition or hold-resolution event may be created.
@@ -293,11 +308,11 @@ must be enumerated. Public execution and unintended function-owner or
 
 | Principal/path | Permitted source or authority operations | Explicitly forbidden |
 | --- | --- | --- |
-| `mrml_admission_service` login, used only by the admission/collector process | Existing scoped acquisition, admission, decision, claim, one-shot dispatch, immutable marker/transport-outcome APIs; native reconciliation read reservation and canonical source-write APIs under existing limits. These APIs verify the exact attempt and append immutable facts. | Finalizer/readback function; direct INSERT/UPDATE/DELETE on authority/result tables or the four public bridge relations; role assumption; update/delete/truncate of source, decision, dispatch or hold history. It cannot create a second OPEN attempt or renew dispatch authority. |
+| `mrml_admission_service` login, used only by the admission/collector process | Existing scoped acquisition, admission, decision, claim, one-shot dispatch, immutable marker/transport-outcome APIs; native reconciliation read reservation and canonical source-write APIs under existing limits. These APIs verify the exact attempt and append immutable facts. | Finalizer/readback function; direct INSERT/UPDATE/DELETE on authority/result tables or the four public bridge relations; role assumption; update/delete/truncate of source, decision, dispatch or hold history. It cannot create a second OPEN attempt for the same immutable one-shot authorization or renew that authorization. |
 | `mrml_reconciliation_service` login, used only by the separate reconciliation process | `USAGE` on only required API schemas and EXECUTE on the fixed no-payload finalizer and exact attempt/principal/account readback. The function itself derives all result/projection/transition/hold fields. | Any direct table/sequence privileges; any admission, issuer, runtime, dispatch, marker, transport-outcome, native reservation/source-write, generic journal-write or account-creation API; any UPDATE/DELETE; membership/grant option/`SET ROLE` to any other role. |
 | `mrml_admission_owner` | `NOLOGIN` owner of reviewed SECURITY DEFINER acquisition/admission/dispatch/finalization APIs and exact trigger dependencies, with only the table/column rights those reviewed functions require. | Network login and membership/grantable assumption by service roles. Ownership inventory rejects unrelated owned objects. |
-| `mrml_runtime` | Existing ordinary runtime journal operations for non-empirical intents. A guard may add restrictive current blockers, but all unbound transaction/assessment writes associated with an empirical intent are rejected. | Admission/decision/dispatch/native-read/result/finalizer/hold authority; using a generic row or assessment as empirical predecessor. |
-| `mrml_issuer` | Existing issuer and approval paths, preserving their established authorization boundaries. Generic journal writes remain ordinary historical evidence only. | Native source-write, admission/dispatch/finalizer/result/hold APIs or empirical bridge lineage; issuer evidence cannot become an empirical predecessor. |
+| `mrml_runtime` | Existing direct `SELECT, INSERT` on ordinary journal tables, including `execution_accounts`, `execution_evidence`, `broker_observations`, `broker_assessments`, `broker_assessment_inputs`, and `broker_gate_transitions`, plus narrowly scoped existing updates. Non-empirical journal behavior remains unchanged. | Admission/decision/dispatch/native-read/result/finalizer/hold authority; using a generic row or assessment as empirical predecessor. A runtime direct `INSERT` into an empirical `broker_gate_transitions` row is currently rejected by `mrml_authority.refuse_empirical_legacy_resolution` (migration 0024); migration 0033 must preserve that denial and permit only the matching result/lineage-backed finalizer transaction. Add equivalent guards for empirical observations and assessments. |
+| `mrml_issuer` | Existing `SELECT` on approvals/claims/evidence/journal/transitions and `EXECUTE` on the narrowly scoped `mrml_issue_approval` API. It has no direct journal-table `INSERT` grant in the provisioner. | Native source-write, admission/dispatch/finalizer/result/hold APIs or empirical bridge lineage; issuer approval or read access cannot become an empirical predecessor. |
 | `PUBLIC`, schema defaults and untrusted roles | No protected grants. | Execute on protected SECURITY DEFINER functions, protected schema usage, direct table/sequence access, trigger bypass or role membership. |
 | DBA, PostgreSQL owner and host root | Explicitly trusted infrastructure boundary for installation, migration and administration. | Not claimed to be constrained by this application privilege design. |
 
@@ -381,14 +396,23 @@ separately from that historical result.
 
 - `expected`: gate recovery requires the one source-linked expected result,
   exact bridge/assessment, matching `OPENING_RESOLVED` transition and
-  committed original hold-resolution event. The gate must still load current,
-  complete and fresh account-wide positions/orders under the applicable
-  policy, and preserve every later restriction. Historical OPEN inventory is
-  never substituted for this current read.
+  committed original hold-resolution event. The finalizer resolves the
+  original hold from the time-bounded native reconciliation snapshot; it does
+  not need to hold that result open until a later inventory refresh. Gate
+  recovery separately evaluates the latest account-wide positions/orders.
+  Missing, incomplete or stale current collections retain the existing
+  `EXPOSURE_UNVERIFIED`/`EXPOSURE_STALE` blockers and block further admission;
+  the ordinary gate's current `MAX_AGE` is 30 seconds. Historical OPEN
+  inventory is not treated as fresh after that bound and is never substituted
+  for a future CLOSE read.
 - `abnormal` or `rejected`: immutable outcome and source lineage are
   read-backed for audit, but no accepted successor or hold-resolution event
   exists; the original recovery hold remains pending. They cannot establish
-  a structural CLOSE predecessor.
+  a structural CLOSE predecessor. A real abnormal position or definitive
+  rejection therefore remains held until separately authorized manual
+  intervention and independent reconciliation under the existing exceptional
+  recovery process (see the [RC1 empirical demo policy](../audit/MRML_RC1_EMPIRICAL_DEMO_POLICY.md));
+  this finalizer does not resolve it or synthesize a safe outcome.
 - `unresolved`: missing, stale, malformed, contradictory or insufficient
   evidence produces no expected result; the hold remains pending and replay
   cannot convert absence into acceptance.
@@ -398,8 +422,17 @@ separately from that historical result.
   eligibility, but cannot positively prove that the expected deal is still
   present or unchanged. Only a separate, fresh, protected native account-wide
   read can satisfy the positive current-exposure prerequisite for future CLOSE
-  authority; missing, partial, stale, conflicting or unrelated evidence blocks
-  it.
+  authority. Its producer is the protected native acquisition/collector
+  process, not the DB-only finalizer or a generic runtime/issuer writer. Require
+  both independently acquired positions and working orders to be account-wide,
+  complete, same-scope/session, chronologically consistent and no older than
+  the frozen 8-second `account_exposure_receipt` bound at the close decision;
+  if a future reviewed CLOSE policy is stricter, use the stricter bound. No
+  current read outside the original reconciliation budget is added here; the
+  separately approved CLOSE workstream must obtain its own authorized read
+  budget. Missing, partial, stale, conflicting or unrelated evidence blocks
+  CLOSE and retains the relevant gate blocker/restriction. It does not rewrite
+  a historical result or silently reopen a hold that was already resolved.
 
 ## 8. Structural CLOSE predecessor for a separately authorized workstream
 
@@ -415,7 +448,11 @@ opposite direction, exact deal ID, ordinary non-guaranteed protection, no
 unrelated positions/orders, current scope/session, policy-defined freshness,
 applicable risk/funds evidence and a separately issued/consumed CLOSE
 approval under the existing account lock. It must independently acquire
-current protected exposure and bind it to this exact historical predecessor.
+current protected exposure from the existing trusted native collector. Both
+positions and orders must be complete, account-wide, consistent in scope and
+session, and received within 8 seconds of the CLOSE decision (or a stricter
+reviewed CLOSE policy limit). The generic gate's 30-second `MAX_AGE` remains a
+restrictive ordinary gate bound, not sufficient CLOSE freshness.
 A lost OPEN acknowledgement is not converted into a fabricated ACK for CLOSE
 correlation. No CLOSE evidence, admission or dispatch is implemented here.
 
@@ -430,10 +467,11 @@ checkpoint. After implementation authorization, create a new migration
 - creates one narrow no-payload finalization and exact readback API; adds the
   reconciliation login role and least-privilege EXECUTE grants, with the
   existing no-login admission owner retaining SECURITY DEFINER ownership;
-- removes direct service INSERT privileges on the four listed public
-  relations for both services; retains narrowly scoped native source
-  reservation/recording APIs only for the existing admission collector; and
-  gives the reconciliation role no source-write privilege;
+- revokes the existing direct `mrml_admission_service` INSERT privileges on
+  the four listed public relations (the reconciliation role must never receive
+  them); retains narrowly scoped native source reservation/recording APIs
+  only for the existing admission collector; and gives the reconciliation
+  role no source-write privilege;
 - extends exact ownership inventories, nested SECURITY DEFINER/trigger
   dependencies, function EXECUTE ACLs, RLS checks, role-membership/assumption
   checks, credential activation documentation and idempotent provisioning;
@@ -461,7 +499,7 @@ They must cover:
 | Later contradictory, stale, partial or generic current exposure after an expected historical result | Historical result remains immutable; gate adds blockers/fails closed; generic journal evidence cannot satisfy a future positive CLOSE-current-exposure prerequisite. |
 | Interruption before and after atomic result commit; competing workers | Zero partial write set on rollback; one result/transition/hold event on commit; deterministic exact outcome-specific readback on restart. |
 | Commit acknowledgement lost after commit | Fresh readback verifies the entire expected write set, or abnormal/rejected result plus pending hold and no successor; unresolved remains held. No write retry. |
-| Historical migration/provisioning at 0030, 0031, 0032 and head | F29 revision-specific function owners, trigger dependencies, direct-write denials and repeated provisioning verified. |
+| Historical migration/provisioning at 0030, 0031, 0032, new 0033 and head | F29 revision-specific function owners, trigger dependencies, direct-write denials and repeated provisioning verified. |
 | Downgrade after protected history exists | Refused without deleting source, result, transition, hold, or lineage evidence. |
 | Separate systemd units, credential files, Unix socket groups, peer UID mapping and database/HBA identities | Deployment acceptance confirms no process/OS group has both credentials, reconciler has no IG settings or mutation code, operators do not share UIDs, and DB logins/role memberships match the approved matrix. This is a deployment test, not executed in this design checkpoint. |
 
@@ -481,8 +519,9 @@ this environment; see the [integration audit](../audit/MRML_E2C_EMPIRICAL_OPEN_I
    truth table, source projection map, private lineage schema, gate-recovery
    rules, and outcome-specific readback contract in review.
 3. Add the new migration and least-privilege provisioning; preserve historical
-   migration behavior and F29 checks. Remove both services' direct writes to
-   public bridge tables and inventory every nested definer/trigger dependency.
+   migration behavior and F29 checks. Revoke the admission service's current
+   direct writes to public bridge tables, grant none to the reconciliation
+   service, and inventory every nested definer/trigger dependency.
 4. Implement the DB-side source-derived predicate and atomic result,
    projection, transition and hold-resolution transaction for expected only;
    abnormal/rejected remain held and unresolved creates no terminal result.
