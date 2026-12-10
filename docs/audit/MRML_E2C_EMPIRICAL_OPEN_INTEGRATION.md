@@ -781,6 +781,68 @@ mypy src
 No broker requests, orders, CLOSE implementation, operational enablement,
 deployment changes or merge occurred.
 
+### 65D.5A.2 continuation — F34 predicate hardening (unverified)
+
+This continuation began from the accepted intermediate 65D.5A foundation
+`83da069c83e4d4c3e65707fd03a1820b3c6411b3`. It adds defensive checks to the
+diagnostic-only SQL predicate in migration 0033; it does not connect the
+predicate to lineage, successor transitions, hold resolution, CLOSE authority,
+or operational enablement.
+
+The predicate now validates typed finite receipt and inventory timing fields,
+UTC wall-clock representations, receipt chronology and deadlines, unique
+request/receipt/reservation identities, reservation-to-receipt coverage,
+observation recording chronology, and the account/positions/working-orders
+native timing brackets around their physical receipts. It also checks native
+account and position JSON object shapes, requires finite supported numeric
+financial and upstream margin values before arithmetic, and maps SQL data
+exceptions to an unresolved result while replacing other database failures
+with a generic error. The two protected SEK currency guards remain in the
+predicate; standalone `attribute_open()` was not changed.
+
+This is not F34 completion. No differential or privilege tests were added in
+this continuation, and no PostgreSQL execution was available to validate the
+new SQL. In particular, canonical typed-source equivalence is partial: the
+predicate does not yet reproduce every Python decoder shape/type prerequisite,
+and observation chronology, source/action/transport binding and exact
+confirmation/inventory edge cases require differential proof. Reservation,
+timing, numeric-boundary, nonfinite-value, malformed-representation,
+compound-abnormal and privilege/provisioning regressions remain required.
+F34 and the non-authorizing checkpoint therefore remain open; do not begin
+65D.5B on this evidence.
+
+Verification on this continuation:
+
+- `python -m py_compile migrations/versions/0033_empirical_native_successor.py tests/test_connected_empirical_open.py tests/test_postgres_roles.py` — passed.
+- `git diff --check` — passed.
+- `pytest --version`, `ruff --version`, and `mypy --version` — unavailable (`command not found`).
+- `pg_isready -h 127.0.0.1 -p 55439` — no PostgreSQL response.
+- The prior 101 connected tests and two privilege/provisioning tests listed
+  above apply to the earlier 0033 foundation, not this SQL change. No current
+  PostgreSQL, differential, historical-role, migration, gate, native
+  admission, or full-suite result is claimed.
+
+The exact focused commands to run once the disposable PostgreSQL 16 test
+service and project environment are available are:
+
+```sh
+export MRML_TEST_POSTGRES_URL='postgresql+psycopg://USER@HOST:PORT/postgres'
+export MRML_TEST_ROLE_ADMIN_URL="$MRML_TEST_POSTGRES_URL"
+pytest -q tests/test_connected_empirical_open.py
+pytest -q tests/test_postgres_roles.py \
+  tests/test_native_atomic_admission.py::test_scoped_api_denials_and_backing_privileges \
+  tests/test_native_atomic_admission.py::test_writer_direct_invocation_and_reprovisioning
+pytest -q tests/test_empirical_open_attribution.py \
+  tests/test_empirical_open_reconciliation.py \
+  tests/test_account_gate.py tests/test_native_atomic_admission.py
+ruff check .
+ruff format --check .
+mypy src
+```
+
+Current code head: `26176a6856c8d8cc8cc4b523cb4e36fdc759abd5`. No actual broker
+requests, orders, deployment changes, CLOSE implementation, or merge occurred.
+
 ### 65D.4C final design refinement (F30–F33)
 
 The reconciliation architecture document now records the refined trust
