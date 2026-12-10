@@ -5,6 +5,18 @@ bounded native-source foundation and non-authorizing predicate. The atomic
 result, gate projection, successor replay and hold-resolution boundary remain
 unimplemented and unauthorized. Deployment and operational authority remain
 separately reviewed.
+**2026-12-10 maintainer scope decision:** The five-package rc1 roadmap and
+[finite assurance boundary](MRML_RC1_DEMO_LIFECYCLE_CONTRACT.md#2a-finite-rc1-assurance-boundary-maintainer-decision-2026-12-10)
+now govern W1. Proceed to 65D.5B implementation with a bounded F34 acceptance
+matrix and 65D.5C verification, rather than another standalone predicate
+expansion. Existing source/authority separation, F18 closure, atomic
+lineage/gate/hold requirements, and no-resend constraints are unchanged.
+Exhaustive representation equivalence is deferred where justified by the
+documented threat model; no known reachable unsafe positive result is
+acceptable. The predicate remains non-authorizing until the bounded tests
+and independent integration acceptance establish the replacement finalizer.
+No deployment or broker authority is granted by this decision.
+
 Accepted 65D.3 baseline: `ed66988ff0f1c8ecd046907b3fcf8bb5a9efb791`.
 65D.4C refinement starts from `7729b2490603a758c3401baaf17803ff591053d2`.
 
