@@ -101,18 +101,27 @@ def upgrade() -> None:
             terms jsonb;
             balances jsonb;
             receipt jsonb;
+            bracket jsonb;
+            physical_receipt jsonb;
             prior_received timestamptz;
             prior_tick numeric;
             last_poll timestamptz;
             anchor timestamptz;
             deadline timestamptz;
+            recorded_at timestamptz;
+            reservation_reserved_at timestamptz;
             received_at timestamptz;
             started_at timestamptz;
+            bracket_started_at timestamptz;
+            bracket_received_at timestamptz;
             received_tick numeric;
             started_tick numeric;
+            bracket_started_tick numeric;
+            bracket_received_tick numeric;
             request_id uuid;
             receipt_identity uuid;
             receipt_count integer := 0;
+            reservation_count integer := 0;
             observation_index integer := 0;
             receipt_index integer := 0;
             poll_count integer := 0;
@@ -122,7 +131,6 @@ def upgrade() -> None:
             outcome text;
             side text;
             deal_id text;
-            finding text;
             findings jsonb := '[]'::jsonb;
             level numeric;
             quantity numeric;
@@ -142,9 +150,17 @@ def upgrade() -> None:
             financial_inconsistent boolean := true;
             isolated boolean;
             seen_receipts uuid[] := ARRAY[]::uuid[];
+            seen_requests uuid[] := ARRAY[]::uuid[];
+            seen_reservations uuid[] := ARRAY[]::uuid[];
             expected_inventory_kinds text[] := ARRAY[
                 'session', 'accounts', 'positions', 'working_orders', 'session'
             ];
+            bracket_names text[] := ARRAY[
+                'account_timing', 'positions_timing', 'working_orders_timing'
+            ];
+            bracket_indexes integer[] := ARRAY[2, 3, 4];
+            bracket_index integer;
+            bracket_name text;
         BEGIN
             IF session_user <> 'mrml_reconciliation_service' OR
                 wanted_attempt IS NULL OR wanted_principal IS NULL OR
@@ -190,7 +206,28 @@ def upgrade() -> None:
             capture := opening->'capture';
             economics := opening->'eligibility'->'economics';
             side := action->>'side';
-            IF action->>'version' IS DISTINCT FROM '2'
+            IF jsonb_typeof(action) IS DISTINCT FROM 'object'
+                OR action - ARRAY[
+                    'currency', 'expiry', 'force_open', 'guaranteed_stop',
+                    'instrument', 'level', 'limit_distance', 'limit_level',
+                    'operation', 'order_type', 'quantity', 'request_reference',
+                    'side', 'stop_distance', 'stop_distance_unit', 'stop_level',
+                    'target_deal_id', 'time_in_force', 'version'
+                ] <> '{{}}'::jsonb
+                OR NOT action ?& ARRAY[
+                    'currency', 'expiry', 'force_open', 'guaranteed_stop',
+                    'instrument', 'level', 'limit_distance', 'limit_level',
+                    'operation', 'order_type', 'quantity', 'request_reference',
+                    'side', 'stop_distance', 'stop_distance_unit', 'stop_level',
+                    'target_deal_id', 'time_in_force', 'version'
+                ]
+                OR jsonb_typeof(action->'version') IS DISTINCT FROM 'number'
+                OR action->'version' <> '2'::jsonb
+                OR jsonb_typeof(action->'force_open') IS DISTINCT FROM 'boolean'
+                OR jsonb_typeof(action->'guaranteed_stop') IS DISTINCT FROM 'boolean'
+                OR jsonb_typeof(action->'quantity') IS DISTINCT FROM 'string'
+                OR jsonb_typeof(action->'stop_distance') IS DISTINCT FROM 'string'
+                OR action->>'version' IS DISTINCT FROM '2'
                 OR action->>'operation' IS DISTINCT FROM 'OPEN'
                 OR action->>'instrument' IS DISTINCT FROM 'CS.D.EURUSD.CEEM.IP'
                 OR action->>'quantity' IS DISTINCT FROM '0.1'
@@ -213,6 +250,19 @@ def upgrade() -> None:
             original_reference := NULLIF(
                 economics->>'native_reference', ''
             )::numeric;
+            IF original_reference IS NOT NULL AND
+                jsonb_typeof(economics->'native_reference')
+                    IS DISTINCT FROM 'string' OR
+                (
+                    economics->>'native_reference' !~
+                        '^[+-]?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$'
+                    OR original_reference::text IN ('NaN', 'Infinity', '-Infinity')
+                ) THEN
+                RETURN jsonb_build_object(
+                    'outcome', 'unresolved', 'findings',
+                    '["native_reference_numeric_refused"]'
+                );
+            END IF;
             IF original_reference IS NOT NULL AND original_reference IS DISTINCT FROM (
                 (capture->'quote'->'v4_quote'->'price_ladder'->0
                     ->> CASE WHEN side = 'BUY' THEN 'ask' ELSE 'bid' END)::numeric
@@ -225,8 +275,10 @@ def upgrade() -> None:
             anchor := (source->>'anchor')::timestamptz;
             deadline := anchor + interval '20 seconds';
             observations := source->'observations';
-            IF jsonb_typeof(observations) <> 'array' OR
+            IF jsonb_typeof(observations) IS DISTINCT FROM 'array' OR
                 jsonb_array_length(observations) = 0 OR
+                jsonb_typeof(source->'anchor') IS DISTINCT FROM 'string' OR
+                source->>'anchor' !~ '(\\+00:00|Z)$' OR
                 source->>'transport_outcome' IS NULL OR
                 source->>'transport_outcome' NOT IN (
                     'acknowledged', 'timeout', 'lost_response', 'malformed',
@@ -240,10 +292,56 @@ def upgrade() -> None:
             FOR item IN SELECT value FROM jsonb_array_elements(observations)
             LOOP
                 observation_index := observation_index + 1;
-                IF item->>'canonical' IS NULL AND item->>'digest' IS NULL THEN
+                IF jsonb_typeof(item->'id') IS DISTINCT FROM 'string'
+                    OR jsonb_typeof(item->'scope') IS DISTINCT FROM 'string'
+                    OR jsonb_typeof(item->'attempt') IS DISTINCT FROM 'string'
+                    OR jsonb_typeof(item->'kind') IS DISTINCT FROM 'string'
+                    OR jsonb_typeof(item->'reserved_at') IS DISTINCT FROM 'string'
+                    OR item->>'scope' IS DISTINCT FROM
+                        source->>'scope'
+                    OR item->>'attempt' IS DISTINCT FROM wanted_attempt::text
+                    OR item->>'kind' NOT IN (
+                        'confirmation', 'session', 'accounts', 'positions',
+                        'working_orders'
+                    )
+                    OR item->>'reserved_at' !~ '(\\+00:00|Z)$'
+                    OR item->>'reserved_at' IN ('infinity', '-infinity') THEN
+                    RETURN jsonb_build_object(
+                        'outcome', 'unresolved', 'findings',
+                        '["reservation_source_refused"]'
+                    );
+                END IF;
+                IF (item->>'id')::uuid = ANY(seen_reservations) THEN
+                    RETURN jsonb_build_object(
+                        'outcome', 'unresolved', 'findings',
+                        '["duplicate_reservation_identity"]'
+                    );
+                END IF;
+                seen_reservations := array_append(
+                    seen_reservations, (item->>'id')::uuid
+                );
+                reservation_reserved_at := (item->>'reserved_at')::timestamptz;
+                IF reservation_reserved_at < anchor OR
+                    reservation_reserved_at >= deadline OR
+                    reservation_reserved_at::text IN ('infinity', '-infinity')
+                THEN
+                    RETURN jsonb_build_object(
+                        'outcome', 'unresolved', 'findings',
+                        '["reservation_chronology_refused"]'
+                    );
+                END IF;
+                reservation_count := reservation_count + 1;
+                IF item->>'canonical' IS NULL AND item->>'digest' IS NULL
+                    AND item->>'recorded_at' IS NULL THEN
                     CONTINUE;
                 END IF;
                 IF item->>'canonical' IS NULL OR item->>'digest' IS NULL OR
+                    jsonb_typeof(item->'canonical') IS DISTINCT FROM 'string'
+                    OR jsonb_typeof(item->'digest') IS DISTINCT FROM 'string'
+                    OR jsonb_typeof(item->'recorded_at') IS DISTINCT FROM 'string'
+                    OR item->>'recorded_at' IS NULL OR
+                    item->>'recorded_at' !~ '(\\+00:00|Z)$' OR
+                    item->>'recorded_at' IN ('infinity', '-infinity') OR
                     item->>'digest' <> mrml_authority.acquisition_digest(
                         item->>'canonical'
                     ) THEN
@@ -305,12 +403,37 @@ def upgrade() -> None:
                     receipt_index := receipt_index + 1;
                     request_id := (receipt->>'request_id')::uuid;
                     receipt_identity := (receipt->>'receipt_id')::uuid;
+                    IF jsonb_typeof(receipt) IS DISTINCT FROM 'object'
+                        OR jsonb_typeof(receipt->'timing') IS DISTINCT FROM 'object'
+                        OR jsonb_typeof(receipt->'request_id') IS DISTINCT FROM 'string'
+                        OR jsonb_typeof(receipt->'receipt_id') IS DISTINCT FROM 'string'
+                        OR jsonb_typeof(receipt->'kind') IS DISTINCT FROM 'string'
+                        OR jsonb_typeof(receipt->'timing'->'started_at')
+                            IS DISTINCT FROM 'string'
+                        OR jsonb_typeof(receipt->'timing'->'received_at')
+                            IS DISTINCT FROM 'string'
+                        OR receipt->'timing'->>'started_at' !~ '(\\+00:00|Z)$'
+                        OR receipt->'timing'->>'received_at' !~ '(\\+00:00|Z)$'
+                        OR jsonb_typeof(receipt->'timing'->'started_tick')
+                            IS DISTINCT FROM 'number'
+                        OR jsonb_typeof(receipt->'timing'->'received_tick')
+                            IS DISTINCT FROM 'number' THEN
+                        RETURN jsonb_build_object(
+                            'outcome', 'unresolved', 'findings',
+                            '["receipt_timing_type_refused"]'
+                        );
+                    END IF;
                     started_at := (receipt->'timing'->>'started_at')::timestamptz;
                     received_at := (receipt->'timing'->>'received_at')::timestamptz;
                     started_tick := (receipt->'timing'->>'started_tick')::numeric;
                     received_tick := (receipt->'timing'->>'received_tick')::numeric;
                     IF request_id IS NULL OR receipt_identity IS NULL OR
+                        request_id = ANY(seen_requests) OR
                         receipt_identity = ANY(seen_receipts) OR started_at < anchor OR
+                        started_at::text IN ('infinity', '-infinity') OR
+                        received_at::text IN ('infinity', '-infinity') OR
+                        started_tick::text IN ('NaN', 'Infinity', '-Infinity') OR
+                        received_tick::text IN ('NaN', 'Infinity', '-Infinity') OR
                         received_at >= deadline OR received_at < started_at OR
                         received_tick < started_tick OR
                         received_at - started_at >= interval '2 seconds' OR
@@ -332,6 +455,21 @@ def upgrade() -> None:
                             '["receipt_chronology_refused"]'
                         );
                     END IF;
+                    recorded_at := (item->>'recorded_at')::timestamptz;
+                    SELECT r.reserved_at INTO reservation_reserved_at
+                    FROM mrml_authority.empirical_reconciliation_reads r
+                    WHERE r.id = request_id
+                        AND r.scope_id = (source->>'scope')::uuid
+                        AND r.attempt_id = wanted_attempt
+                        AND r.kind = receipt->>'kind';
+                    IF NOT FOUND OR received_at > recorded_at
+                        OR recorded_at < reservation_reserved_at
+                        OR recorded_at >= deadline THEN
+                        RETURN jsonb_build_object(
+                            'outcome', 'unresolved', 'findings',
+                            '["observation_recording_chronology_refused"]'
+                        );
+                    END IF;
                     IF receipt_index = jsonb_array_length(
                         read_document->'receipts'
                     ) AND NOT EXISTS (
@@ -342,7 +480,10 @@ def upgrade() -> None:
                                 (source->>'scope')::uuid
                             AND r.attempt_id = wanted_attempt
                             AND r.kind = read_document->>'last_kind'
+                            AND r.id = (item->>'id')::uuid
+                            AND item->>'kind' = read_document->>'last_kind'
                             AND o.digest = item->>'digest'
+                            AND o.recorded_at = recorded_at
                             AND o.recorded_at >= r.reserved_at
                             AND o.recorded_at < deadline
                     ) THEN
@@ -359,6 +500,7 @@ def upgrade() -> None:
                             '["inventory_receipt_order_refused"]'
                         );
                     END IF;
+                    seen_requests := array_append(seen_requests, request_id);
                     seen_receipts := array_append(seen_receipts, receipt_identity);
                     IF receipt->>'kind' = 'confirmation' THEN
                         poll_count := poll_count + 1;
@@ -384,11 +526,114 @@ def upgrade() -> None:
                     'outcome', 'unresolved', 'findings', '["incomplete_source"]'
                 );
             END IF;
+            IF jsonb_typeof(exposure) IS DISTINCT FROM 'object'
+                OR exposure - ARRAY[
+                    'account', 'account_scope', 'account_timing', 'positions',
+                    'working_orders', 'positions_timing', 'working_orders_timing'
+                ] <> '{{}}'::jsonb
+                OR NOT exposure ?& ARRAY[
+                    'account', 'account_scope', 'account_timing', 'positions',
+                    'working_orders', 'positions_timing', 'working_orders_timing'
+                ]
+                OR jsonb_typeof(exposure->'account') IS DISTINCT FROM 'object'
+                OR exposure->'account' - ARRAY[
+                    'account_id', 'currency', 'account_type', 'status', 'balances',
+                    'active'
+                ] <> '{{}}'::jsonb
+                OR NOT (exposure->'account') ?& ARRAY[
+                    'account_id', 'currency', 'account_type', 'status', 'balances',
+                    'active'
+                ]
+                OR jsonb_typeof(exposure->'account'->'account_id')
+                    IS DISTINCT FROM 'string'
+                OR jsonb_typeof(exposure->'account'->'currency')
+                    IS DISTINCT FROM 'string'
+                OR jsonb_typeof(exposure->'account'->'active')
+                    IS DISTINCT FROM 'boolean'
+                OR (
+                    exposure->'account'->'balances' IS NOT NULL AND
+                    exposure->'account'->'balances' <> 'null'::jsonb AND
+                    (
+                        jsonb_typeof(exposure->'account'->'balances')
+                            IS DISTINCT FROM 'object'
+                        OR exposure->'account'->'balances' - ARRAY[
+                            'balance', 'available', 'deposit', 'profit_loss'
+                        ] <> '{{}}'::jsonb
+                        OR NOT (exposure->'account'->'balances') ?& ARRAY[
+                            'balance', 'available', 'deposit', 'profit_loss'
+                        ]
+                    )
+                )
+                OR jsonb_typeof(exposure->'account_scope') IS DISTINCT FROM 'object'
+                OR exposure->'account_scope' - ARRAY['scope', 'currency']
+                    <> '{{}}'::jsonb
+                OR NOT (exposure->'account_scope') ?& ARRAY['scope', 'currency']
+                OR jsonb_typeof(exposure->'account_scope'->'scope')
+                    IS DISTINCT FROM 'object'
+                OR exposure->'account_scope'->'scope' - ARRAY[
+                    'provider', 'environment', 'account_id'
+                ] <> '{{}}'::jsonb
+                OR NOT (exposure->'account_scope'->'scope') ?& ARRAY[
+                    'provider', 'environment', 'account_id'
+                ]
+                OR jsonb_typeof(exposure->'account_scope'->'currency')
+                    IS DISTINCT FROM 'string'
+                OR jsonb_typeof(exposure->'account_scope'->'scope'->'provider')
+                    IS DISTINCT FROM 'string'
+                OR jsonb_typeof(exposure->'account_scope'->'scope'->'environment')
+                    IS DISTINCT FROM 'string'
+                OR jsonb_typeof(exposure->'account_scope'->'scope'->'account_id')
+                    IS DISTINCT FROM 'string'
+                OR jsonb_typeof(exposure->'account_timing')
+                    IS DISTINCT FROM 'object'
+                OR exposure->'account_timing' - ARRAY[
+                    'started_at', 'received_at', 'started_tick', 'received_tick'
+                ] <> '{{}}'::jsonb
+                OR NOT (exposure->'account_timing') ?& ARRAY[
+                    'started_at', 'received_at', 'started_tick', 'received_tick'
+                ]
+                OR jsonb_typeof(exposure->'positions_timing')
+                    IS DISTINCT FROM 'object'
+                OR exposure->'positions_timing' - ARRAY[
+                    'started_at', 'received_at', 'started_tick', 'received_tick'
+                ] <> '{{}}'::jsonb
+                OR NOT (exposure->'positions_timing') ?& ARRAY[
+                    'started_at', 'received_at', 'started_tick', 'received_tick'
+                ]
+                OR jsonb_typeof(exposure->'working_orders_timing')
+                    IS DISTINCT FROM 'object'
+                OR exposure->'working_orders_timing' - ARRAY[
+                    'started_at', 'received_at', 'started_tick', 'received_tick'
+                ] <> '{{}}'::jsonb
+                OR NOT (exposure->'working_orders_timing') ?& ARRAY[
+                    'started_at', 'received_at', 'started_tick', 'received_tick'
+                ]
+                OR EXISTS (
+                    SELECT FROM jsonb_array_elements(exposure->'positions') p
+                    WHERE jsonb_typeof(p) IS DISTINCT FROM 'object'
+                        OR p - ARRAY[
+                            'deal_id', 'epic', 'direction', 'size',
+                            'deal_reference', 'status', 'open_level',
+                            'created_date', 'created_date_utc', 'booked_terms'
+                        ] <> '{{}}'::jsonb
+                        OR NOT p ?& ARRAY[
+                            'deal_id', 'epic', 'direction', 'size',
+                            'deal_reference', 'status', 'open_level',
+                            'created_date', 'created_date_utc', 'booked_terms'
+                        ]
+                ) THEN
+                RETURN jsonb_build_object(
+                    'outcome', 'unresolved', 'findings',
+                    '["native_typed_shape_refused"]'
+                );
+            END IF;
             IF receipt_count <> (
                 SELECT count(*) FROM mrml_authority.empirical_reconciliation_reads r
                 WHERE r.scope_id = (source->>'scope')::uuid
                     AND r.attempt_id = wanted_attempt
-            ) OR terminal_count <> 1 OR inventory_count <> 1 OR
+            ) OR reservation_count <> cardinality(seen_requests)
+                OR reservation_count <> cardinality(seen_reservations)
+                OR terminal_count <> 1 OR inventory_count <> 1 OR
                 (SELECT count(*) FROM jsonb_array_elements(observations) x
                     WHERE (x->>'canonical')::jsonb->>'last_kind' = 'session')
                     <> 1 THEN
@@ -417,6 +662,103 @@ def upgrade() -> None:
 
             positions := exposure->'positions';
             orders := exposure->'working_orders';
+            FOR bracket_index IN 1..array_length(bracket_indexes, 1)
+            LOOP
+                bracket_name := bracket_names[bracket_index];
+                bracket := exposure->bracket_name;
+                physical_receipt := (read_document->'receipts')
+                    ->(bracket_indexes[bracket_index] - 1);
+                IF jsonb_typeof(bracket) IS DISTINCT FROM 'object'
+                    OR jsonb_typeof(bracket->'started_at')
+                        IS DISTINCT FROM 'string'
+                    OR jsonb_typeof(bracket->'received_at')
+                        IS DISTINCT FROM 'string'
+                    OR jsonb_typeof(bracket->'started_tick')
+                        IS DISTINCT FROM 'number'
+                    OR jsonb_typeof(bracket->'received_tick')
+                        IS DISTINCT FROM 'number'
+                    OR bracket->>'started_at' !~ '(\\+00:00|Z)$'
+                    OR bracket->>'received_at' !~ '(\\+00:00|Z)$' THEN
+                    RETURN jsonb_build_object(
+                        'outcome', 'unresolved', 'findings',
+                        '["inventory_timing_type_refused"]'
+                    );
+                END IF;
+                bracket_started_at := (bracket->>'started_at')::timestamptz;
+                bracket_received_at := (bracket->>'received_at')::timestamptz;
+                bracket_started_tick := (bracket->>'started_tick')::numeric;
+                bracket_received_tick := (bracket->>'received_tick')::numeric;
+                started_at := (
+                    physical_receipt->'timing'->>'started_at'
+                )::timestamptz;
+                received_at := (
+                    physical_receipt->'timing'->>'received_at'
+                )::timestamptz;
+                started_tick := (
+                    physical_receipt->'timing'->>'started_tick'
+                )::numeric;
+                received_tick := (
+                    physical_receipt->'timing'->>'received_tick'
+                )::numeric;
+                IF bracket_started_at::text IN ('infinity', '-infinity')
+                    OR bracket_received_at::text IN ('infinity', '-infinity')
+                    OR bracket_started_tick::text IN ('NaN', 'Infinity', '-Infinity')
+                    OR bracket_received_tick::text IN ('NaN', 'Infinity', '-Infinity')
+                    OR NOT (
+                        bracket_started_at <= started_at
+                        AND started_at <= received_at
+                        AND received_at <= bracket_received_at
+                        AND bracket_started_tick <= started_tick
+                        AND started_tick <= received_tick
+                        AND received_tick <= bracket_received_tick
+                    ) THEN
+                    RETURN jsonb_build_object(
+                        'outcome', 'unresolved', 'findings',
+                        '["inventory_receipt_bracket_refused"]'
+                    );
+                END IF;
+            END LOOP;
+            IF jsonb_typeof(confirmation) IS DISTINCT FROM 'object'
+                OR confirmation - ARRAY[
+                    'deal_reference', 'deal_status', 'affected_deals', 'deal_id',
+                    'status', 'reason', 'epic', 'direction', 'size', 'level',
+                    'stop_level', 'limit_level', 'raw_date'
+                ] <> '{{}}'::jsonb
+                OR NOT confirmation ?& ARRAY[
+                    'deal_reference', 'deal_status', 'affected_deals', 'deal_id',
+                    'status', 'reason', 'epic', 'direction', 'size', 'level',
+                    'stop_level', 'limit_level', 'raw_date'
+                ]
+                OR jsonb_typeof(confirmation->'deal_reference')
+                    IS DISTINCT FROM 'string'
+                OR jsonb_typeof(confirmation->'deal_status')
+                    IS DISTINCT FROM 'string'
+                OR (
+                    confirmation->'affected_deals' IS NOT NULL AND
+                    confirmation->'affected_deals' <> 'null'::jsonb AND
+                    (
+                        jsonb_typeof(confirmation->'affected_deals')
+                            IS DISTINCT FROM 'array'
+                        OR EXISTS (
+                            SELECT FROM jsonb_array_elements(
+                                confirmation->'affected_deals'
+                            ) a
+                            WHERE jsonb_typeof(a) IS DISTINCT FROM 'object'
+                                OR a - ARRAY['deal_id', 'status']
+                                    <> '{{}}'::jsonb
+                                OR NOT a ?& ARRAY['deal_id', 'status']
+                                OR jsonb_typeof(a->'deal_id')
+                                    IS DISTINCT FROM 'string'
+                                OR jsonb_typeof(a->'status')
+                                    IS DISTINCT FROM 'string'
+                        )
+                    )
+                ) THEN
+                RETURN jsonb_build_object(
+                    'outcome', 'unresolved', 'findings',
+                    '["confirmation_typed_shape_refused"]'
+                );
+            END IF;
             IF confirmation->>'deal_reference' IS DISTINCT FROM
                 source->>'reference' THEN
                 RETURN jsonb_build_object(
@@ -484,10 +826,55 @@ def upgrade() -> None:
                     '["position_source_refused"]'
                 );
             END IF;
+            IF jsonb_typeof(position->'open_level') IS DISTINCT FROM 'string'
+                OR jsonb_typeof(position->'size') IS DISTINCT FROM 'string'
+                OR (position->>'open_level') !~
+                    '^[+-]?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$'
+                OR (position->>'size') !~
+                    '^[+-]?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$' THEN
+                RETURN jsonb_build_object(
+                    'outcome', 'unresolved', 'findings',
+                    '["position_numeric_refused"]'
+                );
+            END IF;
             level := (position->>'open_level')::numeric;
             quantity := (position->>'size')::numeric;
-            confirmed_level := (confirmation->>'level')::numeric;
-            confirmed_size := (confirmation->>'size')::numeric;
+            IF confirmation->'level' IS NOT NULL AND
+                confirmation->'level' <> 'null'::jsonb AND (
+                    jsonb_typeof(confirmation->'level')
+                        IS DISTINCT FROM 'string'
+                    OR (confirmation->>'level') !~
+                        '^[+-]?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$'
+                ) OR confirmation->'size' IS NOT NULL AND
+                confirmation->'size' <> 'null'::jsonb AND (
+                    jsonb_typeof(confirmation->'size')
+                        IS DISTINCT FROM 'string'
+                    OR (confirmation->>'size') !~
+                        '^[+-]?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$'
+                ) THEN
+                RETURN jsonb_build_object(
+                    'outcome', 'unresolved', 'findings',
+                    '["confirmation_numeric_refused"]'
+                );
+            END IF;
+            confirmed_level := NULLIF(confirmation->>'level', 'null')::numeric;
+            confirmed_size := NULLIF(confirmation->>'size', 'null')::numeric;
+            IF jsonb_typeof(
+                    position->'booked_terms'->'stop_level'->'value'
+                ) NOT IN ('number', 'string')
+                OR (position->'booked_terms'->'stop_level'->>'value') !~
+                    '^[+-]?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$'
+                OR confirmation->'stop_level' IS NULL
+                OR confirmation->'stop_level' = 'null'::jsonb
+                OR jsonb_typeof(confirmation->'stop_level')
+                    IS DISTINCT FROM 'string'
+                OR (confirmation->>'stop_level') !~
+                    '^[+-]?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$' THEN
+                RETURN jsonb_build_object(
+                    'outcome', 'unresolved', 'findings',
+                    '["protection_numeric_refused"]'
+                );
+            END IF;
             stop_level := (position->'booked_terms'->'stop_level'->>'value')::numeric;
             confirmation_stop := (confirmation->>'stop_level')::numeric;
             IF level <= 0 OR quantity <= 0 OR level::text IN (
@@ -538,6 +925,29 @@ def upgrade() -> None:
             END IF;
 
             balances := exposure->'account'->'balances';
+            IF balances IS NOT NULL AND balances <> 'null'::jsonb AND
+                jsonb_typeof(balances) IS DISTINCT FROM 'object' THEN
+                RETURN jsonb_build_object(
+                    'outcome', 'unresolved', 'findings',
+                    '["account_numeric_source_refused"]'
+                );
+            END IF;
+            IF balances IS NOT NULL AND balances <> 'null'::jsonb AND EXISTS (
+                SELECT FROM (VALUES
+                    (balances->'balance'), (balances->'profit_loss'),
+                    (balances->'deposit'), (balances->'available')
+                ) AS amount(value)
+                WHERE value IS NOT NULL AND value <> 'null'::jsonb AND (
+                    jsonb_typeof(value) IS DISTINCT FROM 'string'
+                    OR value#>>'{{}}' !~
+                        '^[+-]?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$'
+                )
+            ) THEN
+                RETURN jsonb_build_object(
+                    'outcome', 'unresolved', 'findings',
+                    '["account_numeric_source_refused"]'
+                );
+            END IF;
             IF balances IS NOT NULL AND
                 balances->>'balance' IS NOT NULL AND
                 balances->>'profit_loss' IS NOT NULL AND
@@ -563,6 +973,24 @@ def upgrade() -> None:
             stressed_margin := NULLIF(
                 opening->'eligibility'->'conversion'->>'stressed_margin_sek', ''
             )::numeric;
+            IF candidate_margin IS NULL OR stressed_margin IS NULL OR
+                jsonb_typeof(
+                    opening->'eligibility'->'conversion'->'margin_sek'
+                ) IS DISTINCT FROM 'string' OR
+                jsonb_typeof(
+                    opening->'eligibility'->'conversion'->'stressed_margin_sek'
+                ) IS DISTINCT FROM 'string' OR
+                opening->'eligibility'->'conversion'->>'margin_sek' !~
+                    '^[+-]?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$' OR
+                opening->'eligibility'->'conversion'->>'stressed_margin_sek' !~
+                    '^[+-]?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$' OR
+                candidate_margin::text IN ('NaN', 'Infinity', '-Infinity') OR
+                stressed_margin::text IN ('NaN', 'Infinity', '-Infinity') THEN
+                RETURN jsonb_build_object(
+                    'outcome', 'unresolved', 'findings',
+                    '["upstream_numeric_source_refused"]'
+                );
+            END IF;
             outcome := CASE WHEN findings = '[]'::jsonb THEN 'expected'
                 ELSE 'abnormal' END;
             RETURN jsonb_build_object(
@@ -575,10 +1003,14 @@ def upgrade() -> None:
                 'stressed_margin_difference_sek', margin - stressed_margin,
                 'findings', findings
             );
-        EXCEPTION WHEN others THEN
+        EXCEPTION
+        WHEN data_exception THEN
             RETURN jsonb_build_object(
                 'outcome', 'unresolved', 'findings', '["malformed_source"]'
             );
+        WHEN others THEN
+            RAISE EXCEPTION 'Empirical predicate unavailable'
+                USING ERRCODE = 'P0001';
         END;
         $predicate$;
         REVOKE ALL ON FUNCTION
