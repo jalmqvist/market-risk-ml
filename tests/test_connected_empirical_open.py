@@ -993,6 +993,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
         "commit_mode",
         "transport_outcome",
         "rejected",
+        "protection_case",
     ),
     [
         (
@@ -1005,6 +1006,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             None,
             "acknowledged",
             False,
+            None,
         ),
         (
             "0.10",
@@ -1016,6 +1018,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             "polling",
             "acknowledged",
             False,
+            None,
         ),
         (
             "0.10",
@@ -1027,6 +1030,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             "source-reader",
             "acknowledged",
             False,
+            None,
         ),
         (
             "0.10",
@@ -1038,6 +1042,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             "committed",
             "acknowledged",
             False,
+            None,
         ),
         (
             "0.10",
@@ -1049,6 +1054,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             "aborted",
             "acknowledged",
             False,
+            None,
         ),
         (
             "0.10",
@@ -1060,6 +1066,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             "interrupted",
             "acknowledged",
             False,
+            None,
         ),
         (
             "0.10",
@@ -1071,6 +1078,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             "competing",
             "acknowledged",
             False,
+            None,
         ),
         (
             "0.10",
@@ -1082,6 +1090,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             None,
             "acknowledged",
             False,
+            None,
         ),
         (
             "0.05",
@@ -1093,6 +1102,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             None,
             "acknowledged",
             False,
+            None,
         ),
         (
             "0.05",
@@ -1104,6 +1114,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             None,
             "acknowledged",
             False,
+            None,
         ),
         (
             "0.10",
@@ -1115,6 +1126,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             None,
             "acknowledged",
             False,
+            None,
         ),
         (
             "0.10",
@@ -1126,6 +1138,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             None,
             "acknowledged",
             False,
+            None,
         ),
         (
             "0.10",
@@ -1137,6 +1150,7 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             None,
             "lost_response",
             False,
+            None,
         ),
         (
             "0.10",
@@ -1148,6 +1162,55 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             None,
             "acknowledged",
             True,
+            None,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "abnormal",
+            "missing-position-stop",
+            "acknowledged",
+            False,
+            "missing-position-stop",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "abnormal",
+            "missing-confirmation-stop",
+            "acknowledged",
+            False,
+            "missing-confirmation-stop",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "abnormal",
+            "mismatched-stop",
+            "acknowledged",
+            False,
+            "mismatched-stop",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "abnormal",
+            "absent-booked-terms",
+            "acknowledged",
+            False,
+            "absent-booked-terms",
         ),
     ],
 )
@@ -1165,6 +1228,7 @@ def test_empirical_postdispatch_reads_are_durable(
     commit_mode,
     transport_outcome,
     rejected,
+    protection_case,
 ):
     owner, _, config, opening, _, _ = prepared
     side = json.loads(opening.canonical_request)["side"]
@@ -1196,6 +1260,8 @@ def test_empirical_postdispatch_reads_are_durable(
             "stopLevel": confirmation_stop,
         }
     )
+    if protection_case == "missing-confirmation-stop":
+        confirmation.pop("stopLevel")
     position = {
         "market": {"epic": REQUEST_V2.instrument, "marketStatus": "TRADEABLE"},
         "position": {
@@ -1208,6 +1274,10 @@ def test_empirical_postdispatch_reads_are_durable(
             "controlledRisk": controlled,
         },
     }
+    if protection_case == "missing-position-stop":
+        position["position"].pop("stopLevel")
+    elif protection_case == "mismatched-stop":
+        position["position"]["stopLevel"] = "10712" if side == "BUY" else "10912"
     account = {
         "accountId": config.account_id,
         "currency": "SEK",
@@ -1303,6 +1373,31 @@ def test_empirical_postdispatch_reads_are_durable(
                 == "booked-mini"
             )
         attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
+    if protection_case == "absent-booked-terms":
+        with owner.begin() as db:
+            db.exec_driver_sql("SET LOCAL session_replication_role = replica")
+            row = db.execute(
+                text("""
+                SELECT o.id, o.canonical
+                FROM mrml_authority.empirical_reconciliation_observations o
+                JOIN mrml_authority.empirical_reconciliation_reads r ON r.id = o.id
+                WHERE r.attempt_id = :attempt
+                    AND o.canonical::jsonb->'value' ? 'positions'
+            """),
+                {"attempt": attempt},
+            ).one()
+            document = json.loads(row.canonical)
+            document["value"]["positions"][0]["booked_terms"] = None
+            encoded = reconciliation.canonical(document)
+            db.execute(
+                text("""
+                UPDATE mrml_authority.empirical_reconciliation_observations
+                SET canonical = :canonical,
+                    digest = mrml_authority.acquisition_digest(:canonical)
+                WHERE id = :id
+            """),
+                {"canonical": encoded, "id": row.id},
+            )
     with owner.begin() as db:
         db.execute(
             text("""
@@ -1326,23 +1421,48 @@ def test_empirical_postdispatch_reads_are_durable(
     assert historical["exposure_pending"] is True
     attributed = historical["attribution"]
     assert attributed.outcome == outcome, attributed.findings
-    with owner.connect() as db:
-        db.exec_driver_sql("SET SESSION AUTHORIZATION mrml_reconciliation_service")
-        sql_attribution = db.scalar(
-            text("""
-                SELECT mrml_acquisition_api.empirical_native_successor_predicate(
-                    :attempt, :principal, :account
-                )
-            """),
-            {
-                "attempt": attempt,
-                "principal": principal,
-                "account": config.account_id,
-            },
-        )
-        db.exec_driver_sql("RESET SESSION AUTHORIZATION")
+    sql_results = {}
+    for timezone in ("UTC", "Europe/Stockholm"):
+        with owner.connect() as db:
+            db.exec_driver_sql(f"SET TIME ZONE '{timezone}'")
+            db.exec_driver_sql("SET SESSION AUTHORIZATION mrml_reconciliation_service")
+            sql_results[timezone] = db.scalar(
+                text("""
+                    SELECT mrml_acquisition_api.empirical_native_successor_predicate(
+                        :attempt, :principal, :account
+                    )
+                """),
+                {
+                    "attempt": attempt,
+                    "principal": principal,
+                    "account": config.account_id,
+                },
+            )
+            db.exec_driver_sql("RESET SESSION AUTHORIZATION")
+    sql_attribution = sql_results["UTC"]
+    assert sql_results["Europe/Stockholm"] == sql_attribution
     assert sql_attribution["outcome"] == outcome, sql_attribution
+    assert isinstance(sql_attribution["findings"], list)
+    assert all(isinstance(item, str) for item in sql_attribution["findings"])
     assert sql_attribution["findings"] == list(attributed.findings)
+    for field in (
+        "deal_id",
+        "quantity",
+        "execution_level",
+        "reference_level",
+        "adverse_deviation",
+        "account_margin_sek",
+        "candidate_margin_sek",
+        "stressed_margin_sek",
+        "margin_difference_sek",
+        "stressed_margin_difference_sek",
+    ):
+        expected = getattr(attributed, field)
+        actual = sql_attribution.get(field)
+        if expected is None:
+            assert actual is None, (field, actual)
+        else:
+            assert Decimal(str(actual)) == expected, (field, actual, expected)
     if rejected:
         assert (attributed.deal_id, attributed.quantity) == (None, None)
     else:
