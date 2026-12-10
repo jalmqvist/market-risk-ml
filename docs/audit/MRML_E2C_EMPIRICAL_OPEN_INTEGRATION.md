@@ -1184,12 +1184,14 @@ failure for the frozen fixture prefix in 11.86 s, with zero skips, and its
 binding suite passed all 22 in 0.64 s. The aggregate manual verification
 job passed.
 
-The ready-PR run on the audit commit remains the required acceptance check.
-Its candidate SHA and tested synthetic merge SHA are recorded by the
-workflow. Follow [PR #65 checks](https://github.com/jalmqvist/market-risk-ml/pull/65/checks)
-for the current run's acceptance, test, postgres and mpml-runtime outcomes.
-The manual run establishes full verification on the implementation revision.
-Independent review and the ready-PR acceptance check remain merge gates.
+The ready transition [run 48613713099](https://github.com/jalmqvist/market-risk-ml/actions/runs/48613713099)
+used candidate `40a904b09bf8c87906ee07d4dfb8af7fb1b7b4ab` and evaluated
+`DRAFT=true` even though the PR API reported it as ready. It passed draft
+smoke tests, skipped PostgreSQL and MPML, and failed acceptance as designed
+for a draft payload. The audit update triggers a fresh synchronize event
+while the PR is ready. Track the current candidate and tested synthetic
+merge SHA via [PR #65 checks](https://github.com/jalmqvist/market-risk-ml/pull/65/checks).
+Independent review and a passing ready-PR acceptance check remain merge gates.
 
 Implementation verification here covers the bounded synthetic OPEN checkpoint
 and structural predecessor only. Independent final review remains required.
