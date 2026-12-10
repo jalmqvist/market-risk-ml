@@ -675,15 +675,17 @@ receipt sequence and resulting replay. It passes on disposable PostgreSQL 16.
 No polling spacing, deadline, receipt, read-budget or reservation rule was
 relaxed.
 
-F36 and F37 remain failures of the superseded caller-payload finalization
-path. F36's lost-response case reaches the protected successor gate without
-the native-backed, independently derived successor evidence it requires.
-F37's definitive-rejection path cannot verify the legacy finalizer's commit
-readback. These scenarios remain mandatory regressions; they are not being
-patched by weakening the gate or adding retry behavior. The 0033 foundation
-must remove the legacy caller-payload authority, and 65D.5B must replace that
-path with atomic native-source projection and readback. Until then, no
-successful expected successor is authorized by this checkpoint.
+F36 and F37 were failures of the superseded caller-payload finalization path.
+F36's lost-response case reached the protected successor gate without
+native-backed successor evidence; F37's definitive-rejection path could not
+verify the legacy finalizer's commit readback. Migration 0033 now revokes the
+legacy finalizer and attribution writer from `mrml_admission_service` and
+`PUBLIC`, and the finalizer-only `mrml_reconciliation_service` cannot execute
+them. The connected lost-response and definitive-rejection regressions now
+verify that the original hold remains pending and no reconciliation result,
+lineage or `OPENING_RESOLVED` transition is created. This removes the defective
+authority path; it does not implement or authorize the replacement finalizer.
+No retry or weaker gate was added.
 
 The currency decision is now explicit in the design: protected replay's
 upstream guard treats either non-SEK `account_scope.currency` or
@@ -692,13 +694,69 @@ creating no terminal attribution or successor. Standalone `attribute_open()`
 is unchanged; its financial-consistency and margin findings remain abnormal
 when the protected source/scope guard has already passed.
 
-No 0033 migration, native source predicate, lineage contract or reconciliation
-role/privilege change has yet been implemented in this continuation. The two
-focused PostgreSQL regressions above and focused Ruff checks are not F34 or
-65D.5A acceptance. F18 remains open, the old caller-payload finalizer remains
-enabled, and the previous 85-pass/3-failure PostgreSQL result is not
-superseded. No broker requests, orders, CLOSE implementation, deployment
-changes or merge occurred.
+Migration `0033_empirical_native_successor` now adds an immutable private
+lineage table and a separately scoped native-source reader. The reader is
+derived from the existing receipt-bound snapshot, requires
+`session_user = 'mrml_reconciliation_service'`, and continues to bind the
+underlying scope and recovery hold to `mrml_admission_service`; it does not
+grant the new service direct table access, source-write APIs, read reservation
+rights, generic journal writes, role membership, login or database CONNECT.
+Revision-aware provisioning accepts 0033, preserves the existing NOLOGIN
+staging policy, assigns the reader to the existing no-login admission owner,
+and grants the new service only schema usage and reader execution. Connected
+synthetic coverage confirms exact source readback and cross-account refusal.
+
+The 0033 source-derived SQL predicate, lineage writer, and atomic result,
+transition and hold finalizer are **not implemented**. The lineage table is
+not populated, no expected result can be established by this checkpoint, and
+the new service has no authorizing API. F18 remains open. F34 is not closed:
+the connected regression demonstrates the Python distinction between
+protected non-SEK source refusal and standalone attributable abnormal
+financial evidence, but no SQL differential predicate exists yet. The broader
+malformed/null/numeric-boundary, full source-contract and restricted-role
+adversarial matrix remains outstanding. The earlier **85 passed, 3 failed**
+result is not replaced by a comprehensive suite run.
+
+Focused verification on disposable PostgreSQL 16 and Python 3.12.3:
+
+- The 0033 round-trip provisioning, privilege inventory and migration
+  round-trip tests passed (**3 passed**).
+- The full existing PostgreSQL role-provisioning tests and focused native
+  service/owner privilege regressions passed (**6 passed**), including the
+  exact owner-function inventory updated for the new source reader.
+- The connected two-not-found-polls-then-terminal replay passed (**1 passed**).
+- The connected exact source-reader, cross-account refusal and protected vs
+  standalone currency regression passed (**1 passed**).
+- The connected F36 lost-response and F37 definitive-rejection fail-closed
+  scenarios passed (**2 passed**); seven expected/acknowledged connected
+  cases also passed (**7 passed**).
+- Focused Ruff check and format check passed. A repository-wide Python suite,
+  SQL predicate differential tests, and full staged CI acceptance were not run.
+
+Exact focused commands:
+
+```sh
+export MRML_TEST_POSTGRES_URL='postgresql+psycopg://USER@HOST:PORT/postgres'
+export MRML_TEST_ROLE_ADMIN_URL="$MRML_TEST_POSTGRES_URL"
+pytest -q tests/test_postgres_roles.py::test_empirical_reconciliation_provisioning_tracks_revision \
+  tests/test_postgres_roles.py::test_empirical_reconciliation_0033_reader_authority \
+  tests/test_connected_empirical_open.py::test_empirical_reconciliation_migration_roundtrips
+pytest -q tests/test_connected_empirical_open.py -k polling
+pytest -q tests/test_connected_empirical_open.py -k source-reader
+pytest -q tests/test_connected_empirical_open.py::test_empirical_postdispatch_reads_are_durable \
+  -k lost_response
+pytest -q tests/test_connected_empirical_open.py::test_empirical_postdispatch_reads_are_durable \
+  -k 'rejected and acknowledged'
+pytest -q tests/test_postgres_roles.py \
+  tests/test_native_atomic_admission.py::test_scoped_api_denials_and_backing_privileges \
+  tests/test_native_atomic_admission.py::test_writer_direct_invocation_and_reprovisioning
+ruff check .
+ruff format --check .
+mypy src
+```
+
+No broker requests, orders, CLOSE implementation, operational enablement,
+deployment changes or merge occurred.
 
 ### 65D.4C final design refinement (F30–F33)
 

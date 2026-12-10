@@ -23,7 +23,8 @@ BEGIN
     );
     acquisition_api := acquisition_api OR EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0032_empirical_recon_uncertain'
+        WHERE version_num IN ('0032_empirical_recon_uncertain',
+            '0033_empirical_native_successor')
     );
     IF acquisition_api AND NOT EXISTS (
         SELECT FROM pg_namespace
@@ -38,7 +39,8 @@ BEGIN
     );
     authority_schema := authority_schema OR EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0032_empirical_recon_uncertain'
+        WHERE version_num IN ('0032_empirical_recon_uncertain',
+            '0033_empirical_native_successor')
     );
     IF authority_schema AND NOT EXISTS (
         SELECT FROM pg_namespace
@@ -61,7 +63,8 @@ BEGIN
     );
     approval_schema := approval_schema OR EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0032_empirical_recon_uncertain'
+        WHERE version_num IN ('0032_empirical_recon_uncertain',
+            '0033_empirical_native_successor')
     );
     IF (SELECT count(*) FROM public.alembic_version) <> 1
         OR (NOT approval_schema AND NOT EXISTS (
@@ -86,9 +89,18 @@ BEGIN
             CREATE ROLE mrml_admission_owner NOLOGIN;
         END IF;
     END IF;
+    IF EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0033_empirical_native_successor'
+    ) AND NOT EXISTS (
+        SELECT FROM pg_roles WHERE rolname = 'mrml_reconciliation_service'
+    ) THEN
+        CREATE ROLE mrml_reconciliation_service NOLOGIN;
+    END IF;
 
     FOR role_name IN SELECT rolname FROM pg_roles WHERE rolname IN (
-        'mrml_runtime', 'mrml_issuer', 'mrml_admission_service', 'mrml_admission_owner'
+        'mrml_runtime', 'mrml_issuer', 'mrml_admission_service',
+        'mrml_admission_owner', 'mrml_reconciliation_service'
     ) LOOP
         SELECT * INTO STRICT role_row FROM pg_roles WHERE rolname = role_name;
         IF role_row.rolsuper OR role_row.rolcreatedb OR role_row.rolcreaterole
@@ -97,6 +109,7 @@ BEGIN
             OR (role_name = 'mrml_issuer' AND role_row.rolcanlogin AND NOT approval_schema)
             OR (role_name IN ('mrml_admission_service', 'mrml_admission_owner')
                 AND role_row.rolcanlogin)
+            OR (role_name = 'mrml_reconciliation_service' AND role_row.rolcanlogin)
             OR EXISTS (
                 SELECT FROM pg_auth_members
                 WHERE member = role_row.oid OR roleid = role_row.oid
@@ -125,6 +138,7 @@ BEGIN
                             to_regprocedure('mrml_acquisition_api.inspect_empirical_hold(uuid,uuid,jsonb)'),
                             to_regprocedure('mrml_acquisition_api.empirical_dispatch_phase(jsonb,text,jsonb)'),
                             to_regprocedure('mrml_acquisition_api.empirical_reconciliation_snapshot(uuid,uuid,text)'),
+                            to_regprocedure('mrml_acquisition_api.read_empirical_reconciliation_source(uuid,uuid,text)'),
                             to_regprocedure('mrml_acquisition_api.record_empirical_reconciliation_observation(uuid,uuid,text,uuid,text)'),
                             to_regprocedure('mrml_acquisition_api.reserve_empirical_reconciliation_read(uuid,uuid,text,uuid,text)'),
                             to_regprocedure('mrml_acquisition_api.empirical_reconciliation_scope_allowed(uuid)'),
@@ -140,7 +154,8 @@ BEGIN
             ) THEN
             RAISE EXCEPTION 'Unsafe existing role: %', role_name;
         END IF;
-        IF role_name IN ('mrml_admission_service', 'mrml_admission_owner') THEN
+        IF role_name IN ('mrml_admission_service', 'mrml_admission_owner',
+            'mrml_reconciliation_service') THEN
             EXECUTE format('REVOKE ALL ON DATABASE %I FROM %I', current_database(), role_name);
             EXECUTE format('REVOKE ALL ON SCHEMA public FROM %I', role_name);
             EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', role_name);
@@ -150,13 +165,17 @@ BEGIN
     END LOOP;
     IF authority_schema THEN
         REVOKE ALL ON SCHEMA mrml_authority
-            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service,
+                mrml_admission_owner;
         REVOKE ALL ON ALL TABLES IN SCHEMA mrml_authority
-            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service,
+                mrml_admission_owner;
         REVOKE ALL ON ALL ROUTINES IN SCHEMA mrml_authority
-            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service,
+                mrml_admission_owner;
         REVOKE ALL ON ALL SEQUENCES IN SCHEMA mrml_authority
-            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service,
+                mrml_admission_owner;
     END IF;
 
     -- Table-level REVOKE does not clear direct grants on individual columns.
@@ -230,7 +249,8 @@ DO $$ BEGIN
         SELECT FROM public.alembic_version WHERE version_num IN ('0009_exact_action_approvals', '0010_execution_reservations', '0011_atomic_admission_foundation', '0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission', '0018_native_authority', '0019_protected_recovery', '0020_open_reconciliation', '0021_dispatch_attempt', '0022_empirical_demo_policy', '0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
     ) OR EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0032_empirical_recon_uncertain'
+        WHERE version_num IN ('0032_empirical_recon_uncertain',
+            '0033_empirical_native_successor')
     ) THEN
         -- Read-only access supports existing full-close evidence verification.
         GRANT SELECT ON public.execution_approvals, public.execution_claims,
@@ -248,16 +268,21 @@ DO $$ BEGIN
         SELECT FROM public.alembic_version WHERE version_num IN ('0012_protected_acquisition', '0013_account_integrity', '0014_admission_principals', '0015_native_evidence', '0016_approval_policy', '0017_native_admission', '0018_native_authority', '0019_protected_recovery', '0020_open_reconciliation', '0021_dispatch_attempt', '0022_empirical_demo_policy', '0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
     ) OR EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0032_empirical_recon_uncertain'
+        WHERE version_num IN ('0032_empirical_recon_uncertain',
+            '0033_empirical_native_successor')
     ) THEN
         REVOKE ALL ON SCHEMA mrml_acquisition_api
-            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service,
+                mrml_admission_owner;
         REVOKE ALL ON ALL ROUTINES IN SCHEMA mrml_acquisition_api
-            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service,
+                mrml_admission_owner;
         REVOKE ALL ON ALL TABLES IN SCHEMA mrml_acquisition_api
-            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service,
+                mrml_admission_owner;
         REVOKE ALL ON ALL SEQUENCES IN SCHEMA mrml_acquisition_api
-            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service,
+                mrml_admission_owner;
         GRANT USAGE ON SCHEMA mrml_acquisition_api
             TO mrml_admission_service, mrml_admission_owner;
         GRANT USAGE ON SCHEMA public, mrml_authority TO mrml_admission_owner;
@@ -292,7 +317,8 @@ DO $$ BEGIN
         SELECT FROM public.alembic_version WHERE version_num IN ('0015_native_evidence', '0016_approval_policy', '0017_native_admission', '0018_native_authority', '0019_protected_recovery', '0020_open_reconciliation', '0021_dispatch_attempt', '0022_empirical_demo_policy', '0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
     ) OR EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0032_empirical_recon_uncertain'
+        WHERE version_num IN ('0032_empirical_recon_uncertain',
+            '0033_empirical_native_successor')
     ) THEN
         REVOKE ALL ON mrml_authority.native_evidence
             FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service, mrml_admission_owner;
@@ -317,7 +343,8 @@ DO $$ BEGIN
         SELECT FROM public.alembic_version WHERE version_num IN ('0016_approval_policy', '0017_native_admission', '0018_native_authority', '0019_protected_recovery', '0020_open_reconciliation', '0021_dispatch_attempt', '0022_empirical_demo_policy', '0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
     ) OR EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0032_empirical_recon_uncertain'
+        WHERE version_num IN ('0032_empirical_recon_uncertain',
+            '0033_empirical_native_successor')
     ) THEN
         GRANT EXECUTE ON FUNCTION public.mrml_present_approval_policy(text, text),
             public.mrml_issue_approval_v2(
@@ -332,7 +359,8 @@ DO $$ BEGIN
         SELECT FROM public.alembic_version WHERE version_num IN ('0018_native_authority', '0019_protected_recovery', '0020_open_reconciliation', '0021_dispatch_attempt', '0022_empirical_demo_policy', '0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
     ) OR EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0032_empirical_recon_uncertain'
+        WHERE version_num IN ('0032_empirical_recon_uncertain',
+            '0033_empirical_native_successor')
     ) THEN
         GRANT UPDATE (id) ON public.execution_accounts TO mrml_admission_owner;
         GRANT EXECUTE ON FUNCTION mrml_authority.lock_account(uuid)
@@ -388,7 +416,8 @@ DO $$ BEGIN
         SELECT FROM public.alembic_version WHERE version_num IN ('0019_protected_recovery', '0020_open_reconciliation', '0021_dispatch_attempt', '0022_empirical_demo_policy', '0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
     ) OR EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0032_empirical_recon_uncertain'
+        WHERE version_num IN ('0032_empirical_recon_uncertain',
+            '0033_empirical_native_successor')
     ) THEN
         GRANT SELECT ON mrml_authority.native_recovery_holds, mrml_authority.native_recovery_events
             TO mrml_admission_owner;
@@ -423,7 +452,8 @@ DO $$ BEGIN
         SELECT FROM public.alembic_version WHERE version_num IN ('0023_empirical_open_approval', '0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
     ) OR EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0032_empirical_recon_uncertain'
+        WHERE version_num IN ('0032_empirical_recon_uncertain',
+            '0033_empirical_native_successor')
     ) THEN
         GRANT EXECUTE ON FUNCTION public.mrml_present_empirical_open(uuid, text, text),
             public.mrml_issue_empirical_open(uuid, text, text, uuid, uuid, uuid, text,
@@ -438,7 +468,8 @@ DO $$ BEGIN
         SELECT FROM public.alembic_version WHERE version_num IN ('0024_empirical_open_admission', '0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
     ) OR EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0032_empirical_recon_uncertain'
+        WHERE version_num IN ('0032_empirical_recon_uncertain',
+            '0033_empirical_native_successor')
     ) THEN
         GRANT SELECT ON mrml_authority.empirical_open_approvals,
             mrml_authority.empirical_open_decisions,
@@ -470,7 +501,8 @@ DO $$ BEGIN
         SELECT FROM public.alembic_version WHERE version_num IN ('0025_empirical_open_dispatch', '0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
     ) OR EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0032_empirical_recon_uncertain'
+        WHERE version_num IN ('0032_empirical_recon_uncertain',
+            '0033_empirical_native_successor')
     ) THEN
         GRANT SELECT, INSERT ON mrml_authority.dispatch_attempts,
             mrml_authority.dispatch_markers, mrml_authority.empirical_dispatch_preflights,
@@ -489,7 +521,8 @@ DO $$ BEGIN
         WHERE version_num IN ('0026_empirical_open_read_budget', '0027_empirical_open_attribution', '0028_empirical_recon_integrity', '0029_empirical_open_recon', '0030_empirical_recon_service', '0031_empirical_recon_readback')
     ) OR EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0032_empirical_recon_uncertain'
+        WHERE version_num IN ('0032_empirical_recon_uncertain',
+            '0033_empirical_native_successor')
     ) THEN
         GRANT SELECT, INSERT ON mrml_authority.empirical_reconciliation_reads
             TO mrml_admission_owner;
@@ -525,7 +558,8 @@ DO $$ BEGIN
         )
     ) OR EXISTS (
         SELECT FROM public.alembic_version
-        WHERE version_num = '0032_empirical_recon_uncertain'
+        WHERE version_num IN ('0032_empirical_recon_uncertain',
+            '0033_empirical_native_successor')
     ) THEN
         DO $rls$
         DECLARE relation_name text; scope_column text;
@@ -704,6 +738,44 @@ DO $$ BEGIN
         ALTER FUNCTION
             mrml_authority.bind_empirical_open_reconciliation_result()
             OWNER TO mrml_admission_owner;
+    END IF;
+END $$;
+
+DO $$ BEGIN
+    IF EXISTS (
+        SELECT FROM public.alembic_version
+        WHERE version_num = '0033_empirical_native_successor'
+    ) THEN
+        REVOKE ALL ON SCHEMA public, mrml_authority, mrml_acquisition_api
+            FROM mrml_reconciliation_service;
+        REVOKE ALL ON ALL TABLES IN SCHEMA public, mrml_authority,
+            mrml_acquisition_api FROM mrml_reconciliation_service;
+        REVOKE ALL ON ALL SEQUENCES IN SCHEMA public, mrml_authority,
+            mrml_acquisition_api FROM mrml_reconciliation_service;
+        REVOKE ALL ON ALL ROUTINES IN SCHEMA mrml_acquisition_api
+            FROM mrml_reconciliation_service;
+        GRANT USAGE ON SCHEMA mrml_acquisition_api
+            TO mrml_reconciliation_service;
+
+        ALTER FUNCTION mrml_acquisition_api.read_empirical_reconciliation_source(
+            uuid,uuid,text
+        ) OWNER TO mrml_admission_owner;
+        GRANT EXECUTE ON FUNCTION
+            mrml_acquisition_api.read_empirical_reconciliation_source(uuid,uuid,text)
+            TO mrml_admission_owner, mrml_reconciliation_service;
+
+        REVOKE ALL ON FUNCTION
+            mrml_acquisition_api.record_empirical_open_reconciliation(
+                uuid,uuid,text,text,text,uuid,integer,uuid,uuid,uuid,uuid,uuid,
+                timestamptz,timestamptz,jsonb,jsonb
+            ) FROM PUBLIC, mrml_admission_service;
+        REVOKE ALL ON FUNCTION
+            mrml_acquisition_api.record_empirical_open_attribution(
+                uuid,uuid,text,text,text
+            ) FROM PUBLIC, mrml_admission_service;
+        REVOKE ALL ON mrml_authority.empirical_native_reconciliation_lineage
+            FROM PUBLIC, mrml_runtime, mrml_issuer, mrml_admission_service,
+                mrml_reconciliation_service;
     END IF;
 END $$;
 

@@ -60,7 +60,7 @@ from mrml.data._empirical_open_reconciliation import (
     ProtectedSyntheticEmpiricalOpenReads,
 )
 from mrml.data._ig_dispatch import _FixtureReply
-from mrml.data.ig import IGClient
+from mrml.data.ig import IGClient, IGConfirmation, IGNativeExposure
 from mrml.data.ig_empirical_policy import CANONICAL, SHA256
 from mrml.data.ig_native_market import IGReadTiming
 from mrml.data.protected_acquisition import (
@@ -1020,6 +1020,17 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
         (
             "0.10",
             False,
+            "0.00",
+            "0.10",
+            "10711",
+            "expected",
+            "source-reader",
+            "acknowledged",
+            False,
+        ),
+        (
+            "0.10",
+            False,
             "0.01",
             "0.10",
             "10711",
@@ -1323,6 +1334,155 @@ def test_empirical_postdispatch_reads_are_durable(
         )
     snapshot = replay_inputs["snapshot"]
     action, eligibility = replay_inputs["action"], replay_inputs["eligibility"]
+    if commit_mode in {"polling", "source-reader"}:
+        _, assessment_id = reconciliation.replay_empirical_gate_evidence(
+            snapshot, GateJournal(owner)
+        )
+        assert assessment_id is not None
+    if commit_mode == "source-reader":
+        with owner.connect() as db:
+            db.exec_driver_sql("SET SESSION AUTHORIZATION mrml_reconciliation_service")
+            source = db.execute(
+                text("""
+                SELECT mrml_acquisition_api.read_empirical_reconciliation_source(
+                    :attempt, :principal, :account
+                )
+            """),
+                {
+                    "attempt": attempt,
+                    "principal": principal,
+                    "account": config.account_id,
+                },
+            ).scalar_one()
+            refused = db.execute(
+                text("""
+                SELECT mrml_acquisition_api.read_empirical_reconciliation_source(
+                    :attempt, :principal, :account
+                )
+            """),
+                {
+                    "attempt": attempt,
+                    "principal": principal,
+                    "account": "unrelated-account",
+                },
+            ).scalar_one()
+            db.exec_driver_sql("RESET SESSION AUTHORIZATION")
+        assert source["attempt"] == str(attempt)
+        assert source["principal"] == str(principal)
+        assert source["scope"] == snapshot["scope"]
+        assert source["document"] == snapshot["document"]
+        assert source["digest"] == snapshot["digest"]
+        assert (
+            len(
+                [
+                    observation
+                    for observation in source["observations"]
+                    if observation["canonical"] is not None
+                ]
+            )
+            == 2
+        )
+        assert refused is None
+        terminal_model = reconciliation._decode(
+            terminal_confirmation["value"], IGConfirmation
+        )
+        exposure_model = reconciliation._decode(
+            inventory_observation["value"], IGNativeExposure
+        )
+        standalone = reconciliation.attribute_open(
+            terminal_model,
+            replace(
+                exposure_model,
+                account=replace(exposure_model.account, currency="EUR"),
+            ),
+            eligibility,
+            snapshot["reference"],
+            json.loads(action.canonical)["side"],
+        )
+        assert standalone.outcome == "abnormal"
+        assert set(standalone.findings) == {
+            "account_financial_consistency",
+            "account_margin",
+        }
+        original_decode = reconciliation._decode
+        for field in ("account_scope", "account"):
+            with monkeypatch.context() as patch:
+
+                def decode_non_sek(value, expected_type, *, field=field):
+                    result = original_decode(value, expected_type)
+                    if expected_type is not IGNativeExposure:
+                        return result
+                    if field == "account_scope":
+                        return replace(
+                            result,
+                            account_scope=replace(result.account_scope, currency="EUR"),
+                        )
+                    return replace(
+                        result,
+                        account=replace(result.account, currency="EUR"),
+                    )
+
+                patch.setattr(reconciliation, "_decode", decode_non_sek)
+                with pytest.raises(
+                    AcquisitionRefused, match="inventory scope mismatch"
+                ):
+                    reconciliation._replay_attribution(snapshot, action, eligibility)
+        return
+    if commit_mode == "polling":
+        return
+    with owner.connect() as db:
+        native_foundation = db.scalar(
+            text("""
+            SELECT version_num = '0033_empirical_native_successor'
+            FROM public.alembic_version
+        """)
+        )
+    if native_foundation:
+        service = create_engine(config.database_dsn)
+        try:
+            assert_denied(
+                service,
+                """
+                SELECT mrml_acquisition_api.record_empirical_open_reconciliation(
+                    NULL::uuid, NULL::uuid, NULL::text, NULL::text, NULL::text,
+                    NULL::uuid, NULL::integer, NULL::uuid, NULL::uuid, NULL::uuid,
+                    NULL::uuid, NULL::uuid, NULL::timestamptz, NULL::timestamptz,
+                    NULL::jsonb, NULL::jsonb
+                )
+                """,
+            )
+            assert_denied(
+                service,
+                """
+                SELECT mrml_acquisition_api.record_empirical_open_attribution(
+                    NULL::uuid, NULL::uuid, NULL::text, NULL::text, NULL::text
+                )
+                """,
+            )
+        finally:
+            service.dispose()
+        with owner.connect() as db:
+            status = db.execute(
+                text("""
+                SELECT mrml_authority.native_hold_state(d.hold_id),
+                    (SELECT count(*) FROM
+                        mrml_authority.empirical_open_reconciliation_results r
+                     WHERE r.attempt_id = a.id),
+                    (SELECT count(*) FROM
+                        mrml_authority.empirical_native_reconciliation_lineage l
+                     WHERE l.attempt_id = a.id),
+                    (SELECT count(*) FROM public.broker_gate_transitions t
+                     WHERE t.claim_id = a.claim_id
+                        AND t.reason = 'OPENING_RESOLVED')
+                FROM mrml_authority.dispatch_attempts a
+                JOIN mrml_authority.empirical_open_decisions d
+                    ON d.id = a.empirical_decision_id
+                WHERE a.id = :attempt
+            """),
+                {"attempt": attempt},
+            ).one()
+        assert tuple(status) == ("pending", 0, 0, 0)
+        return
     if outcome in {"expected", "abnormal", "rejected"}:
         with owner.connect() as db:
             expiry = db.scalar(

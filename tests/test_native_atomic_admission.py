@@ -756,6 +756,7 @@ def test_scoped_api_denials_and_backing_privileges(rehearsal):
                         "inspect_empirical_hold",
                         "empirical_dispatch_phase",
                         "empirical_reconciliation_snapshot",
+                        "read_empirical_reconciliation_source",
                         "record_empirical_reconciliation_observation",
                         "reserve_empirical_reconciliation_read",
                         "empirical_reconciliation_context",
