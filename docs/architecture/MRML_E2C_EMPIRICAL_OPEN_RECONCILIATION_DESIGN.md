@@ -240,14 +240,15 @@ Do not grant extra reads or extend any deadline.
 | Exact affected deal and independent inventory | Exactly one account-wide position has `deal_id == confirmation.deal_id`; its `deal_reference` equals the original allocated reference, EPIC and direction match the approval, status is absent or `OPEN`, `open_level` is finite/positive and size positive. The accepted expected case requires this sole position's size exactly `0.10` and the complete working-order list empty. Missing/duplicate deal identity, wrong scope/reference/instrument/direction or incomplete inventory is unresolved; extra positions/orders or non-0.10 size is abnormal when identity is otherwise attributable. |
 | Ordinary exact protection | Position `booked_terms.stop_level` is `available` and equals confirmation stop. For BUY require `open_level - stop_level == 100`; for SELL require `stop_level - open_level == 100` (equivalently `sign * (open_level - stop_level) == 100`, BUY sign +1, SELL sign −1). `controlled_risk` must be available and exactly `false` (ordinary, non-guaranteed). Booked `limit_level` must be `missing`, confirmation limit absent, and both `trailing_step` and `trailing_stop_distance` must be `missing`. Once target deal structure is attributable, absent booked terms or any missing/unexpected/mismatched protection field is the classifier's `unexpected_protection` abnormal finding. Malformed source documents that cannot be decoded remain unresolved before classification. |
 | Execution deviation | Compare booked `open_level` to the original native reference above using `sign * (open_level - native_reference)`. Expected requires the absolute value at or below the reviewed `50` native-point threshold; exactly 50 passes, greater than 50 is abnormal. Missing original reference is not expected (the current Python classifier reports `execution_deviation`/abnormal once the deal itself is attributable); malformed source identity remains unresolved. Preserve actual signed deviation in the result. |
-| Account identity and currency | Before `attribute_open()`, `_replay_attribution()` requires account scope and account ID to match the immutable action, `account.active is true`, `account.account_type == CFD`, `account.status == ENABLED`, and native account-scope currency `SEK`; failure of those source/scope checks is unresolved and held. Within `attribute_open()`, `account.currency` must be `SEK`; a mismatch is an abnormal financial-consistency and margin finding, not unresolved. |
+| Account identity and currency | Before `attribute_open()`, the protected `_replay_attribution()` pipeline requires account scope and account ID to match the immutable action, `account.active is true`, `account.account_type == CFD`, `account.status == ENABLED`, and both `account_scope.currency` and `account.currency` to equal `SEK`. Failure of either currency or any of these source/scope checks is unresolved/refused and held, with no terminal attribution or successor. This upstream guard is stricter than standalone `attribute_open()` and is authoritative for protected reconciliation. |
 | SEK financial consistency | Read `balance`, `profit_loss`, `deposit`, and `available` from the retained native account balance. Each must be present and finite; `deposit >= 0`; `abs(available - (balance + profit_loss - deposit)) <= SEK 0.01`. Missing/nonfinite values or a failed arithmetic/currency check follow `attribute_open()` as abnormal account-financial evidence after source/account identity is otherwise established. |
 | Actual margin | Reported account margin is `deposit` only for isolated inventory (exactly one position and no working orders). It must exist, be nonnegative, account currency SEK, and be `<= SEK 500` (inclusive). Failure is abnormal. Preserve candidate/stressed-margin and their differences as audit fields when available, but they are not substitutes for actual reported margin. Do not recalculate admission stressed margin, nominal/stressed loss, opening spread, or reserve as reconciliation predicates. |
 | Final attribution | For a structurally attributable accepted booking, no findings from quantity, confirmation-size/execution agreement, protection, isolation, deviation, account consistency, or actual-margin checks means `expected`; one or more means `abnormal`. Preserve every actual finding and measured value. |
 | Definitive rejection | A matching original reference and supported `REJECTED` confirmation with reason exactly one of `MARKET_CLOSED`, `MARKET_OFFLINE`, or `INSTRUMENT_NOT_FOUND`, with complete account-wide zero positions, zero working orders and no affected deals, is `rejected`. Otherwise rejection is unresolved or conflicting, with the original hold pending. A rejected outcome never clears the hold or creates a CLOSE predecessor. |
 
-The SQL implementation must preserve the classifier's structural-versus-
-factual distinction: missing/mismatched reference, confirmation identity,
+The SQL implementation must reproduce the complete protected pipeline, not
+only the standalone classifier. Its structural-versus-factual distinction
+within `attribute_open()` is: missing/mismatched reference, confirmation identity,
 affected-deal identity, or target-position identity is unresolved; an
 attributable accepted deal with quantity, protection, isolation, deviation,
 account-currency/financial-consistency or margin findings is abnormal.
@@ -259,7 +260,12 @@ uncertain non-refused transport can be reconciled only from independent
 confirmation and inventory, while `refused` cannot yield an expected result.
 Exact session/receipt, chronology, completeness, digest, source-version and
 gate-history checks are additional database prerequisites; their failure is
-unresolved and held. On any non-expected outcome, no accepted
+unresolved and held. Explicit F34 differential cases distinguish (a) a
+non-SEK `account_scope.currency` or `account.currency`, which the protected
+pipeline refuses as unresolved before classification, from (b) a valid SEK
+scope/account identity with financial balance arithmetic inconsistent or
+reported margin above the limit, which is an attributable abnormal classifier
+result. Do not change `attribute_open()` to collapse these outcomes. On any non-expected outcome, no accepted
 `OPENING_RESOLVED` transition or hold-resolution event may be created.
 
 For `expected`, the gate precondition is exactly the original outstanding
