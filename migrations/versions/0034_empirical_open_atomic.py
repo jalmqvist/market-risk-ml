@@ -1262,6 +1262,23 @@ def downgrade() -> None:
                     'Cannot discard authoritative empirical OPEN reconciliation';
             END IF;
         END $$;
+        DO $manifest$
+        DECLARE journal_owner name;
+        BEGIN
+            SELECT pg_get_userbyid(relowner) INTO STRICT journal_owner
+            FROM pg_class WHERE oid = 'public.broker_assessments'::regclass;
+            EXECUTE format(
+                'ALTER FUNCTION public.mrml_check_broker_assessment_manifest() '
+                'OWNER TO %I', journal_owner
+            );
+        END
+        $manifest$;
+        ALTER FUNCTION public.mrml_check_broker_assessment_manifest()
+            SECURITY INVOKER;
+        ALTER FUNCTION public.mrml_check_broker_assessment_manifest()
+            RESET search_path;
+        GRANT EXECUTE ON FUNCTION public.mrml_check_broker_assessment_manifest()
+            TO PUBLIC;
         DROP FUNCTION mrml_authority.empirical_open_gate_replay(uuid,uuid);
         DROP FUNCTION mrml_acquisition_api.finalize_empirical_open(uuid,uuid,text);
         DROP FUNCTION

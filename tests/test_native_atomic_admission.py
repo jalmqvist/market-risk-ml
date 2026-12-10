@@ -766,11 +766,20 @@ def test_scoped_api_denials_and_backing_privileges(rehearsal):
                         "record_empirical_open_reconciliation",
                         "record_empirical_open_attribution",
                         "empirical_native_successor_predicate",
+                        "finalize_empirical_open",
+                        "read_empirical_open_finalization",
+                        "lock_empirical_open_finalization_scope",
                     )
                 ]
                 + [
                     "mrml_authority.bind_empirical_reconciliation_inputs",
                     "mrml_authority.bind_empirical_open_reconciliation_result",
+                    "mrml_authority.bind_empirical_native_projection",
+                    "mrml_authority.empirical_observation_digest",
+                    "mrml_authority.empirical_open_gate_replay",
+                    "mrml_authority.empirical_projection_json",
+                    "mrml_authority.empirical_projection_timestamp",
+                    "public.mrml_check_broker_assessment_manifest",
                 ]
             )
             assert not conn.scalar(
