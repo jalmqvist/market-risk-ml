@@ -476,8 +476,7 @@ class GateJournal(ObservationJournal):
             if session.bind is not None and session.bind.dialect.name == "postgresql":
                 empirical = bool(
                     session.scalar(
-                        select(ClaimRow.id)
-                        .where(
+                        select(ClaimRow.id).where(
                             ClaimRow.scope_id == account_id,
                             ClaimRow.id == claim.id,
                             text("empirical_decision_id IS NOT NULL"),
@@ -520,7 +519,10 @@ class GateJournal(ObservationJournal):
                     blockers.update(self._assessment_blockers(replay))
                 except ReplayUnavailable:
                     blockers.add(Blocker.EVIDENCE_UNREPLAYABLE)
-            if recorded is not None:
+            if recorded is not None and (
+                not empirical
+                or (assessment is not None and assessment.id == recorded.assessment_id)
+            ):
                 try:
                     resolution = self._recover_resolution(
                         session,

@@ -452,7 +452,7 @@ def upgrade() -> None:
         $$;
 
         REVOKE ALL ON FUNCTION
-           
+
                 mrml_acquisition_api.establish_empirical_hold(uuid,uuid,uuid,uuid,xid8,integer,jsonb),
             mrml_acquisition_api.write_empirical_open(uuid,text,timestamptz),
             mrml_acquisition_api.inspect_empirical_hold(uuid,uuid,jsonb)

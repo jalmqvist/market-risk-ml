@@ -31,7 +31,13 @@ from mrml.broker.empirical_open_approval import (
     issue_empirical_open,
     present_empirical_open,
 )
-from mrml.broker.evidence import PositionRead, Provenance, Scope, WorkingOrderRead
+from mrml.broker.evidence import (
+    Acknowledgement,
+    PositionRead,
+    Provenance,
+    Scope,
+    WorkingOrderRead,
+)
 from mrml.broker.gate import GateJournal
 from mrml.broker.journal import JournalStorageError
 from mrml.broker.mini_policy_admin import (
@@ -103,6 +109,18 @@ def test_empirical_reconciliation_migration_roundtrips(native_db):
             f"REVOKE CONNECT ON DATABASE {url.database} FROM mrml_admission_service"
         )
     provision(owner)
+    with owner.connect() as db:
+        for tick in (0, 120000, 123456):
+            value = datetime(2026, 12, 10, 12, 0, 0, tick, tzinfo=UTC)
+            assert (
+                db.scalar(
+                    text(
+                        "SELECT mrml_authority.empirical_projection_timestamp(:value)"
+                    ),
+                    {"value": value},
+                )
+                == value.isoformat()
+            )
     command.check(migration)
 
 
@@ -1210,6 +1228,18 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
             "0.10",
             "10711",
             "expected",
+            "journal-substitution",
+            "acknowledged",
+            False,
+            None,
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "expected",
             "polling",
             "acknowledged",
             False,
@@ -1961,16 +1991,14 @@ def test_empirical_postdispatch_reads_are_durable(
     action, eligibility = replay_inputs["action"], replay_inputs["eligibility"]
     if commit_mode in {"polling", "source-reader"}:
         with pytest.raises(JournalStorageError):
-            reconciliation.replay_empirical_gate_evidence(
-                snapshot, GateJournal(owner)
-            )
+            reconciliation.replay_empirical_gate_evidence(snapshot, GateJournal(owner))
         with owner.connect() as db:
-            assert db.scalar(
-                text("SELECT count(*) FROM public.broker_observations")
-            ) == 0
-            assert db.scalar(
-                text("SELECT count(*) FROM public.broker_assessments")
-            ) == 0
+            assert (
+                db.scalar(text("SELECT count(*) FROM public.broker_observations")) == 0
+            )
+            assert (
+                db.scalar(text("SELECT count(*) FROM public.broker_assessments")) == 0
+            )
     if commit_mode == "source-reader":
         with owner.connect() as db:
             db.exec_driver_sql("SET SESSION AUTHORIZATION mrml_reconciliation_service")
@@ -2082,36 +2110,99 @@ def test_empirical_postdispatch_reads_are_durable(
                 f"GRANT CONNECT ON DATABASE {url.database} "
                 "TO mrml_reconciliation_service"
             )
-        service = create_engine(
-            url.set(username="mrml_reconciliation_service")
-        )
-        protected = ProtectedOpenReconciliation(
-            service, action.scope, config.operators
-        )
+        service = create_engine(url.set(username="mrml_reconciliation_service"))
+        protected = ProtectedOpenReconciliation(service, action.scope, config.operators)
         try:
-            with pytest.raises(DBAPIError):
-                with service.begin() as db:
-                    db.execute(
-                        text("""
-                        SELECT mrml_acquisition_api.finalize_empirical_open(
-                            :attempt, :principal, :account
-                        )
-                    """),
-                        {
-                            "attempt": attempt,
-                            "principal": uuid4(),
-                            "account": config.account_id,
-                        },
+            identity = {
+                "attempt": attempt,
+                "principal": principal,
+                "account": config.account_id,
+            }
+            finalize = text("""
+                SELECT mrml_acquisition_api.finalize_empirical_open(
+                    :attempt, :principal, :account
+                )
+            """)
+            if commit_mode == "finalized":
+                with service.connect() as db:
+                    assert db.scalar(text("SELECT session_user")) == (
+                        "mrml_reconciliation_service"
                     )
-            assert_denied(
-                service,
-                "INSERT INTO public.broker_assessments DEFAULT VALUES",
-            )
-            assert_denied(
-                service,
-                "INSERT INTO mrml_authority.empirical_native_projection_lineage "
-                "DEFAULT VALUES",
-            )
+                for incorrect in (
+                    {"attempt": uuid4()},
+                    {"principal": uuid4()},
+                    {"account": "unrelated-account"},
+                ):
+                    with pytest.raises(DBAPIError, match="Exact empirical OPEN source"):
+                        with service.begin() as db:
+                            db.execute(finalize, identity | incorrect)
+                for table in (
+                    "public.broker_observations",
+                    "public.broker_assessments",
+                    "public.broker_gate_transitions",
+                    "mrml_authority.empirical_reconciliation_observations",
+                    "mrml_authority.empirical_native_projection_lineage",
+                    "mrml_authority.empirical_native_reconciliation_lineage",
+                    "mrml_authority.empirical_open_reconciliation_results",
+                    "mrml_authority.native_recovery_events",
+                ):
+                    assert_denied(service, f"INSERT INTO {table} DEFAULT VALUES")
+                assert_denied(service, "SET ROLE mrml_admission_owner")
+                assert_denied(
+                    service,
+                    """
+                    SELECT mrml_acquisition_api.record_empirical_open_reconciliation(
+                        NULL::uuid, NULL::uuid, NULL::text, NULL::text, NULL::text,
+                        NULL::uuid, NULL::integer, NULL::uuid, NULL::uuid, NULL::uuid,
+                        NULL::uuid, NULL::uuid, NULL::timestamptz, NULL::timestamptz,
+                        NULL::jsonb, NULL::jsonb
+                    )
+                    """,
+                )
+                for role in ("mrml_runtime", "mrml_issuer", "mrml_admission_service"):
+                    caller = create_engine(url.set(username=role))
+                    try:
+                        with pytest.raises(DBAPIError) as error, caller.begin() as db:
+                            assert db.scalar(text("SELECT session_user")) == role
+                            db.execute(finalize, identity)
+                        assert error.value.orig.sqlstate == "42501"
+                    finally:
+                        caller.dispose()
+            if outcome == "unresolved":
+                with service.begin() as db:
+                    assert db.scalar(finalize, identity)["outcome"] == "unresolved"
+
+            if commit_mode == "journal-substitution":
+                journal = ObservationJournal(owner)
+                unrelated_ack = Acknowledgement(
+                    Provenance(
+                        "ordinary-unrelated-ack",
+                        action.scope,
+                        datetime.now(UTC),
+                        "attempt-response",
+                    ),
+                    "unrelated-reference",
+                )
+                with (
+                    pytest.raises(DBAPIError, match="requires native lineage"),
+                    journal._sessions.begin() as session,
+                ):
+                    journal.record_transaction(
+                        uuid4(), opening.id, unrelated_ack, session=session
+                    )
+                # Seed a historical generic row to test the finalizer's own guard.
+                with journal._transaction() as session:
+                    session.execute(
+                        text("SET LOCAL session_replication_role = replica")
+                    )
+                    journal.record_transaction(
+                        uuid4(), opening.id, unrelated_ack, session=session
+                    )
+                with pytest.raises(
+                    DBAPIError, match="Exact pending empirical OPEN hold"
+                ):
+                    with service.begin() as db:
+                        db.execute(finalize, identity)
             finalizing_modes = {
                 "finalized",
                 "finalized-uncertain",
@@ -2125,15 +2216,21 @@ def test_empirical_postdispatch_reads_are_durable(
             }
             if commit_mode not in finalizing_modes:
                 with owner.connect() as db:
-                    assert db.scalar(
-                        text("""
+                    assert (
+                        db.scalar(
+                            text("""
                         SELECT count(*) FROM
                             mrml_authority.empirical_open_reconciliation_results
                     """)
-                    ) == 0
-                    assert db.scalar(
-                        text("SELECT count(*) FROM public.broker_gate_transitions")
-                    ) == 0
+                        )
+                        == 0
+                    )
+                    assert (
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_gate_transitions")
+                        )
+                        == 0
+                    )
                 return
 
             if commit_mode in {"committed", "aborted"}:
@@ -2153,9 +2250,7 @@ def test_empirical_postdispatch_reads_are_durable(
                         None, None, OSError("synthetic reconciliation commit loss")
                     )
 
-                event.listen(
-                    service, "before_cursor_execute", identify_finalizer_write
-                )
+                event.listen(service, "before_cursor_execute", identify_finalizer_write)
                 event.listen(service, "commit", lose_commit_acknowledgement)
 
             if commit_mode == "interrupted":
@@ -2178,6 +2273,12 @@ def test_empirical_postdispatch_reads_are_durable(
 
             try:
                 if commit_mode == "competing":
+                    both_callers = Barrier(2, timeout=5)
+
+                    def rendezvous(worker):
+                        both_callers.wait()
+                        return worker.reconcile_empirical_open(attempt, peer)
+
                     competitors = [
                         protected,
                         ProtectedOpenReconciliation(
@@ -2185,14 +2286,7 @@ def test_empirical_postdispatch_reads_are_durable(
                         ),
                     ]
                     with ThreadPoolExecutor(max_workers=2) as pool:
-                        actual = list(
-                            pool.map(
-                                lambda worker: worker.reconcile_empirical_open(
-                                    attempt, peer
-                                ),
-                                competitors,
-                            )
-                        )
+                        actual = list(pool.map(rendezvous, competitors))
                     assert actual == ["expected", "expected"]
                 elif commit_mode == "aborted":
                     with pytest.raises(
@@ -2223,10 +2317,13 @@ def test_empirical_postdispatch_reads_are_durable(
                                 text("SELECT count(*) FROM public.broker_assessments")
                             ),
                         ) == before
+                elif commit_mode in {"finalized", "finalized-uncertain"}:
+                    with service.begin() as db:
+                        direct_result = db.scalar(finalize, identity)
+                    assert direct_result["outcome"] == "expected"
+                    assert direct_result["source_sha256"] == snapshot["digest"]
                 else:
                     expected = {
-                        "finalized": "expected",
-                        "finalized-uncertain": "expected",
                         "finalized-abnormal": "abnormal",
                         "finalized-rejected": "rejected",
                         "finalized-unresolved": "unresolved",
@@ -2277,9 +2374,54 @@ def test_empirical_postdispatch_reads_are_durable(
                         and commit_mode not in {"aborted", "interrupted"}
                         else 0
                     )
+                    assert (
+                        db.scalar(
+                            text(
+                                "SELECT count(*) FROM mrml_authority.dispatch_attempts"
+                            )
+                        )
+                        == 1
+                    )
+                    accepted = outcome == "expected" and commit_mode not in {
+                        "aborted",
+                        "interrupted",
+                    }
                     assert db.scalar(
-                        text("SELECT count(*) FROM mrml_authority.dispatch_attempts")
-                    ) == 1
+                        text("""
+                        SELECT count(*)
+                        FROM mrml_authority.empirical_native_reconciliation_lineage
+                    """)
+                    ) == int(stored is not None)
+                    assert db.scalar(
+                        text("""
+                        SELECT count(*)
+                        FROM mrml_authority.empirical_native_projection_lineage
+                    """)
+                    ) == (
+                        (5 if transport_outcome == "acknowledged" else 4)
+                        if accepted
+                        else 0
+                    )
+                    assert db.scalar(
+                        text("""
+                        SELECT count(*)
+                        FROM mrml_authority.native_recovery_events
+                        WHERE state = 'committed'
+                    """)
+                    ) == int(accepted)
+                    assert (
+                        db.scalar(
+                            text("SELECT count(*) FROM public.broker_observations")
+                        )
+                        == (4 if transport_outcome == "acknowledged" else 3) * accepted
+                    )
+                    assert db.scalar(
+                        text("SELECT count(*) FROM public.broker_assessments")
+                    ) == int(accepted)
+                    assert db.scalar(
+                        text("SELECT mrml_authority.native_hold_state(:hold)"),
+                        {"hold": snapshot["hold"]},
+                    ) == ("committed" if accepted else "pending")
                 assert fixture.calls == [presentation.wire]
 
                 if outcome == "expected" and commit_mode not in {
@@ -2307,33 +2449,41 @@ def test_empirical_postdispatch_reads_are_durable(
                     runtime = create_engine(url.set(username="mrml_runtime"))
                     try:
                         with owner.connect() as db:
-                            evaluated_at = db.scalar(
+                            decided_at, recorded_at = db.execute(
                                 text("""
-                                SELECT evaluated_at
-                                FROM public.broker_assessments
-                                WHERE id = :assessment
+                                SELECT decided_at, recorded_at
+                                FROM public.broker_gate_transitions
+                                WHERE id = :transition
                             """),
-                                {"assessment": readback["assessment_id"]},
-                            )
+                                {"transition": readback["transition_id"]},
+                            ).one()
                         replayed = GateJournal(runtime).recover_gate(
-                            action.scope,
-                            at=evaluated_at + timedelta(seconds=1),
+                            action.scope, at=recorded_at
                         )
-
-                        print("DEBUG gate blockers", replayed.blockers)
-                        assert replayed.outstanding_claims == ()
+                        assert replayed.outstanding_claims == (), (
+                            replayed.blockers,
+                            decided_at,
+                            recorded_at,
+                        )
                         assert len(replayed.attributable_positions) == 1
-                        assert replayed.attributable_positions[0].deal_id == "booked-mini"
+                        assert (
+                            replayed.attributable_positions[0].deal_id == "booked-mini"
+                        )
                     finally:
                         runtime.dispose()
-                    assert protected.reconcile_empirical_open(attempt, peer) == "expected"
+                    assert (
+                        protected.reconcile_empirical_open(attempt, peer) == "expected"
+                    )
                     with owner.connect() as db:
-                        assert db.scalar(
-                            text("""
+                        assert (
+                            db.scalar(
+                                text("""
                             SELECT count(*) FROM
                                 mrml_authority.empirical_open_reconciliation_results
                         """)
-                        ) == 1
+                            )
+                            == 1
+                        )
             finally:
                 if commit_mode == "interrupted":
                     with owner.begin() as db:

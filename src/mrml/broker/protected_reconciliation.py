@@ -8,7 +8,7 @@ is present in this module.
 import json
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -618,7 +618,8 @@ class ProtectedOpenReconciliation:
                 predicate_outcome = predicate.get("outcome")
                 findings = predicate.get("findings")
                 if (
-                    predicate_outcome not in {
+                    predicate_outcome
+                    not in {
                         "expected",
                         "abnormal",
                         "rejected",
@@ -653,7 +654,7 @@ class ProtectedOpenReconciliation:
                         matches = actual == expected
                     elif expected is None:
                         matches = actual is None
-                    else:
+                    elif isinstance(expected, Decimal):
                         try:
                             tolerance = (
                                 Decimal("0.01") if key.endswith("_sek") else Decimal(0)
@@ -661,6 +662,8 @@ class ProtectedOpenReconciliation:
                             matches = abs(Decimal(str(actual)) - expected) <= tolerance
                         except (ArithmeticError, ValueError):
                             matches = False
+                    else:
+                        matches = False
                     if not matches:
                         return "unresolved"
                 if sorted(findings) != sorted(derived.findings):
@@ -685,9 +688,11 @@ class ProtectedOpenReconciliation:
                 )
         except (JournalStorageError, SQLAlchemyError):
             recovered = self._read_empirical_finalization(
-                attempt_id, principal_id, str(snapshot["digest"])
+                attempt_id,
+                principal_id,
+                str(snapshot["digest"])
                 if "snapshot" in locals() and isinstance(snapshot, dict)
-                else None
+                else None,
             )
             if recovered is not None:
                 return recovered

@@ -30,7 +30,8 @@ def upgrade() -> None:
                     ',' ORDER BY item.ordinality
                 ), '') || ']'
                 INTO result
-                FROM jsonb_array_elements(value) WITH ORDINALITY AS item(value, ordinality);
+                FROM jsonb_array_elements(value) WITH ORDINALITY
+                    AS item(value, ordinality);
                 RETURN result;
             WHEN 'number' THEN
                 RETURN trim_scale((value #>> '{}')::numeric)::text;
@@ -48,10 +49,10 @@ def upgrade() -> None:
                 || CASE
                     WHEN extract(microseconds FROM value AT TIME ZONE 'UTC')::bigint
                             % 1000000 = 0 THEN ''
-                    ELSE '.' || rtrim(lpad((
+                    ELSE '.' || lpad((
                         extract(microseconds FROM value AT TIME ZONE 'UTC')::bigint
                             % 1000000
-                    )::text, 6, '0'), '0')
+                    )::text, 6, '0')
                 END
                 || '+00:00'
         $$;
@@ -415,7 +416,8 @@ def upgrade() -> None:
                         confirmation_document->'limit_level', 'null'::jsonb
                     ) IS DISTINCT FROM 'null'::jsonb
                     OR NOT EXISTS (
-                        SELECT FROM mrml_authority.empirical_native_projection_lineage line
+                        SELECT
+                        FROM mrml_authority.empirical_native_projection_lineage line
                         WHERE line.attempt_id = wanted_attempt
                             AND line.projection_role = 'assessment'
                             AND line.projection_id = result_row.assessment_id
