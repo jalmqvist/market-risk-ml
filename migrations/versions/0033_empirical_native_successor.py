@@ -108,7 +108,7 @@ def upgrade() -> None:
             last_poll timestamptz;
             anchor timestamptz;
             deadline timestamptz;
-            recorded_at timestamptz;
+            observation_recorded_at timestamptz;
             reservation_reserved_at timestamptz;
             received_at timestamptz;
             started_at timestamptz;
@@ -455,16 +455,16 @@ def upgrade() -> None:
                             '["receipt_chronology_refused"]'
                         );
                     END IF;
-                    recorded_at := (item->>'recorded_at')::timestamptz;
+                    observation_recorded_at := (item->>'recorded_at')::timestamptz;
                     SELECT r.reserved_at INTO reservation_reserved_at
                     FROM mrml_authority.empirical_reconciliation_reads r
                     WHERE r.id = request_id
                         AND r.scope_id = (source->>'scope')::uuid
                         AND r.attempt_id = wanted_attempt
                         AND r.kind = receipt->>'kind';
-                    IF NOT FOUND OR received_at > recorded_at
-                        OR recorded_at < reservation_reserved_at
-                        OR recorded_at >= deadline THEN
+                    IF NOT FOUND OR received_at > observation_recorded_at
+                        OR observation_recorded_at < reservation_reserved_at
+                        OR observation_recorded_at >= deadline THEN
                         RETURN jsonb_build_object(
                             'outcome', 'unresolved', 'findings',
                             '["observation_recording_chronology_refused"]'
@@ -483,7 +483,7 @@ def upgrade() -> None:
                             AND r.id = (item->>'id')::uuid
                             AND item->>'kind' = read_document->>'last_kind'
                             AND o.digest = item->>'digest'
-                            AND o.recorded_at = recorded_at
+                            AND o.recorded_at = observation_recorded_at
                             AND o.recorded_at >= r.reserved_at
                             AND o.recorded_at < deadline
                     ) THEN
@@ -536,7 +536,7 @@ def upgrade() -> None:
                     'working_orders', 'positions_timing', 'working_orders_timing'
                 ]
                 OR jsonb_typeof(exposure->'account') IS DISTINCT FROM 'object'
-                OR exposure->'account' - ARRAY[
+                OR (exposure->'account') - ARRAY[
                     'account_id', 'currency', 'account_type', 'status', 'balances',
                     'active'
                 ] <> '{{}}'::jsonb
@@ -556,7 +556,7 @@ def upgrade() -> None:
                     (
                         jsonb_typeof(exposure->'account'->'balances')
                             IS DISTINCT FROM 'object'
-                        OR exposure->'account'->'balances' - ARRAY[
+                        OR (exposure->'account'->'balances') - ARRAY[
                             'balance', 'available', 'deposit', 'profit_loss'
                         ] <> '{{}}'::jsonb
                         OR NOT (exposure->'account'->'balances') ?& ARRAY[
@@ -565,12 +565,12 @@ def upgrade() -> None:
                     )
                 )
                 OR jsonb_typeof(exposure->'account_scope') IS DISTINCT FROM 'object'
-                OR exposure->'account_scope' - ARRAY['scope', 'currency']
+                OR (exposure->'account_scope') - ARRAY['scope', 'currency']
                     <> '{{}}'::jsonb
                 OR NOT (exposure->'account_scope') ?& ARRAY['scope', 'currency']
                 OR jsonb_typeof(exposure->'account_scope'->'scope')
                     IS DISTINCT FROM 'object'
-                OR exposure->'account_scope'->'scope' - ARRAY[
+                OR (exposure->'account_scope'->'scope') - ARRAY[
                     'provider', 'environment', 'account_id'
                 ] <> '{{}}'::jsonb
                 OR NOT (exposure->'account_scope'->'scope') ?& ARRAY[
@@ -586,7 +586,7 @@ def upgrade() -> None:
                     IS DISTINCT FROM 'string'
                 OR jsonb_typeof(exposure->'account_timing')
                     IS DISTINCT FROM 'object'
-                OR exposure->'account_timing' - ARRAY[
+                OR (exposure->'account_timing') - ARRAY[
                     'started_at', 'received_at', 'started_tick', 'received_tick'
                 ] <> '{{}}'::jsonb
                 OR NOT (exposure->'account_timing') ?& ARRAY[
@@ -594,7 +594,7 @@ def upgrade() -> None:
                 ]
                 OR jsonb_typeof(exposure->'positions_timing')
                     IS DISTINCT FROM 'object'
-                OR exposure->'positions_timing' - ARRAY[
+                OR (exposure->'positions_timing') - ARRAY[
                     'started_at', 'received_at', 'started_tick', 'received_tick'
                 ] <> '{{}}'::jsonb
                 OR NOT (exposure->'positions_timing') ?& ARRAY[
@@ -602,7 +602,7 @@ def upgrade() -> None:
                 ]
                 OR jsonb_typeof(exposure->'working_orders_timing')
                     IS DISTINCT FROM 'object'
-                OR exposure->'working_orders_timing' - ARRAY[
+                OR (exposure->'working_orders_timing') - ARRAY[
                     'started_at', 'received_at', 'started_tick', 'received_tick'
                 ] <> '{{}}'::jsonb
                 OR NOT (exposure->'working_orders_timing') ?& ARRAY[
@@ -1006,7 +1006,7 @@ def upgrade() -> None:
         EXCEPTION
         WHEN data_exception THEN
             RETURN jsonb_build_object(
-                'outcome', 'unresolved', 'findings', '["malformed_source"]'
+                'outcome', 'unresolved', 'findings', '["malformed_source"]'::jsonb
             );
         WHEN others THEN
             RAISE EXCEPTION 'Empirical predicate unavailable'
