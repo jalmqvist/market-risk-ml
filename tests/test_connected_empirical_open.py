@@ -93,9 +93,14 @@ def prepared(native_db, request):
 
 
 def test_empirical_reconciliation_migration_roundtrips(native_db):
-    owner, _, migration, _, _, _, _ = native_db
+    owner, url, migration, _, _, _, _ = native_db
     command.downgrade(migration, "0031_empirical_recon_readback")
     command.upgrade(migration, "head")
+    with owner.begin() as db:
+        db.exec_driver_sql("ALTER ROLE mrml_admission_service NOLOGIN")
+        db.exec_driver_sql(
+            f"REVOKE CONNECT ON DATABASE {url.database} FROM mrml_admission_service"
+        )
     provision(owner)
     command.check(migration)
 
@@ -1004,6 +1009,17 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
         (
             "0.10",
             False,
+            "0.00",
+            "0.10",
+            "10711",
+            "expected",
+            "polling",
+            "acknowledged",
+            False,
+        ),
+        (
+            "0.10",
+            False,
             "0.01",
             "0.10",
             "10711",
@@ -1186,19 +1202,25 @@ def test_empirical_postdispatch_reads_are_durable(
             "profitLoss": 0,
         },
     }
+    read_responses = [
+        {**SESSION_INFO, "dealingEnabled": True},
+        confirmation,
+        SESSION_INFO,
+        {"accounts": [account]},
+        {"positions": [] if rejected else [position]},
+        {"workingOrders": []},
+        SESSION_INFO,
+    ]
+    if commit_mode == "polling":
+        read_responses[1:1] = [
+            Stream({"errorCode": "error.confirms.deal-not-found"}, status=404),
+            Stream({"errorCode": "error.confirms.deal-not-found"}, status=404),
+        ]
     broker.responses = chain(
         broker.responses,
-        map(
-            Stream,
-            (
-                {**SESSION_INFO, "dealingEnabled": True},
-                confirmation,
-                SESSION_INFO,
-                {"accounts": [account]},
-                {"positions": [] if rejected else [position]},
-                {"workingOrders": []},
-                SESSION_INFO,
-            ),
+        (
+            response if isinstance(response, Stream) else Stream(response)
+            for response in read_responses
         ),
     )
     dispatch_reply = (
@@ -1210,7 +1232,7 @@ def test_empirical_postdispatch_reads_are_durable(
     worker = ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)
     worker._admit(opening.id, peer)
     assert fixture.calls == [presentation.wire]
-    assert len(broker.calls) == 15
+    assert len(broker.calls) == (17 if commit_mode == "polling" else 15)
     with owner.connect() as db:
         receipts = db.scalars(
             text("""
@@ -1218,7 +1240,7 @@ def test_empirical_postdispatch_reads_are_durable(
             ORDER BY reserved_at
         """)
         ).all()
-        assert receipts == [
+        expected_receipts = [
             "confirmation",
             "session",
             "accounts",
@@ -1226,6 +1248,9 @@ def test_empirical_postdispatch_reads_are_durable(
             "working_orders",
             "session",
         ]
+        if commit_mode == "polling":
+            expected_receipts[1:1] = ["confirmation", "confirmation"]
+        assert receipts == expected_receipts
         observations = db.scalars(
             text("""
             SELECT canonical::jsonb
@@ -1233,12 +1258,32 @@ def test_empirical_postdispatch_reads_are_durable(
             ORDER BY recorded_at
         """)
         ).all()
+        terminal_confirmation = next(
+            observation
+            for observation in observations
+            if observation["value"] is not None
+        )
+        inventory_observation = next(
+            observation
+            for observation in observations
+            if isinstance(observation["value"], dict)
+            and "positions" in observation["value"]
+        )
+        if commit_mode == "polling":
+            assert [observation["value"] for observation in observations[:3]] == [
+                None,
+                None,
+                terminal_confirmation["value"],
+            ]
         if rejected:
-            assert observations[0]["value"]["deal_status"] == "REJECTED"
-            assert observations[1]["value"]["positions"] == []
+            assert terminal_confirmation["value"]["deal_status"] == "REJECTED"
+            assert inventory_observation["value"]["positions"] == []
         else:
-            assert observations[0]["value"]["deal_id"] == "booked-mini"
-            assert observations[1]["value"]["positions"][0]["deal_id"] == "booked-mini"
+            assert terminal_confirmation["value"]["deal_id"] == "booked-mini"
+            assert (
+                inventory_observation["value"]["positions"][0]["deal_id"]
+                == "booked-mini"
+            )
         attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
     with owner.begin() as db:
         db.execute(

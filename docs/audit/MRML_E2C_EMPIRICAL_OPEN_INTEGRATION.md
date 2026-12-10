@@ -643,6 +643,63 @@ subsystem checkpoint; the manual small `postgres` profile does not cover this
 acceptance. No broker requests, orders, CLOSE implementation, operational
 enablement or deployment changes were made.
 
+### 65D.5A continuation — F35–F39 investigation and bounded corrections
+
+The current continuation started at `91bb67256cb29930957b62c3df927569da8b2ba0`.
+Both the accepted 65D.3 baseline
+`ed66988ff0f1c8ecd046907b3fcf8bb5a9efb791` and the requested continuation
+baseline `b22010a2cc31c20571514c89a331f87a9542378d` are ancestors of that
+head.
+
+The F35 failure is a test-fixture lifecycle issue, not an unsafe ownership or
+membership dependency and not a provisioning guard defect. The
+`native_db` fixture deliberately changes `mrml_admission_service` to LOGIN and
+grants CONNECT so it can exercise the restricted service. The migration
+round-trip test then reprovisions the same role without restoring the reviewed
+staged NOLOGIN/no-CONNECT state, so the role-safety guard correctly refuses it.
+The regression now restores NOLOGIN and revokes database CONNECT before
+reprovisioning. The provisioning checks remain unchanged; the focused
+round-trip test passes.
+
+F38 was the existing Ruff formatting failure in
+`tests/test_postgres_roles.py`. The file was formatted with the repository's
+Ruff version; focused `ruff check` and `ruff format --check` now pass.
+
+F39 was confirmed in `replay_empirical_gate_evidence`: it counted every
+confirmation observation and required exactly one, even though the retained
+replay permits not-found polls before terminal evidence. Gate replay now
+selects exactly one non-null terminal confirmation and rejects any later
+confirmation poll. A connected synthetic regression records two spaced
+not-found polls followed by one accepted confirmation and verifies the
+receipt sequence and resulting replay. It passes on disposable PostgreSQL 16.
+No polling spacing, deadline, receipt, read-budget or reservation rule was
+relaxed.
+
+F36 and F37 remain failures of the superseded caller-payload finalization
+path. F36's lost-response case reaches the protected successor gate without
+the native-backed, independently derived successor evidence it requires.
+F37's definitive-rejection path cannot verify the legacy finalizer's commit
+readback. These scenarios remain mandatory regressions; they are not being
+patched by weakening the gate or adding retry behavior. The 0033 foundation
+must remove the legacy caller-payload authority, and 65D.5B must replace that
+path with atomic native-source projection and readback. Until then, no
+successful expected successor is authorized by this checkpoint.
+
+The currency decision is now explicit in the design: protected replay's
+upstream guard treats either non-SEK `account_scope.currency` or
+`account.currency` as unresolved/refused, retaining the original hold and
+creating no terminal attribution or successor. Standalone `attribute_open()`
+is unchanged; its financial-consistency and margin findings remain abnormal
+when the protected source/scope guard has already passed.
+
+No 0033 migration, native source predicate, lineage contract or reconciliation
+role/privilege change has yet been implemented in this continuation. The two
+focused PostgreSQL regressions above and focused Ruff checks are not F34 or
+65D.5A acceptance. F18 remains open, the old caller-payload finalizer remains
+enabled, and the previous 85-pass/3-failure PostgreSQL result is not
+superseded. No broker requests, orders, CLOSE implementation, deployment
+changes or merge occurred.
+
 ### 65D.4C final design refinement (F30–F33)
 
 The reconciliation architecture document now records the refined trust

@@ -169,13 +169,9 @@ def test_empirical_reconciliation_provisioning_tracks_revision(isolated_db):
         assert actual == present
         assert set(owners) == present
         assert (
-            set(owners.values()) == {"mrml_admission_owner"}
-            if present
-            else not owners
+            set(owners.values()) == {"mrml_admission_owner"} if present else not owners
         )
-        assert attr_executable == (
-            attribution in present
-        )
+        assert attr_executable == (attribution in present)
         assert triggers == (
             {result_trigger, input_trigger}
             if input_binding in present

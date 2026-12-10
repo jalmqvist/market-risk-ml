@@ -121,7 +121,9 @@ def _replay_attribution(
             used_receipts.add(read.receipt_id)
             prior = read
         kinds = tuple(read.kind for read in reads)
-        if kinds == ("confirmation",) and confirmation is None:
+        if kinds == ("confirmation",):
+            if confirmation is not None:
+                raise AcquisitionRefused("Confirmation poll followed terminal evidence")
             if document["value"] is not None:
                 confirmation = _decode(document["value"], IGConfirmation)
         elif kinds == ("session", "accounts", "positions", "working_orders", "session"):
@@ -197,7 +199,7 @@ def replay_empirical_gate_evidence(
         document = json.loads(row["canonical"], object_pairs_hook=_unique_pairs)
         reads = _decode(document["receipts"], tuple[PhysicalRead, ...])
         kinds = tuple(read.kind for read in reads)
-        if kinds == ("confirmation",):
+        if kinds == ("confirmation",) and document["value"] is not None:
             confirmation_rows.append((document, reads[-1]))
         elif kinds == ("session", "accounts", "positions", "working_orders", "session"):
             inventory_rows.append((document, reads))

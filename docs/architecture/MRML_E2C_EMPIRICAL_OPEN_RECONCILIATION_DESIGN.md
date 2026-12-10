@@ -227,6 +227,9 @@ brackets, and complete coverage. Preserve the existing exclusive 20-second
 confirmation window, at most five GETs spaced at least two seconds apart,
 strictly under two seconds per request, and rolling 20-read/60-second budget.
 Do not grant extra reads or extend any deadline.
+Zero or more retained not-found confirmation polls may precede exactly one
+terminal accepted/rejected confirmation; no confirmation poll may follow that
+terminal response, and inventory is not read before it.
 
 ### Predicate/source mapping
 
