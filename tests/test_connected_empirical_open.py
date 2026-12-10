@@ -7,7 +7,7 @@ from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from itertools import chain
 from threading import Barrier, Event
 from types import SimpleNamespace
@@ -117,6 +117,34 @@ def issue(prepared, valid_for=90):
 def rewrite_synthetic_reconciliation_source(owner, attempt, mutation, level=None):
     with owner.begin() as db:
         db.exec_driver_sql("SET LOCAL session_replication_role = replica")
+        if mutation == "digest-mismatch":
+            db.exec_driver_sql("""
+                ALTER TABLE mrml_authority.empirical_reconciliation_observations
+                DROP CONSTRAINT empirical_reconciliation_observations_check
+            """)
+        if mutation == "unrecorded-reservation":
+            db.execute(
+                text("""
+                INSERT INTO mrml_authority.empirical_reconciliation_reads
+                    (id, scope_id, attempt_id, kind, reserved_at)
+                SELECT :id, scope_id, attempt_id, kind, reserved_at
+                FROM mrml_authority.empirical_reconciliation_reads
+                WHERE attempt_id = :attempt
+                ORDER BY reserved_at LIMIT 1
+            """),
+                {"id": uuid4(), "attempt": attempt},
+            )
+        if mutation == "recording-before-receipt":
+            db.execute(
+                text("""
+                UPDATE mrml_authority.empirical_reconciliation_observations o
+                SET recorded_at = r.reserved_at
+                FROM mrml_authority.empirical_reconciliation_reads r
+                WHERE r.id = o.id AND r.attempt_id = :attempt
+                    AND r.kind = 'confirmation'
+            """),
+                {"attempt": attempt},
+            )
         rows = db.execute(
             text("""
             SELECT o.id, o.canonical
@@ -130,15 +158,37 @@ def rewrite_synthetic_reconciliation_source(owner, attempt, mutation, level=None
         for row in rows:
             document = json.loads(row.canonical)
             value = document["value"]
+            if mutation == "source-attempt-mismatch":
+                document["attempt"] = str(uuid4())
+            elif mutation == "source-session-mismatch":
+                document["session"] = str(uuid4())
+            elif mutation == "source-reference-mismatch":
+                document["reference"] = "substituted-reference"
             if isinstance(value, dict) and "positions" in value:
                 if mutation == "absent-booked-terms":
                     value["positions"][0]["booked_terms"] = None
                 elif mutation == "malformed-stop-number":
                     value["positions"][0]["booked_terms"]["stop_level"]["value"] = 10711
+                elif mutation == "position-size-missing":
+                    value["positions"][0].pop("size")
+                elif mutation == "position-size-null":
+                    value["positions"][0]["size"] = None
+                elif mutation == "position-size-number":
+                    value["positions"][0]["size"] = 0.1
+                elif mutation == "position-size-malformed":
+                    value["positions"][0]["size"] = "not-a-number"
+                elif mutation == "positions-not-array":
+                    value["positions"] = {}
+                elif mutation == "account-balance-number":
+                    value["account"]["balances"]["balance"] = 2000
                 elif mutation == "scope-currency-eur":
                     value["account_scope"]["currency"] = "EUR"
                 elif mutation == "account-currency-eur":
                     value["account"]["currency"] = "EUR"
+                elif mutation in {"financial-nan", "financial-infinity"}:
+                    value["account"]["balances"]["balance"] = (
+                        "NaN" if mutation == "financial-nan" else "Infinity"
+                    )
                 elif mutation == "additional-position":
                     additional = deepcopy(value["positions"][0])
                     additional["deal_id"] = "unrelated-deal"
@@ -190,11 +240,24 @@ def rewrite_synthetic_reconciliation_source(owner, attempt, mutation, level=None
                     receipts[2]["receipt_id"] = receipts[1]["receipt_id"]
                 elif mutation == "receipt-unreserved":
                     document["receipts"][2]["request_id"] = str(uuid4())
+                elif mutation == "request-id-reused":
+                    receipts = document["receipts"]
+                    receipts[2]["request_id"] = receipts[1]["request_id"]
                 elif mutation == "receipt-bracket-outside":
                     timing = document["receipts"][2]["timing"]
                     timing["received_tick"] = timing["received_tick"] + 1
                 elif mutation == "receipt-missing-tick":
                     document["receipts"][2]["timing"].pop("started_tick")
+                elif mutation == "receipt-invalid-timestamp":
+                    document["receipts"][2]["timing"]["started_at"] = (
+                        "2026-99-99T00:00:00+00:00"
+                    )
+                elif mutation == "receipt-invalid-bracket":
+                    timing = document["receipts"][2]["timing"]
+                    timing["started_at"] = (
+                        datetime.fromisoformat(timing["received_at"])
+                        + timedelta(seconds=1)
+                    ).isoformat()
                 elif mutation.startswith("deviation-") or mutation == (
                     "compound-abnormal"
                 ):
@@ -209,6 +272,10 @@ def rewrite_synthetic_reconciliation_source(owner, attempt, mutation, level=None
                             str(stop)
                         )
             elif document["last_kind"] == "confirmation":
+                if mutation == "confirmation-reference-mismatch":
+                    value["deal_reference"] = "substituted-reference"
+                elif mutation == "confirmation-reference-missing":
+                    value.pop("deal_reference")
                 if mutation.startswith("deviation-") or mutation == "compound-abnormal":
                     value["level"] = str(level)
                 if mutation.startswith("deviation-"):
@@ -227,10 +294,17 @@ def rewrite_synthetic_reconciliation_source(owner, attempt, mutation, level=None
                 text("""
                 UPDATE mrml_authority.empirical_reconciliation_observations
                 SET canonical = :canonical,
-                    digest = mrml_authority.acquisition_digest(:canonical)
+                    digest = CASE WHEN :corrupt_digest
+                        THEN repeat('0', 64)
+                        ELSE mrml_authority.acquisition_digest(:canonical)
+                    END
                 WHERE id = :id
             """),
-                {"canonical": encoded, "id": row.id},
+                {
+                    "canonical": encoded,
+                    "id": row.id,
+                    "corrupt_digest": mutation == "digest-mismatch",
+                },
             )
 
 
@@ -1347,6 +1421,131 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
         (
             "0.10",
             False,
+            "0.00",
+            "0.10",
+            "10711",
+            "unresolved",
+            None,
+            "acknowledged",
+            False,
+            "position-size-missing",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "unresolved",
+            None,
+            "acknowledged",
+            False,
+            "position-size-number",
+        ),
+        *[
+            (
+                "0.10",
+                False,
+                "0.00",
+                "0.10",
+                "10711",
+                "unresolved",
+                None,
+                "acknowledged",
+                False,
+                case,
+            )
+            for case in (
+                "position-size-null",
+                "position-size-malformed",
+                "account-balance-number",
+                "confirmation-reference-missing",
+                "source-session-mismatch",
+                "source-reference-mismatch",
+            )
+        ],
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "unresolved",
+            None,
+            "acknowledged",
+            False,
+            "positions-not-array",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "unresolved",
+            None,
+            "acknowledged",
+            False,
+            "source-attempt-mismatch",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "unresolved",
+            None,
+            "acknowledged",
+            False,
+            "confirmation-reference-mismatch",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "unresolved",
+            None,
+            "acknowledged",
+            False,
+            "receipt-invalid-bracket",
+        ),
+        (
+            "0.10",
+            False,
+            "0.00",
+            "0.10",
+            "10711",
+            "unresolved",
+            None,
+            "acknowledged",
+            False,
+            "digest-mismatch",
+        ),
+        *[
+            (
+                "0.10",
+                False,
+                adjustment,
+                "0.10",
+                "10711",
+                expected,
+                None,
+                "acknowledged",
+                False,
+                case,
+            )
+            for case, adjustment, expected in (
+                ("financial-tolerance-positive", "0.01", "expected"),
+                ("financial-tolerance-negative", "-0.01", "expected"),
+                ("financial-tolerance-negative-outside", "-0.010001", "abnormal"),
+            )
+        ],
+        (
+            "0.10",
+            False,
             "0.010001",
             "0.10",
             "10711",
@@ -1387,6 +1586,12 @@ def test_dispatch_clock_preserves_cumulative_offset_envelope():
                 ("receipt-unreserved", "unresolved"),
                 ("receipt-bracket-outside", "unresolved"),
                 ("receipt-missing-tick", "unresolved"),
+                ("request-id-reused", "unresolved"),
+                ("unrecorded-reservation", "unresolved"),
+                ("recording-before-receipt", "unresolved"),
+                ("receipt-invalid-timestamp", "unresolved"),
+                ("financial-nan", "unresolved"),
+                ("financial-infinity", "unresolved"),
             )
         ],
     ],
@@ -1570,6 +1775,25 @@ def test_empirical_postdispatch_reads_are_durable(
         "receipt-unreserved",
         "receipt-bracket-outside",
         "receipt-missing-tick",
+        "request-id-reused",
+        "unrecorded-reservation",
+        "recording-before-receipt",
+        "receipt-invalid-timestamp",
+        "financial-nan",
+        "financial-infinity",
+        "position-size-missing",
+        "position-size-null",
+        "position-size-number",
+        "position-size-malformed",
+        "positions-not-array",
+        "account-balance-number",
+        "source-attempt-mismatch",
+        "source-session-mismatch",
+        "source-reference-mismatch",
+        "confirmation-reference-mismatch",
+        "confirmation-reference-missing",
+        "receipt-invalid-bracket",
+        "digest-mismatch",
     } or (protection_case is not None and protection_case.startswith("deviation-")):
         initial = HistoricalEmpiricalOpen(config).inspect(attempt, peer)
         reference_level = initial["attribution"].reference_level
@@ -1612,7 +1836,7 @@ def test_empirical_postdispatch_reads_are_durable(
     monkeypatch.setattr(reconciliation, "_replay_attribution", capture_replay)
     try:
         historical = HistoricalEmpiricalOpen(config).inspect(attempt, peer)
-    except (AcquisitionRefused, ValueError):
+    except (AcquisitionRefused, InvalidOperation, ValueError):
         if protection_case not in {
             "malformed-stop-number",
             "scope-currency-eur",
@@ -1621,6 +1845,25 @@ def test_empirical_postdispatch_reads_are_durable(
             "receipt-unreserved",
             "receipt-bracket-outside",
             "receipt-missing-tick",
+            "request-id-reused",
+            "unrecorded-reservation",
+            "recording-before-receipt",
+            "receipt-invalid-timestamp",
+            "financial-nan",
+            "financial-infinity",
+            "position-size-missing",
+            "position-size-null",
+            "position-size-number",
+            "position-size-malformed",
+            "positions-not-array",
+            "account-balance-number",
+            "source-attempt-mismatch",
+            "source-session-mismatch",
+            "source-reference-mismatch",
+            "confirmation-reference-mismatch",
+            "confirmation-reference-missing",
+            "receipt-invalid-bracket",
+            "digest-mismatch",
         }:
             raise
         attributed = None
@@ -1655,35 +1898,43 @@ def test_empirical_postdispatch_reads_are_durable(
     assert sql_attribution["outcome"] == outcome, sql_attribution
     assert isinstance(sql_attribution["findings"], list)
     assert all(isinstance(item, str) for item in sql_attribution["findings"])
+    if protection_case == "receipt-invalid-timestamp":
+        assert sql_attribution["findings"] == ["malformed_source"]
     if attributed is not None:
-        assert sql_attribution["findings"] == list(attributed.findings)
-        assert sql_attribution.get("deal_id") == attributed.deal_id
-        for field in (
-            "quantity",
-            "execution_level",
-            "reference_level",
-            "adverse_deviation",
-            "account_margin_sek",
-            "candidate_margin_sek",
-            "stressed_margin_sek",
-            "margin_difference_sek",
-            "stressed_margin_difference_sek",
-        ):
-            expected = getattr(attributed, field)
-            actual = sql_attribution.get(field)
-            if expected is None:
-                assert actual is None, (field, actual)
-            else:
-                actual_decimal = Decimal(str(actual))
-                tolerance = Decimal("1e-24") if "difference" in field else Decimal(0)
-                assert abs(actual_decimal - expected) <= tolerance, (
-                    field,
-                    actual,
-                    expected,
-                )
-        if rejected:
-            assert (attributed.deal_id, attributed.quantity) == (None, None)
+        if attributed.outcome != "unresolved":
+            assert sql_attribution["findings"] == list(attributed.findings)
+            assert sql_attribution.get("deal_id") == attributed.deal_id
+            for field in (
+                "quantity",
+                "execution_level",
+                "reference_level",
+                "adverse_deviation",
+                "account_margin_sek",
+                "candidate_margin_sek",
+                "stressed_margin_sek",
+                "margin_difference_sek",
+                "stressed_margin_difference_sek",
+            ):
+                expected = getattr(attributed, field)
+                actual = sql_attribution.get(field)
+                if expected is None:
+                    assert actual is None, (field, actual)
+                else:
+                    actual_decimal = Decimal(str(actual))
+                    tolerance = (
+                        Decimal("1e-24") if "difference" in field else Decimal(0)
+                    )
+                    assert abs(actual_decimal - expected) <= tolerance, (
+                        field,
+                        actual,
+                        expected,
+                    )
         else:
+            assert sql_attribution.get("deal_id") is None
+            assert sql_attribution.get("quantity") is None
+        if attributed.outcome != "unresolved" and rejected:
+            assert (attributed.deal_id, attributed.quantity) == (None, None)
+        elif attributed.outcome != "unresolved":
             assert (attributed.deal_id, attributed.quantity) == (
                 "booked-mini",
                 Decimal("0.05")

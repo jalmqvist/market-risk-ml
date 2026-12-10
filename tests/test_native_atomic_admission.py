@@ -765,6 +765,7 @@ def test_scoped_api_denials_and_backing_privileges(rehearsal):
                         "read_empirical_open_reconciliation",
                         "record_empirical_open_reconciliation",
                         "record_empirical_open_attribution",
+                        "empirical_native_successor_predicate",
                     )
                 ]
                 + [

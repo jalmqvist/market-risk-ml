@@ -186,6 +186,7 @@ def test_empirical_reconciliation_0033_reader_authority(isolated_db):
     owner, _, config = isolated_db
     command.upgrade(config, "head")
     provision(owner)
+    provision(owner)
     with owner.connect() as connection:
         privileges = connection.execute(
             text("""
@@ -197,6 +198,16 @@ def test_empirical_reconciliation_0033_reader_authority(isolated_db):
                     'mrml_acquisition_api.read_empirical_reconciliation_source'
                         '(uuid,uuid,text)', 'EXECUTE'
                 ) AS source_reader,
+                has_function_privilege(
+                    'mrml_reconciliation_service',
+                    'mrml_acquisition_api.empirical_native_successor_predicate'
+                        '(uuid,uuid,text)', 'EXECUTE'
+                ) AS can_classify,
+                has_function_privilege(
+                    'mrml_admission_service',
+                    'mrml_acquisition_api.empirical_native_successor_predicate'
+                        '(uuid,uuid,text)', 'EXECUTE'
+                ) AS admission_can_classify,
                 has_function_privilege(
                     'mrml_admission_service',
                     'mrml_acquisition_api.record_empirical_open_reconciliation'
@@ -227,6 +238,10 @@ def test_empirical_reconciliation_0033_reader_authority(isolated_db):
                     'mrml_reconciliation_service',
                     'public.broker_observations', 'INSERT'
                 ) AS can_write_journal,
+                has_table_privilege(
+                    'mrml_admission_service',
+                    'public.broker_observations', 'INSERT'
+                ) AS admission_can_write_journal,
                 (SELECT pg_get_userbyid(p.proowner)
                     FROM pg_proc p
                     WHERE p.oid = to_regprocedure(
@@ -248,6 +263,9 @@ def test_empirical_reconciliation_0033_reader_authority(isolated_db):
     assert tuple(privileges) == (
         False,
         True,
+        True,
+        False,
+        False,
         False,
         False,
         False,
@@ -257,6 +275,19 @@ def test_empirical_reconciliation_0033_reader_authority(isolated_db):
         "mrml_admission_owner",
     )
     assert memberships == 0
+    with owner.connect() as connection:
+        connection.exec_driver_sql(
+            "SET SESSION AUTHORIZATION mrml_reconciliation_service"
+        )
+        with pytest.raises(DBAPIError) as error:
+            connection.execute(
+                text("""
+                SELECT mrml_acquisition_api.empirical_native_successor_predicate(
+                    NULL, NULL, NULL
+                )
+            """)
+            )
+        assert error.value.orig.sqlstate == "P0001"
 
 
 def assert_denied(engine, statement, *, code="42501"):
