@@ -132,7 +132,9 @@ BEGIN
                             to_regprocedure('mrml_acquisition_api.empirical_reconciliation_context(uuid,uuid,text)'),
                             to_regprocedure('mrml_acquisition_api.record_empirical_open_reconciliation(uuid,uuid,text,text,text,uuid,integer,uuid,uuid,uuid,uuid,uuid,timestamptz,timestamptz,jsonb,jsonb)'),
                             to_regprocedure('mrml_acquisition_api.read_empirical_open_reconciliation(uuid,uuid,text)'),
-                            to_regprocedure('mrml_acquisition_api.record_empirical_open_attribution(uuid,uuid,text,text,text)')
+                            to_regprocedure('mrml_acquisition_api.record_empirical_open_attribution(uuid,uuid,text,text,text)'),
+                            to_regprocedure('mrml_authority.bind_empirical_reconciliation_inputs()'),
+                            to_regprocedure('mrml_authority.bind_empirical_open_reconciliation_result()')
                         ), false)
                     )
             ) THEN
