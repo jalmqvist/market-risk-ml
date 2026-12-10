@@ -574,6 +574,75 @@ preserved. No further F29 provisioning defect was identified in this design
 checkpoint; its PostgreSQL reprovisioning regression remains unexecuted.
 No broker requests, orders, deployment changes, CLOSE work or merge occurred.
 
+### 65D.5A investigation — implementation not completed
+
+The accepted 65D.3 baseline `ed66988ff0f1c8ecd046907b3fcf8bb5a9efb791`
+was verified as an ancestor of the starting head
+`b22010a2cc31c20571514c89a331f87a9542378d` after fetching full history.
+No 0033 migration, source predicate, lineage contract, privilege changes or
+F34 tests were implemented. F18 remains open: the existing 0032 path still
+accepts caller-derived attribution and journal evidence. **This checkpoint is
+not a non-authorizing foundation and must not be used as evidence that the
+legacy finalization path has been disabled.**
+
+The proposed finalizer cannot simply call the existing snapshot unchanged:
+`empirical_reconciliation_snapshot` checks `session_user =
+'mrml_admission_service'`. A separate finalizer identity needs a separately
+scoped source reader and complete nested privilege/ownership inventory. The
+source predicate must independently decode the exact original pre-dispatch
+quote as well as native observation envelopes, receipt reservations and
+timestamps; a caller-provided digest or Python-computed value is insufficient.
+The native decoder accepts specific typed canonical values, and the original
+read sequence can include empty confirmation polls before a terminal
+confirmation. These cases and SQL NULL/decimal handling need differential
+coverage before a protected result can be trusted.
+
+One design/source classification detail needs explicit resolution:
+`_replay_attribution` rejects when `exposure.account.currency != "SEK"` before
+calling `attribute_open`, while the 65D.4C table describes that field as an
+abnormal classifier finding. The finalizer must never treat either as expected;
+the intended protected readback classification should be agreed and tested.
+Implementation was stopped rather than introducing an inadequately verified
+authority migration or claiming F18 closure.
+
+Verification on the unchanged starting head used Python 3.12.3 and disposable
+PostgreSQL 16.16. `ruff check .` passed; `ruff format --check .` failed on the
+pre-existing formatting of `tests/test_postgres_roles.py:172–174`; `mypy src`
+passed. The focused connected/privilege run produced **85 passed, 3 failed**:
+
+- `test_empirical_reconciliation_migration_roundtrips`: reprovisioning refused
+  `mrml_admission_service` as an unsafe existing role.
+- `test_empirical_postdispatch_reads_are_durable` with `lost_response` and
+  expected outcome: protected successor gate refused.
+- The same test with acknowledged transport and rejected outcome: commit
+  readback could not be verified.
+
+These are observed failures, not diagnoses or 0033 regressions. The run included
+the historical provisioning test and both selected native privilege tests,
+but does not establish F29, F34, or reconciliation acceptance. Full PostgreSQL
+acceptance was not run. The latest starting-head draft CI run
+`48534301881` was `action_required` with zero jobs; no CI result is asserted.
+
+The focused local reproduction commands, using an independently created
+disposable PostgreSQL 16 instance and project dependencies, are:
+
+```sh
+export MRML_TEST_POSTGRES_URL='postgresql+psycopg://USER@HOST:PORT/postgres'
+export MRML_TEST_ROLE_ADMIN_URL="$MRML_TEST_POSTGRES_URL"
+ruff check .
+ruff format --check .
+mypy src
+pytest -q tests/test_connected_empirical_open.py \
+  tests/test_postgres_roles.py::test_empirical_reconciliation_provisioning_tracks_revision \
+  tests/test_native_atomic_admission.py::test_scoped_api_denials_and_backing_privileges \
+  tests/test_native_atomic_admission.py::test_writer_direct_invocation_and_reprovisioning
+```
+
+Use the full PostgreSQL-enabled suite in the staged CI contract for the
+subsystem checkpoint; the manual small `postgres` profile does not cover this
+acceptance. No broker requests, orders, CLOSE implementation, operational
+enablement or deployment changes were made.
+
 ### 65D.4C final design refinement (F30–F33)
 
 The reconciliation architecture document now records the refined trust
