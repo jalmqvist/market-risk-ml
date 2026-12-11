@@ -103,8 +103,8 @@ class ActualDemoService:
             "side": terms["side"],
             "quantity": terms["quantity"],
             "stop_distance": terms["stop_distance"],
-            "stop_distance_unit": terms["stop_distance_unit"],
-            "guaranteed_stop": terms["guaranteed_stop"],
+            "stop_distance_unit": terms.get("stop_distance_unit"),
+            "guaranteed_stop": terms.get("guaranteed_stop"),
             "deal": terms["target_deal_id"],
         }
 

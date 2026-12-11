@@ -4165,3 +4165,107 @@ def test_actual_demo_refuses_synthetic_approval(prepared, peer, monkeypatch):
             )
             == 0
         )
+
+
+@pytest.mark.parametrize("expired_approval", [False, True])
+def test_operator_restart_preserves_uncertain_attempt(
+    prepared, monkeypatch, expired_approval
+):
+    from mrml.data._actual_demo_service import ActualDemoService
+
+    owner, _, config, opening, scope, issuer = prepared
+    admission, reconciliation, _ = _demo_operator_services(prepared, monkeypatch)
+    with issuer.begin() as conn:
+        presentation = present_empirical_open(
+            conn, scope, opening.id, "fixture-operator", actual=True
+        )
+    _enable_actual_fixture(owner, presentation.scope_id)
+    assert (
+        _operator_request(
+            admission,
+            "execute",
+            intent=opening.id,
+            authorization=presentation.authorization_id,
+        )["status"]
+        == "error"
+    )
+    if expired_approval:
+        from mrml.broker.actual_demo_operator import proposal
+
+        expired = commit(GateJournal(owner), proposal("OPEN", "SELL", None))
+        with issuer.begin() as conn:
+            old = present_empirical_open(
+                conn, scope, expired.id, "fixture-operator", actual=True
+            )
+            issue_empirical_open(
+                conn, old, old.started_at + timedelta(milliseconds=400)
+            )
+        time.sleep(0.45)
+        assert (
+            _operator_request(admission, "terms", intent=expired.id)["status"]
+            == "error"
+        )
+        assert (
+            _operator_request(
+                admission,
+                "execute",
+                intent=expired.id,
+                authorization=old.authorization_id,
+            )["status"]
+            == "error"
+        )
+        assert _operator_request(admission, "status")["slots"] == {}
+        return
+    with issuer.begin() as conn:
+        presentation = present_empirical_open(
+            conn, scope, opening.id, "fixture-operator", actual=True
+        )
+        issue_empirical_open(
+            conn, presentation, presentation.started_at + timedelta(seconds=90)
+        )
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses,
+        [
+            Stream({**SESSION_INFO, "dealingEnabled": True}),
+            RequestException("Synthetic reconciliation failure"),
+        ],
+    )
+    fixture = SyntheticOpenFixture("lost_response", [])
+    admission.worker = _actual_http_worker(
+        monkeypatch, config, broker, fixture, presentation.wire
+    )
+    assert (
+        _operator_request(
+            admission,
+            "execute",
+            intent=opening.id,
+            authorization=presentation.authorization_id,
+        )["status"]
+        == "error"
+    )
+    status = _operator_request(admission, "status")
+    attempt = status["attempts"]["OPEN"]["attempt"]
+    assert status["unresolved_hold"]
+    assert (
+        _operator_request(reconciliation, "inspect", attempt=attempt)["outcome"]
+        == "unknown"
+    )
+    restarted = ActualDemoService(
+        admission.config, config.state_directory / "dummy", 0, reconciliation=False
+    )
+    assert (
+        _operator_request(
+            restarted,
+            "execute",
+            intent=opening.id,
+            authorization=presentation.authorization_id,
+        )["status"]
+        == "error"
+    )
+    assert (
+        _operator_request(reconciliation, "reconcile", attempt=attempt)["final"]
+        == "unresolved"
+    )
+    assert _operator_request(restarted, "status")["unresolved_hold"]
+    assert fixture.calls == [presentation.wire]

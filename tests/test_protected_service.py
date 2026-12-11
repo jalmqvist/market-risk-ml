@@ -290,6 +290,16 @@ def test_secrets_and_error_messages_are_sanitized(
         config.acquisition(Path("/admission/credentials.json"), gid)
     assert "synthetic-secret" not in str(caught.value)
 
+    dsn = config.reconciliation_dsn(Path("/admission/credentials.json"), gid)
+    assert "user=mrml_reconciliation_service" in dsn
+    credentials.write_text(
+        '{"database_password":"synthetic-secret","ig_key":"unexpected"}'
+    )
+    with pytest.raises(
+        ValueError, match="Protected reconciliation credentials refused"
+    ):
+        config.reconciliation_dsn(Path("/admission/credentials.json"), gid)
+
     def unexpected(_):
         raise RuntimeError("synthetic-secret")
 
@@ -728,10 +738,10 @@ def test_consolidated_independent_role_lifecycle(isolated_db, tmp_path):
     )
     password = "disposable-fixture-password"
 
-    def session(role):
+    def session(role, secret=password):
         return psycopg.connect(
             url.set(
-                drivername="postgresql", username=role, password=password
+                drivername="postgresql", username=role, password=secret
             ).render_as_string(False)
         )
 
@@ -748,6 +758,11 @@ def test_consolidated_independent_role_lifecycle(isolated_db, tmp_path):
             admin.change_login(db, config, role, enabled=True)
         with session(role) as db:
             assert db.execute("SELECT session_user").fetchone() == (role,)
+        if os.environ.get("MRML_TEST_REQUIRE_SCRAM") == "1":
+            with pytest.raises(
+                psycopg.OperationalError, match="password authentication"
+            ):
+                session(role, "wrong-fixture-password")
     with session(reconciler) as db:
         assert db.execute("""
             SELECT has_function_privilege(

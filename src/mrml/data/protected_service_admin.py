@@ -869,6 +869,8 @@ def main() -> int:
             if not _installed_tree(config.installation, config.revision):
                 raise ValueError
             if args.command == "stage-login":
+                if not sys.stdin.isatty() or not sys.stderr.isatty():
+                    raise ValueError
                 password = getpass("Database password: ")
                 if password != getpass("Confirm database password: "):
                     raise ValueError

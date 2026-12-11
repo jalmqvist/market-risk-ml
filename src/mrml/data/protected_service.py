@@ -403,9 +403,8 @@ def main() -> int:
         try:
             if args.command == "execute":
                 terms = client(args.socket, "terms", args.intent)
-                if (
-                    terms.get("status") != "ok"
-                    or terms.get("authorization") != str(uuid(args.authorization))
+                if terms.get("status") != "ok" or terms.get("authorization") != str(
+                    uuid(args.authorization)
                 ):
                     raise ValueError
                 print(json.dumps(terms), file=sys.stderr, flush=True)
