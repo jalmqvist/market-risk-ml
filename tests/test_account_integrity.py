@@ -340,7 +340,7 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
         ) == {
             (role, "mrml_authority.empirical_open_gate_replay(uuid,uuid)")
             for role in ("mrml_runtime", "mrml_issuer")
-        }
+        } | {("mrml_runtime", "mrml_authority.empirical_close_gate_replay(uuid,uuid)")}
         assert not conn.scalar(
             text("""
             SELECT EXISTS (
@@ -390,6 +390,9 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
             "empirical_reconciliation_context(uuid,uuid,text)",
             "read_empirical_open_reconciliation(uuid,uuid,text)",
             "write_empirical_open(uuid,text,timestamp with time zone)",
+            "archive_empirical_open_marker(uuid,uuid,jsonb,jsonb)",
+            "read_empirical_close_predecessor(uuid,uuid)",
+            "reserve_empirical_close_capture(uuid,uuid,uuid)",
         }
         assert {
             signature.removeprefix("mrml_acquisition_api.")
@@ -403,6 +406,8 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
             "read_empirical_reconciliation_source(uuid,uuid,text)",
             "empirical_native_successor_predicate(uuid,uuid,text)",
             "finalize_empirical_open(uuid,uuid,text)",
+            "finalize_empirical_close(uuid,uuid,text)",
+            "read_empirical_close_finalization(uuid,uuid,text)",
             "read_empirical_open_finalization(uuid,uuid,text)",
             "lock_empirical_open_finalization_scope(uuid,uuid,text)",
         }

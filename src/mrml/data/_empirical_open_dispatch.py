@@ -1,4 +1,4 @@
-"""One-shot dispatch into an in-memory synthetic OPEN response fixture."""
+"""One-shot dispatch into an in-memory synthetic response fixture."""
 
 import hashlib
 import json
@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 import psycopg
 from psycopg.types.json import Jsonb
 
+from mrml.broker.evidence import Position
 from mrml.data._admission_recovery import (
     AdmissionRecoveryPending,
     _locked_marker,
@@ -32,7 +33,7 @@ from mrml.data._ig_dispatch import (
     _freeze_request,
     _FrozenRequest,
 )
-from mrml.data.ig import IGClient, _native_wire_object
+from mrml.data.ig import IGClient, _native_wire_object, validate_deal_reference
 from mrml.data.ig_empirical_policy import APPROVED
 from mrml.data.protected_acquisition import (
     AcquisitionRefused,
@@ -200,11 +201,23 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
             clock.check()
 
         verify_worker()
+        prior = assessment.predecessor
+        position = (
+            Position(
+                prior["deal"],
+                prior["instrument"],
+                prior["side"],
+                Decimal(prior["quantity"]),
+            )
+            if prior is not None
+            else None
+        )
         wire = _freeze_request(
             receipt.action.scope,
             self._config.account_id,
             receipt.action.canonical,
             receipt.action.fingerprint,
+            predecessor=position,
         )
         if wire.digest != receipt.action.wire_sha256:
             raise AcquisitionRefused("Exact approved wire unavailable")
@@ -257,6 +270,7 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
                     expected_action=receipt.action,
                     capture=assessment.capture,
                     reads=reads,
+                    predecessor=prior,
                 )
                 establish_pending(ownership, binding)
                 binding["fence_xid"] = self._phase(db, binding, "fence")
@@ -338,7 +352,18 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
                 check_marker()
                 verify_worker()
                 reply = self._mutation._invoke(wire)
-                self._phase(db, binding, "outcome", self._outcome(reply, wire))
+                self._phase(
+                    db,
+                    binding,
+                    "outcome",
+                    self._outcome(
+                        reply,
+                        wire,
+                        open_reference=prior["confirmation"]["returned_reference"]
+                        if prior
+                        else None,
+                    ),
+                )
                 self._commit_phase(db, "outcome")
         # From this point the live session can only be used for reconciliation.
         self._continuation = None
@@ -356,7 +381,12 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
             ) from None
 
     @staticmethod
-    def _outcome(reply: _FixtureReply | str, wire: _FrozenRequest) -> dict[str, Any]:
+    def _outcome(
+        reply: _FixtureReply | str,
+        wire: _FrozenRequest,
+        *,
+        open_reference: str | None = None,
+    ) -> dict[str, Any]:
         if isinstance(reply, str):
             return {
                 "outcome": reply
@@ -380,6 +410,14 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
                     and set(data) == {"dealReference"}
                     and isinstance(data["dealReference"], str)
                 ):
+                    if wire.method == "DELETE":
+                        reference = data["dealReference"]
+                        validate_deal_reference(reference)
+                        if reference != open_reference:
+                            return response | {
+                                "outcome": "acknowledged",
+                                "reference": reference,
+                            }
                     return response | {"outcome": "reference_mismatch"}
         except ValueError:
             pass

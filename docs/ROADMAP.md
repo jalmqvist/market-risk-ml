@@ -54,14 +54,15 @@ discipline and reuse, not a calendar commitment. Broker behavior, integration,
 deployment and CI may change the estimate. Re-estimate at each package exit;
 do not add packages merely to increase assurance coverage.
 
-W1 next: 65D.5B atomic integration, with bounded F34 review and tests before
-any authoritative positive result is accepted, followed by 65D.5C acceptance.
-No further 65D.5A expansion checkpoint. A known reachable authority flaw
-blocks completion; record non-blocking residual limitations and defer them.
-An unresolved or abnormal attempt retains its hold; no automatic recovery
-resend, second OPEN or blind CLOSE. W2 must not be built as a parallel
-execution framework. Actual broker requests and deployment require separate
-explicit maintainer authorization; this roadmap authorizes neither.
+W1 completed in merged PR #65 at `3db5d5ccc5229bfc60d2e3559f60cfafa165ff36`.
+W2A connects the separately approved protected full synthetic CLOSE at
+migration 0035. W2B adds independent CLOSE attribution, complete final-flat
+evidence and terminal gate and hold replay at migration 0036. The W2
+candidate remains in PR #67 for review. See the [W2A handoff audit](audit/MRML_W2A_PROTECTED_CLOSE.md)
+and [W2B terminal reconciliation audit](audit/MRML_W2B_TERMINAL_CLOSE.md).
+
+An unresolved or abnormal attempt retains its hold. Actual broker requests and
+deployment require separate explicit maintainer authorization.
 
 ### Development stopping rules
 

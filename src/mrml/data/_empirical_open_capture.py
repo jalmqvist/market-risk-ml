@@ -1,5 +1,7 @@
 """Protected read-only bridge from empirical approval to native eligibility."""
 
+import json
+import os
 import socket
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -22,6 +24,7 @@ from mrml.data._admission_recovery import (
     _locked_directory,
     _locked_marker,
     establish_pending,
+    sync_directory,
 )
 from mrml.data._empirical_open_evidence import (
     PhysicalRead as _PhysicalRead,
@@ -30,6 +33,7 @@ from mrml.data._empirical_open_evidence import (
     canonical as _canonical,
 )
 from mrml.data._empirical_open_evidence import (
+    decode_close_predecessor,
     replay_empirical_open,
 )
 from mrml.data.ig import (
@@ -119,6 +123,7 @@ class EmpiricalOpenAssessment:
     action: ActionTerms
     capture: EmpiricalCapture
     eligibility: Eligibility
+    predecessor: dict[str, Any] | None = None
 
 
 class ProtectedEmpiricalOpenCapture(ProtectedAcquisitionService):
@@ -148,7 +153,7 @@ class ProtectedEmpiricalOpenCapture(ProtectedAcquisitionService):
 
     @contextmanager
     def _capture(
-        self, intent: UUID, operator: UUID
+        self, intent: UUID, operator: UUID, *, close: bool = False
     ) -> Iterator[
         tuple[EmpiricalOpenAssessment, IGClient, dict[str, Any], datetime, float]
     ]:
@@ -166,8 +171,13 @@ class ProtectedEmpiricalOpenCapture(ProtectedAcquisitionService):
                 (intent, operator),
             )
             approval = cursor.fetchone()
-            if approval is None or approval["account_id"] != scope.account_id:
-                raise AcquisitionRefused("Exact empirical OPEN approval unavailable")
+            if (
+                approval is None
+                or approval["account_id"] != scope.account_id
+                or json.loads(approval["canonical"])["operation"]
+                != ("CLOSE" if close else "OPEN")
+            ):
+                raise AcquisitionRefused("Exact empirical action approval unavailable")
             decode_empirical_policy(approval["policy_bytes"], approval["policy_digest"])
             action = ActionTerms(
                 scope,
@@ -179,7 +189,42 @@ class ProtectedEmpiricalOpenCapture(ProtectedAcquisitionService):
                 approval["issued_at"],
                 approval["expires_at"],
             )
+
+            def read_predecessor() -> dict[str, Any]:
+                row = db.execute(
+                    "SELECT mrml_acquisition_api.read_empirical_close_predecessor"
+                    "(%s,%s) AS binding",
+                    (intent, operator),
+                ).fetchone()
+                if row is None or not isinstance(row["binding"], dict):
+                    raise AcquisitionRefused(
+                        "Exact empirical CLOSE predecessor unavailable"
+                    )
+                return row["binding"]
+
+            predecessor = read_predecessor() if close else None
+            credit = None
             with self._client() as client:
+                if close:
+                    transport: object = client._session
+                    if type(transport) is not _ReadOnlySyntheticSession:
+                        raise AcquisitionRefused("Synthetic CLOSE transport required")
+                    credit = uuid4()
+                    started_at, started_tick = datetime.now(UTC), monotonic()
+                    db.execute("SET synchronous_commit = on")
+                    reserved = db.execute(
+                        "SELECT mrml_acquisition_api.reserve_empirical_close_capture"
+                        "(%s,%s,%s) AS deadline",
+                        (intent, operator, credit),
+                    ).fetchone()
+                    if reserved is None or reserved["deadline"] is None:
+                        raise AcquisitionRefused(
+                            "CLOSE capture read credit unavailable"
+                        )
+                    transport.close_read_deadline = (
+                        min(reserved["deadline"], started_at + timedelta(seconds=20)),
+                        started_tick + 20,
+                    )
                 client.authenticate(bounded=True)
                 raw = client._collect_native_capture(
                     MINI.epic, account_id=config.account_id
@@ -189,7 +234,7 @@ class ProtectedEmpiricalOpenCapture(ProtectedAcquisitionService):
                     "SELECT * FROM mrml_acquisition_api.read_empirical_open(%s,%s)",
                     (intent, operator),
                 ).fetchone()
-                if current != approval:
+                if current != approval or (close and read_predecessor() != predecessor):
                     raise AcquisitionRefused(
                         "Empirical approval changed during capture"
                     )
@@ -202,11 +247,14 @@ class ProtectedEmpiricalOpenCapture(ProtectedAcquisitionService):
                     now=now,
                     tick=tick,
                     database_before=action.expires_at,
+                    predecessor=decode_close_predecessor(predecessor)
+                    if predecessor
+                    else None,
                 )
                 assessment = EmpiricalOpenAssessment(
-                    intent, approval["scope_id"], action, capture, result
+                    intent, approval["scope_id"], action, capture, result, predecessor
                 )
-                yield assessment, client, approval, now, tick
+                yield assessment, client, approval | {"read_credit": credit}, now, tick
 
     def _capture_receipts(self, client: IGClient) -> dict[str, UUID] | None:
         return None
@@ -240,9 +288,14 @@ class _ReadOnlySyntheticSession:
         self._source = source
         self.reads: list[_PhysicalRead] = []
         self.preflight_enabled = False
+        self.close_read_deadline: tuple[datetime, float] | None = None
         self.reserve_reconciliation: Callable[[str], tuple[str, UUID]] | None = None
 
     def request(self, method: str, url: str, **kwargs: Any) -> Any:
+        if self.close_read_deadline is not None:
+            wall_before, tick_before = self.close_read_deadline
+            if datetime.now(UTC) >= wall_before or monotonic() >= tick_before:
+                raise AcquisitionRefused("Original CLOSE capture read credit expired")
         index = len(self.reads)
         request = uuid4()
         if index > len(self._routes) and self.reserve_reconciliation is not None:
@@ -252,6 +305,7 @@ class _ReadOnlySyntheticSession:
             kind, request = self.reserve_reconciliation(path)
             expected_method = "GET"
         elif index == len(self._routes) and self.preflight_enabled:
+            self.preflight_enabled = False
             kind, expected_method, path = ("preflight", "GET", "/session")
         elif index < len(self._routes):
             kind, expected_method, path = self._routes[index]
@@ -338,7 +392,79 @@ class ProtectedSyntheticEmpiricalAdmission(ProtectedEmpiricalOpenCapture):
             strict_native=True,
         )
 
-    def _admit(self, intent: UUID, peer: socket.socket) -> None:
+    def _admit_close(self, intent: UUID, peer: socket.socket) -> None:
+        self._admit(intent, peer, close=True)
+
+    def _archive_open_marker(self, intent: UUID, operator: UUID) -> None:
+        with self._connect() as db:
+            if self._pending.exists():
+                source = self._pending
+            else:
+                prior = db.execute(
+                    "SELECT mrml_acquisition_api.read_empirical_close_predecessor"
+                    "(%s,%s)",
+                    (intent, operator),
+                ).fetchone()
+                if prior is None or prior[0] is None:
+                    raise AdmissionRecoveryPending(
+                        "Exact resolved OPEN marker required"
+                    )
+                opening = UUID(prior[0]["intent"])
+                source = self._pending.with_name(
+                    f"resolved-empirical-open-{opening}.json"
+                )
+            with _locked_marker(source) as (marker, check):
+                if (
+                    marker is None
+                    or marker.get("version") != 5
+                    or marker.get("operation", "OPEN") != "OPEN"
+                ):
+                    raise AdmissionRecoveryPending(
+                        "Exact resolved OPEN marker required"
+                    )
+                info = self._config.state_directory.lstat()
+                if (marker.get("state_device"), marker.get("state_inode")) != (
+                    info.st_dev,
+                    info.st_ino,
+                ):
+                    raise AdmissionRecoveryPending(
+                        "Exact OPEN marker directory required"
+                    )
+                try:
+                    opening = UUID(marker["intent"])
+                except (KeyError, ValueError, TypeError, AttributeError):
+                    raise AdmissionRecoveryPending(
+                        "Exact OPEN marker identity required"
+                    ) from None
+                owner_path = self._pending.with_name(f"dispatch-{opening}.json")
+                archive = self._pending.with_name(
+                    f"resolved-empirical-open-{opening}.json"
+                )
+                with _locked_marker(owner_path) as (ownership, check_owner):
+                    verified = db.execute(
+                        "SELECT mrml_acquisition_api.archive_empirical_open_marker"
+                        "(%s,%s,%s,%s)",
+                        (intent, operator, Jsonb(marker), Jsonb(ownership)),
+                    ).fetchone()
+                    if verified != (True,):
+                        raise AdmissionRecoveryPending(
+                            "Exact authoritative OPEN resolution required"
+                        )
+                    check_owner()
+                    check()
+                    if source == archive:
+                        return
+                    try:
+                        os.link(source, archive, follow_symlinks=False)
+                    except FileExistsError:
+                        check(archive, linked=True)
+                    sync_directory(archive.parent)
+                    check(archive, linked=True)
+                    check(source, linked=True)
+                    source.unlink()
+                    sync_directory(archive.parent)
+
+    def _admit(self, intent: UUID, peer: socket.socket, *, close: bool = False) -> None:
         if type(intent) is not UUID:
             raise AcquisitionRefused(
                 "Protected empirical admission requires an intent UUID"
@@ -346,8 +472,10 @@ class ProtectedSyntheticEmpiricalAdmission(ProtectedEmpiricalOpenCapture):
         operator = _operator(peer, self._operators)
         try:
             with self._lock, _locked_directory(self._config.state_directory):
+                if close:
+                    self._archive_open_marker(intent, operator)
                 self._require_clear_state()
-                with self._capture(intent, operator) as (
+                with self._capture(intent, operator, close=close) as (
                     assessment,
                     client,
                     approval,
@@ -478,10 +606,19 @@ class ProtectedSyntheticEmpiricalAdmission(ProtectedEmpiricalOpenCapture):
                 "xid": xid,
                 "version": 5,
             }
+            predecessor = assessment.predecessor
+            if predecessor is not None:
+                manifest["operation"] = "CLOSE"
+                manifest["read_credit"] = str(approval["read_credit"])
             document = _canonical(
                 {
                     "manifest": manifest,
-                    "contract": "protected-empirical-open-v1",
+                    "contract": (
+                        "protected-empirical-open-v1"
+                        if predecessor is None
+                        else "protected-empirical-close-v1"
+                    ),
+                    **({"predecessor": predecessor} if predecessor is not None else {}),
                     "purpose": "BOUNDED_DEMO_LIFECYCLE",
                     "lane": "connected-synthetic",
                     "evaluator": "mini-empirical-eligibility-v1",
@@ -506,6 +643,7 @@ class ProtectedSyntheticEmpiricalAdmission(ProtectedEmpiricalOpenCapture):
                 expected_action=assessment.action,
                 capture=assessment.capture,
                 reads=physical_reads,
+                predecessor=predecessor,
             )
             hold_context = manifest | {"sha256": digest(document)}
             establish_pending(self._pending, hold_context)
@@ -557,7 +695,7 @@ class ProtectedSyntheticEmpiricalAdmission(ProtectedEmpiricalOpenCapture):
             xid,
             deadline,
             result.monotonic_before,
-            0,
+            predecessor["revision"] if predecessor is not None else 0,
             assessment.action,
             approval["policy_id"],
         )
