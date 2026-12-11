@@ -769,6 +769,11 @@ def test_scoped_api_denials_and_backing_privileges(rehearsal):
                         "finalize_empirical_open",
                         "read_empirical_open_finalization",
                         "lock_empirical_open_finalization_scope",
+                        "archive_empirical_open_marker",
+                        "read_empirical_close_predecessor",
+                        "reserve_empirical_close_capture",
+                        "finalize_empirical_close",
+                        "read_empirical_close_finalization",
                     )
                 ]
                 + [
@@ -779,7 +784,16 @@ def test_scoped_api_denials_and_backing_privileges(rehearsal):
                     "mrml_authority.empirical_open_gate_replay",
                     "mrml_authority.empirical_projection_json",
                     "mrml_authority.empirical_projection_timestamp",
+                    "mrml_authority.empirical_account_read_count",
+                    "mrml_authority.empirical_close_evidence",
+                    "mrml_authority.empirical_close_gate",
+                    "mrml_authority.empirical_close_gate_replay",
+                    "mrml_authority.empirical_close_predecessor",
+                    "mrml_authority.empirical_close_source",
+                    "mrml_authority.project_empirical_close_observation",
                     "public.mrml_check_broker_assessment_manifest",
+                    "public.mrml_issue_empirical_close",
+                    "public.mrml_present_empirical_close",
                 ]
             )
             assert not conn.scalar(
