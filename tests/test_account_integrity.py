@@ -394,6 +394,7 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
             "read_empirical_close_predecessor(uuid,uuid)",
             "reserve_empirical_close_capture(uuid,uuid,uuid)",
             "empirical_dispatch_lane(uuid,uuid)",
+            "actual_demo_status(uuid,uuid,text,uuid)",
         }
         assert {
             signature.removeprefix("mrml_acquisition_api.")
