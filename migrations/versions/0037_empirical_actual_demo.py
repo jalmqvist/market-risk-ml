@@ -32,6 +32,72 @@ _SWITCH = """
     FOR EACH STATEMENT EXECUTE FUNCTION public.mrml_execution_immutable();
 """
 
+_OPERATOR_STATUS = """
+    CREATE FUNCTION mrml_acquisition_api.actual_demo_status(
+        wanted_scope uuid, actor uuid, account text, wanted_attempt uuid
+    ) RETURNS jsonb
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+        SELECT jsonb_build_object(
+            'scope', s.id, 'account', s.account_id, 'principal', o.principal_id,
+            'active', EXISTS (
+                SELECT FROM mrml_authority.empirical_actual_demo_enabled e
+                WHERE e.scope_id = s.id),
+            'checked_at', statement_timestamp(),
+            'remaining_gets', greatest(0, 20 -
+                mrml_authority.empirical_account_read_count(
+                    s.id, statement_timestamp())),
+            'slots', (SELECT coalesce(jsonb_object_agg(d.operation, true), '{}'::jsonb)
+                FROM mrml_authority.empirical_open_decisions d WHERE d.scope_id = s.id),
+            'attempts', (SELECT coalesce(jsonb_object_agg(
+                a.operation, jsonb_build_object(
+                'attempt', a.id, 'intent', a.intent_id,
+                'authorization', a.authorization_id,
+                'hold', mrml_authority.native_hold_state(a.admission_hold_id),
+                'outcome', coalesce(outcome.outcome, 'unrecorded'),
+                'final', CASE WHEN c.attempt_id IS NOT NULL THEN 'expected'
+                    ELSE r.outcome END,
+                'open_deal', CASE WHEN r.outcome = 'expected' THEN r.deal_id END
+                )), '{}'::jsonb)
+                FROM mrml_authority.dispatch_attempts a
+                LEFT JOIN mrml_authority.empirical_dispatch_outcomes outcome
+                    ON outcome.attempt_id = a.id
+                LEFT JOIN mrml_authority.empirical_open_reconciliation_results r
+                    ON r.attempt_id = a.id
+                LEFT JOIN mrml_authority.empirical_close_results c
+                    ON c.attempt_id = a.id
+                WHERE a.scope_id = s.id AND a.principal_id = actor
+                    AND a.purpose = 'connected-demo-actual'
+                    AND (wanted_attempt IS NULL OR a.id = wanted_attempt)),
+            'unresolved_hold', EXISTS (
+                SELECT FROM mrml_authority.native_recovery_holds h
+                WHERE h.scope_id = s.id
+                    AND mrml_authority.native_hold_state(h.id) <> 'cleared'
+                    AND NOT (
+                        mrml_authority.native_hold_state(h.id) = 'committed'
+                        AND (EXISTS (SELECT FROM
+                            mrml_authority.empirical_open_reconciliation_results r
+                            WHERE r.scope_id = h.scope_id AND r.hold_id = h.id)
+                        OR EXISTS (SELECT FROM mrml_authority.empirical_close_results r
+                            WHERE r.scope_id = h.scope_id AND r.hold_id = h.id))
+                    )
+            ))
+        FROM public.execution_accounts s
+        JOIN mrml_authority.acquisition_service_scope m ON m.scope_id = s.id
+        JOIN mrml_authority.operator_principals o ON o.scope_id = s.id
+        WHERE NOT pg_is_in_recovery() AND s.id = wanted_scope AND s.account_id = account
+            AND s.provider = 'IG' AND s.environment = 'demo'
+            AND m.service_name = 'mrml_admission_service' AND o.principal_id = actor
+            AND o.active AND (
+                (session_user = 'mrml_admission_service' AND wanted_attempt IS NULL)
+                OR (session_user = 'mrml_reconciliation_service'
+                    AND wanted_attempt IS NOT NULL)
+            )
+    $$;
+    REVOKE ALL ON FUNCTION mrml_acquisition_api.actual_demo_status(uuid,uuid,text,uuid)
+        FROM PUBLIC;
+"""
+
+
 _SCHEMA = f"""
     ALTER TABLE mrml_authority.empirical_open_approvals
         ALTER COLUMN evidence_lane DROP EXPRESSION,
@@ -330,6 +396,7 @@ def upgrade() -> None:
         return
     op.execute(_SCHEMA)
     op.execute(_SWITCH)
+    op.execute(_OPERATOR_STATUS)
     op.execute(_APPROVALS)
     for signature, changes in _PATCHES.items():
         _change(signature, changes)
@@ -381,6 +448,9 @@ def downgrade() -> None:
             END IF;
         END $$;
     """)
+    op.execute(
+        "DROP FUNCTION mrml_acquisition_api.actual_demo_status(uuid,uuid,text,uuid)"
+    )
     for action in ("close", "open"):
         op.execute(f"""
             DROP FUNCTION public.mrml_issue_empirical_{action}_actual{_ISSUE_ARGS},

@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 from itertools import chain
 from threading import Barrier, Event
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -3241,10 +3241,73 @@ def _enable_actual_fixture(owner, scope_id):
         )
 
 
+def _demo_operator_services(prepared, monkeypatch):
+    from test_protected_service import metadata
+
+    from mrml.data import protected_service_admin as admin
+    from mrml.data._actual_demo_service import ActualDemoService
+    from mrml.data._protected_service_config import SERVICE_ROLE, ServiceConfig
+
+    owner, url, acquisition, _, _, _ = prepared
+    with owner.begin() as db:
+        scope_id = db.scalar(text("SELECT id FROM public.execution_accounts"))
+        db.exec_driver_sql("ALTER ROLE mrml_issuer PASSWORD 'fixture-only-issuer'")
+    config = metadata(
+        acquisition.state_directory,
+        account=acquisition.account_id,
+        operators=dict(acquisition.operators),
+        scope=scope_id,
+        url=url,
+    )
+    password = "fixture-only-protected"
+    with admin._admin(config, writable=True) as db:
+        admin.change_login(db, config, SERVICE_ROLE, enabled=False)
+        for role in (SERVICE_ROLE, admin.RECONCILIATION_ROLE):
+            admin.stage_login(db, config, role, password)
+            admin.change_login(db, config, role, enabled=True)
+    with admin._admin(config) as db:
+        assert all(admin.database_checks(db, config, deployed=True).values())
+
+    def dsn(role):
+        return url.set(
+            drivername="postgresql", username=role, password=password
+        ).render_as_string(False)
+
+    monkeypatch.setattr(
+        ServiceConfig,
+        "acquisition",
+        lambda *_: replace(acquisition, database_dsn=dsn(SERVICE_ROLE)),
+    )
+    monkeypatch.setattr(
+        ServiceConfig, "reconciliation_dsn", lambda *_: dsn(admin.RECONCILIATION_ROLE)
+    )
+    dummy = acquisition.state_directory / "dummy-credentials"
+    return (
+        ActualDemoService(config, dummy, 0, reconciliation=False),
+        ActualDemoService(config, dummy, 0, reconciliation=True),
+        dsn(admin.RECONCILIATION_ROLE),
+    )
+
+
+def _operator_request(server, operation, **keys):
+    from test_protected_service import listening
+
+    from mrml.data.protected_service import client
+
+    with listening(server) as path:
+        return client(
+            path, operation, **{key: str(value) for key, value in keys.items()}
+        )
+
+
 @pytest.fixture
 def finalized_open(prepared, peer, monkeypatch, request):
     owner, url, config, opening, scope, issuer = prepared
     actual = getattr(request, "param", False)
+    operator_workflow = actual == "operator"
+    services = (
+        _demo_operator_services(prepared, monkeypatch) if operator_workflow else None
+    )
     side = json.loads(opening.canonical_request)["side"]
     stop = "10711" if side == "BUY" else "10911"
     position = {
@@ -3291,7 +3354,8 @@ def finalized_open(prepared, peer, monkeypatch, request):
             issue_empirical_open(
                 db, presentation, presentation.started_at + timedelta(seconds=90)
             )
-        _enable_actual_fixture(owner, presentation.scope_id)
+        if not operator_workflow:
+            _enable_actual_fixture(owner, presentation.scope_id)
     else:
         presentation = issue(prepared)
     broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
@@ -3318,19 +3382,78 @@ def finalized_open(prepared, peer, monkeypatch, request):
         if actual
         else ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)
     )
-    worker._admit(opening.id, peer)
-    assert fixture.calls == [presentation.wire]
-    with owner.begin() as db:
-        attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
-        db.exec_driver_sql("ALTER ROLE mrml_reconciliation_service LOGIN")
-        db.exec_driver_sql(
-            f"GRANT CONNECT ON DATABASE {url.database} TO mrml_reconciliation_service"
+    if services is not None:
+        admission, reconciliation, reconciliation_dsn = services
+        admission.worker = worker
+        status = _operator_request(admission, "status")
+        assert status["active"] is False and status["remaining_gets"] == 20
+        assert (
+            _operator_request(
+                admission,
+                "execute",
+                intent=opening.id,
+                authorization=presentation.authorization_id,
+            )["status"]
+            == "error"
         )
-    service = create_engine(url.set(username="mrml_reconciliation_service"))
-    try:
+        assert not broker.calls
+        _enable_actual_fixture(owner, presentation.scope_id)
+        terms = _operator_request(admission, "terms", intent=opening.id)
+        assert terms["action"] == "OPEN" and terms["side"] == "SELL"
+        assert terms["wire"] == presentation.wire.digest
+        assert (
+            _operator_request(
+                admission, "execute", intent=opening.id, authorization=uuid4()
+            )["status"]
+            == "error"
+        )
+        assert not broker.calls
+        execution = _operator_request(
+            admission,
+            "execute",
+            intent=opening.id,
+            authorization=presentation.authorization_id,
+        )
+        assert execution["status"] == "ok", execution
+        attempt = UUID(execution["attempt"])
+        assert (
+            _operator_request(reconciliation, "inspect", attempt=attempt)["final"]
+            is None
+        )
+        assert (
+            _operator_request(reconciliation, "inspect", attempt=uuid4())["status"]
+            == "error"
+        )
+        with owner.begin() as db:
+            db.execute(text("DELETE FROM mrml_authority.empirical_actual_demo_enabled"))
+        assert (
+            _operator_request(reconciliation, "reconcile", attempt=attempt)["final"]
+            == "expected"
+        )
+        assert _operator_request(admission, "status")["active"] is False
+        _enable_actual_fixture(owner, presentation.scope_id)
+        service = create_engine(
+            reconciliation_dsn.replace("postgresql://", "postgresql+psycopg://")
+        )
+    else:
+        worker._admit(opening.id, peer)
+        with owner.begin() as db:
+            attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
+            db.exec_driver_sql("ALTER ROLE mrml_reconciliation_service LOGIN")
+            db.exec_driver_sql(
+                f"GRANT CONNECT ON DATABASE {url.database} "
+                "TO mrml_reconciliation_service"
+            )
+        service = create_engine(url.set(username="mrml_reconciliation_service"))
         protected = ProtectedOpenReconciliation(service, scope, config.operators)
         assert protected.reconcile_empirical_open(attempt, peer) == "expected"
-        yield attempt, position, service
+    assert fixture.calls == [presentation.wire]
+    try:
+        yield (
+            (attempt, position, service, services)
+            if services is not None
+            else (attempt, position, service)
+        )
     finally:
         service.dispose()
 
@@ -3633,6 +3756,7 @@ def test_close_upgrade_preserves_finalized_open(
         pytest.param("BUY", False, False, id="BUY-synthetic"),
         pytest.param("SELL", False, False, id="SELL-synthetic"),
         pytest.param("BUY", True, True, id="actual"),
+        pytest.param("SELL", "operator", "operator", id="actual-operator"),
     ],
     indirect=["prepared", "finalized_open"],
 )
@@ -3640,7 +3764,10 @@ def test_connected_terminal_close(
     prepared, finalized_open, close_request, peer, monkeypatch, actual
 ):
     owner, url, config, opening, scope, issuer = prepared
-    open_attempt, position, service = finalized_open
+    operator_workflow = actual == "operator"
+    open_attempt, position, service = finalized_open[:3]
+    if operator_workflow:
+        time.sleep(81)
     closing = commit(GateJournal(owner), close_request)
     principal = next(iter(config.operators.values()))
     with issuer.begin() as conn:
@@ -3649,13 +3776,14 @@ def test_connected_terminal_close(
                 conn, scope, closing.id, "fixture-operator", actual=not actual
             )
         presentation = present_empirical_close(
-            conn, scope, closing.id, "fixture-operator", actual=actual
+            conn, scope, closing.id, "fixture-operator", actual=bool(actual)
         )
         issue_empirical_close(
             conn, presentation, presentation.started_at + timedelta(seconds=115)
         )
     # OPEN used 14 GETs. The successful CLOSE needs another 14 and must use fresh reads.
-    time.sleep(81 if actual else 60)
+    if not operator_workflow:
+        time.sleep(81 if actual else 60)
     broker = transport(
         monkeypatch,
         market=native_v2_payload(),
@@ -3704,7 +3832,31 @@ def test_connected_terminal_close(
         if actual
         else ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)
     )
-    worker._admit_close(closing.id, peer)
+    if operator_workflow:
+        admission, reconciliation, _ = finalized_open[3]
+        admission.worker = worker
+        assert _operator_request(admission, "status")["remaining_gets"] == 20
+        terms = _operator_request(admission, "terms", intent=closing.id)
+        assert terms["action"] == "CLOSE" and terms["side"] == "BUY"
+        execution = _operator_request(
+            admission,
+            "execute",
+            intent=closing.id,
+            authorization=presentation.authorization_id,
+        )
+        assert execution["status"] == "ok", execution
+        assert (
+            _operator_request(
+                reconciliation, "reconcile", attempt=execution["attempt"]
+            )["final"]
+            == "expected"
+        )
+        assert _operator_request(admission, "status")["slots"] == {
+            "OPEN": True,
+            "CLOSE": True,
+        }
+    else:
+        worker._admit_close(closing.id, peer)
     assert fixture.calls == [presentation.wire]
     assert len(broker.calls) == 15
     with owner.connect() as conn:

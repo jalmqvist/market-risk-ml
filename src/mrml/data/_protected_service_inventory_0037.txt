@@ -131,6 +131,8 @@ privileges	column	public.runs.status	mrml_runtime	UPDATE
 privileges	column	public.runs.summary	mrml_runtime	UPDATE
 privileges	database	<database>	mrml_issuer	CONNECT
 privileges	database	<database>	mrml_runtime	CONNECT
+privileges	routine	mrml_acquisition_api.actual_demo_status(uuid,uuid,text,uuid)	mrml_admission_service	EXECUTE
+privileges	routine	mrml_acquisition_api.actual_demo_status(uuid,uuid,text,uuid)	mrml_reconciliation_service	EXECUTE
 privileges	routine	mrml_acquisition_api.archive_empirical_open_marker(uuid,uuid,jsonb,jsonb)	mrml_admission_service	EXECUTE
 privileges	routine	mrml_acquisition_api.empirical_dispatch_lane(uuid,uuid)	mrml_admission_owner	EXECUTE
 privileges	routine	mrml_acquisition_api.empirical_dispatch_lane(uuid,uuid)	mrml_admission_service	EXECUTE
@@ -365,6 +367,7 @@ ownership	mrml_admission_owner	mrml_authority.project_empirical_close_observatio
 ownership	mrml_admission_owner	public.mrml_check_broker_assessment_manifest()
 ownership	mrml_admission_owner	public.mrml_issue_empirical_close(uuid,text,text,uuid,uuid,uuid,text,text,timestamp with time zone,timestamp with time zone)
 ownership	mrml_admission_owner	public.mrml_present_empirical_close(uuid,text,text)
+protected_routines	mrml_acquisition_api.actual_demo_status(uuid,uuid,text,uuid)	<administrator>	sql	jsonb	t/f/f/f/s/u	search_path=pg_catalog, pg_temp	834666278e1606954a0fbe5915f23fcb43925b4d0003023166d6ee46429aebe5
 protected_routines	mrml_acquisition_api.archive_empirical_open_marker(uuid,uuid,jsonb,jsonb)	mrml_admission_owner	plpgsql	boolean	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	36b60c1cb124d4b98ee5e558a5c76567beeaea76f21a245ffcfc9c0b66e67b59
 protected_routines	mrml_acquisition_api.empirical_dispatch_lane(uuid,uuid)	mrml_admission_owner	sql	text	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	b5aa14b20471203b0a538e2d6bda375c2f06e47f00ff7a26c15c2007f809421b
 protected_routines	mrml_acquisition_api.empirical_dispatch_phase(jsonb,text,jsonb)	mrml_admission_owner	plpgsql	text	t/f/f/f/v/u	search_path=pg_catalog, pg_temp	4b7b5794ab3ec23eab5518960db9699ce0ebe3b5f0d89d99ccaa8a30bfc23650

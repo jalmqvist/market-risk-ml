@@ -1057,6 +1057,8 @@ DO $$ BEGIN
             mrml_authority.bind_empirical_reconciliation_inputs(),
             public.mrml_issue_empirical_close(uuid,text,text,uuid,uuid,uuid,text,text,timestamp with time zone,timestamp with time zone)
             FROM mrml_admission_owner;
+        GRANT EXECUTE ON FUNCTION mrml_acquisition_api.actual_demo_status(uuid,uuid,text,uuid)
+            TO mrml_admission_service, mrml_reconciliation_service;
         GRANT SELECT ON mrml_authority.empirical_actual_demo_enabled TO mrml_admission_owner;
         GRANT INSERT (evidence_lane)
             ON mrml_authority.empirical_open_approvals TO mrml_admission_owner;

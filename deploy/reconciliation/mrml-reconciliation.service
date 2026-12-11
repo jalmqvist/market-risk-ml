@@ -1,0 +1,37 @@
+[Unit]
+Description=MRML independent protected reconciliation
+Requires=mrml-reconciliation.socket
+After=mrml-reconciliation.socket network.target
+
+[Service]
+Type=exec
+User=mrml-reconciliation
+Group=mrml-reconciliation
+WorkingDirectory=/opt/mrml-reconciliation
+ExecStart=/opt/mrml-reconciliation/bin/python -I -B -m mrml.data.protected_service serve --reconciliation
+UMask=0077
+StateDirectory=mrml-reconciliation
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/etc/mrml/admission -/etc/mrml/issuer -/etc/mrml/runtime
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LimitCORE=0
+LimitNOFILE=128
+TasksMax=64
+MemoryMax=512M
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+TimeoutStopSec=130s
+Restart=no
