@@ -11,11 +11,13 @@ from decimal import Decimal, InvalidOperation
 from itertools import chain
 from threading import Barrier, Event
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
 from alembic import command
+from requests import Response
+from requests.exceptions import RequestException
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import DBAPIError, OperationalError
 from test_ig_demo_execution_evidence import SESSION_INFO
@@ -56,6 +58,7 @@ from mrml.data import _empirical_open_capture as empirical
 from mrml.data import _empirical_open_dispatch as dispatch
 from mrml.data import _empirical_open_reconciliation as reconciliation
 from mrml.data._admission_recovery import AdmissionRecoveryPending
+from mrml.data._empirical_actual_demo import ProtectedActualDemoWorker
 from mrml.data._empirical_open_capture import (
     ProtectedEmpiricalOpenCapture,
     ProtectedSyntheticEmpiricalAdmission,
@@ -69,6 +72,7 @@ from mrml.data._empirical_open_reconciliation import (
     HistoricalEmpiricalOpen,
     ProtectedSyntheticEmpiricalOpenReads,
 )
+from mrml.data._ig_demo_http import _DemoHTTP
 from mrml.data._ig_dispatch import _FixtureReply
 from mrml.data.ig import IGClient, IGConfirmation, IGNativeExposure
 from mrml.data.ig_empirical_policy import CANONICAL, SHA256
@@ -2104,7 +2108,7 @@ def test_empirical_postdispatch_reads_are_durable(
             text("""
             SELECT version_num IN (
                 '0034_empirical_open_atomic', '0035_empirical_full_close',
-                '0036_empirical_close_terminal'
+                '0036_empirical_close_terminal', '0037_empirical_actual_demo'
             )
             FROM public.alembic_version
         """)
@@ -3203,9 +3207,107 @@ def close_request(prepared):
     )
 
 
+def _actual_http_worker(monkeypatch, config, broker, fixture, approved):
+    def transfer(self, method, url, headers, body, before, limit):
+        assert time.monotonic() < before
+        if url.endswith("/positions/otc"):
+            assert (method, url, body) == (approved.method, approved.url, approved.body)
+            assert headers == dict(approved.headers) | {
+                "X-IG-API-KEY": config.api_key,
+                "CST": broker.calls[-1]["headers"]["CST"],
+                "X-SECURITY-TOKEN": broker.calls[-1]["headers"]["X-SECURITY-TOKEN"],
+            }
+            reply = fixture._invoke(approved)
+            if isinstance(reply, str):
+                raise RequestException("Synthetic interrupted transport")
+            response = Response()
+            response.status_code = reply.status
+            response._content = reply.body
+            return response
+        return broker.request(method, url, headers=dict(headers))
+
+    monkeypatch.setattr(_DemoHTTP, "_transfer", transfer)
+    return ProtectedActualDemoWorker(config)
+
+
+def _enable_actual_fixture(owner, scope_id):
+    with owner.begin() as db:
+        db.execute(
+            text("""
+            INSERT INTO mrml_authority.empirical_actual_demo_enabled(scope_id)
+            VALUES (:scope)
+            """),
+            {"scope": scope_id},
+        )
+
+
+def _demo_operator_services(prepared, monkeypatch):
+    from test_protected_service import metadata
+
+    from mrml.data import protected_service_admin as admin
+    from mrml.data._actual_demo_service import ActualDemoService
+    from mrml.data._protected_service_config import SERVICE_ROLE, ServiceConfig
+
+    owner, url, acquisition, _, _, _ = prepared
+    with owner.begin() as db:
+        scope_id = db.scalar(text("SELECT id FROM public.execution_accounts"))
+        db.exec_driver_sql("ALTER ROLE mrml_issuer PASSWORD 'fixture-only-issuer'")
+    config = metadata(
+        acquisition.state_directory,
+        account=acquisition.account_id,
+        operators=dict(acquisition.operators),
+        scope=scope_id,
+        url=url,
+    )
+    password = "fixture-only-protected"
+    with admin._admin(config, writable=True) as db:
+        admin.change_login(db, config, SERVICE_ROLE, enabled=False)
+        for role in (SERVICE_ROLE, admin.RECONCILIATION_ROLE):
+            admin.stage_login(db, config, role, password)
+            admin.change_login(db, config, role, enabled=True)
+    with admin._admin(config) as db:
+        assert all(admin.database_checks(db, config, deployed=True).values())
+
+    def dsn(role):
+        return url.set(
+            drivername="postgresql", username=role, password=password
+        ).render_as_string(False)
+
+    monkeypatch.setattr(
+        ServiceConfig,
+        "acquisition",
+        lambda *_: replace(acquisition, database_dsn=dsn(SERVICE_ROLE)),
+    )
+    monkeypatch.setattr(
+        ServiceConfig, "reconciliation_dsn", lambda *_: dsn(admin.RECONCILIATION_ROLE)
+    )
+    dummy = acquisition.state_directory / "dummy-credentials"
+    return (
+        ActualDemoService(config, dummy, 0, reconciliation=False),
+        ActualDemoService(config, dummy, 0, reconciliation=True),
+        dsn(admin.RECONCILIATION_ROLE),
+    )
+
+
+def _operator_request(server, operation, **keys):
+    from test_protected_service import listening
+
+    from mrml.data.protected_service import client
+
+    with listening(server) as path:
+        return client(
+            path, operation, **{key: str(value) for key, value in keys.items()}
+        )
+
+
 @pytest.fixture
-def finalized_open(prepared, peer, monkeypatch):
-    owner, url, config, opening, scope, _ = prepared
+def finalized_open(prepared, peer, monkeypatch, request):
+    owner, url, config, opening, scope, issuer = prepared
+    actual = getattr(request, "param", False)
+    operator_workflow = actual == "operator"
+    services = (
+        _demo_operator_services(prepared, monkeypatch) if operator_workflow else None
+    )
     side = json.loads(opening.canonical_request)["side"]
     stop = "10711" if side == "BUY" else "10911"
     position = {
@@ -3244,7 +3346,18 @@ def finalized_open(prepared, peer, monkeypatch):
             "profitLoss": 0,
         },
     }
-    presentation = issue(prepared)
+    if actual:
+        with issuer.begin() as db:
+            presentation = present_empirical_open(
+                db, scope, opening.id, "fixture-operator", actual=True
+            )
+            issue_empirical_open(
+                db, presentation, presentation.started_at + timedelta(seconds=90)
+            )
+        if not operator_workflow:
+            _enable_actual_fixture(owner, presentation.scope_id)
+    else:
+        presentation = issue(prepared)
     broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
     broker.responses = chain(
         broker.responses,
@@ -3264,21 +3377,83 @@ def finalized_open(prepared, peer, monkeypatch):
     fixture = SyntheticOpenFixture(
         _FixtureReply(200, b'{"dealReference":"empirical-open"}'), []
     )
-    ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)._admit(
-        opening.id, peer
+    worker = (
+        _actual_http_worker(monkeypatch, config, broker, fixture, presentation.wire)
+        if actual
+        else ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)
     )
-    assert fixture.calls == [presentation.wire]
-    with owner.begin() as db:
-        attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
-        db.exec_driver_sql("ALTER ROLE mrml_reconciliation_service LOGIN")
-        db.exec_driver_sql(
-            f"GRANT CONNECT ON DATABASE {url.database} TO mrml_reconciliation_service"
+    if services is not None:
+        admission, reconciliation, reconciliation_dsn = services
+        admission.worker = worker
+        status = _operator_request(admission, "status")
+        assert status["active"] is False and status["remaining_gets"] == 20
+        assert (
+            _operator_request(
+                admission,
+                "execute",
+                intent=opening.id,
+                authorization=presentation.authorization_id,
+            )["status"]
+            == "error"
         )
-    service = create_engine(url.set(username="mrml_reconciliation_service"))
-    try:
+        assert not broker.calls
+        _enable_actual_fixture(owner, presentation.scope_id)
+        terms = _operator_request(admission, "terms", intent=opening.id)
+        assert terms["action"] == "OPEN" and terms["side"] == "SELL"
+        assert terms["wire"] == presentation.wire.digest
+        assert (
+            _operator_request(
+                admission, "execute", intent=opening.id, authorization=uuid4()
+            )["status"]
+            == "error"
+        )
+        assert not broker.calls
+        execution = _operator_request(
+            admission,
+            "execute",
+            intent=opening.id,
+            authorization=presentation.authorization_id,
+        )
+        assert execution["status"] == "ok", execution
+        attempt = UUID(execution["attempt"])
+        assert (
+            _operator_request(reconciliation, "inspect", attempt=attempt)["final"]
+            is None
+        )
+        assert (
+            _operator_request(reconciliation, "inspect", attempt=uuid4())["status"]
+            == "error"
+        )
+        with owner.begin() as db:
+            db.execute(text("DELETE FROM mrml_authority.empirical_actual_demo_enabled"))
+        assert (
+            _operator_request(reconciliation, "reconcile", attempt=attempt)["final"]
+            == "expected"
+        )
+        assert _operator_request(admission, "status")["active"] is False
+        _enable_actual_fixture(owner, presentation.scope_id)
+        service = create_engine(
+            reconciliation_dsn.replace("postgresql://", "postgresql+psycopg://")
+        )
+    else:
+        worker._admit(opening.id, peer)
+        with owner.begin() as db:
+            attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
+            db.exec_driver_sql("ALTER ROLE mrml_reconciliation_service LOGIN")
+            db.exec_driver_sql(
+                f"GRANT CONNECT ON DATABASE {url.database} "
+                "TO mrml_reconciliation_service"
+            )
+        service = create_engine(url.set(username="mrml_reconciliation_service"))
         protected = ProtectedOpenReconciliation(service, scope, config.operators)
         assert protected.reconcile_empirical_open(attempt, peer) == "expected"
-        yield attempt, position, service
+    assert fixture.calls == [presentation.wire]
+    try:
+        yield (
+            (attempt, position, service, services)
+            if services is not None
+            else (attempt, position, service)
+        )
     finally:
         service.dispose()
 
@@ -3575,23 +3750,40 @@ def test_close_upgrade_preserves_finalized_open(
     assert json.loads(marker.read_bytes())["intent"] == str(opening.id)
 
 
-@pytest.mark.parametrize("prepared", ["BUY", "SELL"], indirect=True)
+@pytest.mark.parametrize(
+    ("prepared", "finalized_open", "actual"),
+    [
+        pytest.param("BUY", False, False, id="BUY-synthetic"),
+        pytest.param("SELL", False, False, id="SELL-synthetic"),
+        pytest.param("BUY", True, True, id="actual"),
+        pytest.param("SELL", "operator", "operator", id="actual-operator"),
+    ],
+    indirect=["prepared", "finalized_open"],
+)
 def test_connected_terminal_close(
-    prepared, finalized_open, close_request, peer, monkeypatch
+    prepared, finalized_open, close_request, peer, monkeypatch, actual
 ):
     owner, url, config, opening, scope, issuer = prepared
-    open_attempt, position, service = finalized_open
+    operator_workflow = actual == "operator"
+    open_attempt, position, service = finalized_open[:3]
+    if operator_workflow:
+        time.sleep(81)
     closing = commit(GateJournal(owner), close_request)
     principal = next(iter(config.operators.values()))
     with issuer.begin() as conn:
+        with pytest.raises(ApprovalRefused):
+            present_empirical_close(
+                conn, scope, closing.id, "fixture-operator", actual=not actual
+            )
         presentation = present_empirical_close(
-            conn, scope, closing.id, "fixture-operator"
+            conn, scope, closing.id, "fixture-operator", actual=bool(actual)
         )
         issue_empirical_close(
             conn, presentation, presentation.started_at + timedelta(seconds=115)
         )
     # OPEN used 14 GETs. The successful CLOSE needs another 14 and must use fresh reads.
-    time.sleep(60)
+    if not operator_workflow:
+        time.sleep(81 if actual else 60)
     broker = transport(
         monkeypatch,
         market=native_v2_payload(),
@@ -3635,9 +3827,42 @@ def test_connected_terminal_close(
     fixture = SyntheticOpenFixture(
         _FixtureReply(200, b'{"dealReference":"close-result"}'), []
     )
-    ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)._admit_close(
-        closing.id, peer
+    worker = (
+        _actual_http_worker(monkeypatch, config, broker, fixture, presentation.wire)
+        if actual
+        else ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)
     )
+    if operator_workflow:
+        admission, reconciliation, _ = finalized_open[3]
+        admission.worker = worker
+        assert _operator_request(admission, "status")["remaining_gets"] == 20
+        terms = _operator_request(admission, "terms", intent=closing.id)
+        assert terms["action"] == "CLOSE" and terms["side"] == "BUY"
+        execution = _operator_request(
+            admission,
+            "execute",
+            intent=closing.id,
+            authorization=presentation.authorization_id,
+        )
+        assert execution["status"] == "ok", execution
+        assert (
+            _operator_request(
+                reconciliation, "reconcile", attempt=execution["attempt"]
+            )["final"]
+            == "expected"
+        )
+        assert _operator_request(admission, "status")["slots"] == {
+            "OPEN": True,
+            "CLOSE": True,
+        }
+        from mrml.data import protected_service_admin as admin
+
+        with admin._admin(admission.config) as db:
+            assert all(
+                admin.database_checks(db, admission.config, deployed=True).values()
+            )
+    else:
+        worker._admit_close(closing.id, peer)
     assert fixture.calls == [presentation.wire]
     assert len(broker.calls) == 15
     with owner.connect() as conn:
@@ -3684,7 +3909,7 @@ def test_connected_terminal_close(
     finalize = text("""
         SELECT mrml_acquisition_api.finalize_empirical_close(:a,:p,:account)
     """)
-    if close_request.side == "SELL":
+    if close_request.side == "SELL" and not actual:
         # Substitute otherwise valid-looking native source rows inside disposable
         # transactions. The proof must still derive exact attribution from the source.
         with owner.connect() as conn:
@@ -3809,9 +4034,244 @@ def test_connected_terminal_close(
             FROM mrml_authority.native_recovery_holds ORDER BY established_at
         """)
         ).all() == ["committed", "committed"]
-    worker = ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)
     with pytest.raises(AdmissionRecoveryPending):
         worker._admit_close(closing.id, peer)
     with pytest.raises(AcquisitionWriteUnconfirmed):
         worker._admit(opening.id, peer)
+    assert fixture.calls == [presentation.wire]
+
+
+def test_actual_demo_default_disabled_and_open_credit_survives_failure(
+    prepared, peer, monkeypatch
+):
+    owner, _, config, opening, scope, issuer = prepared
+    with issuer.begin() as conn:
+        presentation = present_empirical_open(
+            conn, scope, opening.id, "fixture-operator", actual=True
+        )
+        issue_empirical_open(
+            conn, presentation, presentation.started_at + timedelta(seconds=90)
+        )
+    calls = []
+
+    def interrupted(self, method, url, headers, body, before, limit):
+        calls.append(method)
+        raise RequestException("Synthetic login interruption")
+
+    monkeypatch.setattr(_DemoHTTP, "_transfer", interrupted)
+    with pytest.raises(AcquisitionRefused):
+        ProtectedActualDemoWorker(config)._admit(opening.id, peer)
+    assert not calls
+    _enable_actual_fixture(owner, presentation.scope_id)
+    synthetic = transport(monkeypatch, market=native_v2_payload())
+    mutation = SyntheticOpenFixture("lost_response", [])
+    with pytest.raises(AcquisitionRefused):
+        ProtectedSyntheticEmpiricalDispatch(config, synthetic, mutation)._admit(
+            opening.id, peer
+        )
+    assert not synthetic.calls
+    for _ in range(3):
+        with pytest.raises(AcquisitionRefused):
+            ProtectedActualDemoWorker(config)._admit(opening.id, peer)
+    assert calls == ["POST", "POST"]
+    with owner.connect() as conn:
+        assert (
+            conn.scalar(
+                text(
+                    "SELECT mrml_authority.empirical_account_read_count"
+                    "(:scope,clock_timestamp())"
+                ),
+                {"scope": presentation.scope_id},
+            )
+            == 16
+        )
+        assert conn.scalar(text("SELECT count(*) FROM public.execution_claims")) == 0
+
+
+@pytest.mark.parametrize("failure", ["interrupted", "malformed", "expired"])
+def test_actual_demo_dispatch_failure_stays_held(prepared, peer, monkeypatch, failure):
+    owner, _, config, opening, scope, issuer = prepared
+    with issuer.begin() as conn:
+        presentation = present_empirical_open(
+            conn, scope, opening.id, "fixture-operator", actual=True
+        )
+        issue_empirical_open(
+            conn, presentation, presentation.started_at + timedelta(seconds=90)
+        )
+    _enable_actual_fixture(owner, presentation.scope_id)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses,
+        [
+            Stream({**SESSION_INFO, "dealingEnabled": True}),
+            RequestException("Synthetic reconciliation failure"),
+        ],
+    )
+    reply = "lost_response" if failure == "interrupted" else _FixtureReply(200, b"{}")
+    fixture = SyntheticOpenFixture(reply, [])
+    worker = _actual_http_worker(
+        monkeypatch, config, broker, fixture, presentation.wire
+    )
+    if failure == "expired":
+        phase = worker._phase
+
+        def delayed(db, binding, stage, payload=None):
+            result = phase(db, binding, stage, payload)
+            if stage == "send":
+                time.sleep(3.05)
+            return result
+
+        monkeypatch.setattr(worker, "_phase", delayed)
+        with pytest.raises(AcquisitionRefused, match="deadline"):
+            worker._admit(opening.id, peer)
+    else:
+        with pytest.raises(AcquisitionRefused):
+            worker._admit(opening.id, peer)
+    with owner.connect() as conn:
+        assert conn.execute(
+            text("""
+            SELECT a.purpose, m.attempt_id IS NOT NULL, o.outcome,
+                mrml_authority.native_hold_state(a.admission_hold_id)
+            FROM mrml_authority.dispatch_attempts a
+            JOIN mrml_authority.dispatch_markers m ON m.attempt_id = a.id
+            LEFT JOIN mrml_authority.empirical_dispatch_outcomes o
+                ON o.attempt_id = a.id
+        """)
+        ).one() == (
+            "connected-demo-actual",
+            True,
+            {"interrupted": "unknown", "malformed": "malformed", "expired": None}[
+                failure
+            ],
+            "pending",
+        )
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        ProtectedActualDemoWorker(config)._admit(opening.id, peer)
+    assert fixture.calls == ([] if failure == "expired" else [presentation.wire])
+
+
+def test_actual_demo_refuses_synthetic_approval(prepared, peer, monkeypatch):
+    owner, _, config, opening, _, _ = prepared
+    presentation = issue(prepared)
+    _enable_actual_fixture(owner, presentation.scope_id)
+
+    def unexpected_http(*args, **kwargs):
+        pytest.fail("Synthetic approval reached the actual HTTP boundary")
+
+    monkeypatch.setattr(_DemoHTTP, "_transfer", unexpected_http)
+    with pytest.raises(AcquisitionRefused, match="evidence lane"):
+        ProtectedActualDemoWorker(config)._admit(opening.id, peer)
+    with owner.connect() as conn:
+        assert (
+            conn.scalar(
+                text(
+                    "SELECT count(*) FROM "
+                    "mrml_authority.empirical_close_capture_credits"
+                )
+            )
+            == 0
+        )
+
+
+@pytest.mark.parametrize("expired_approval", [False, True])
+def test_operator_restart_preserves_uncertain_attempt(
+    prepared, monkeypatch, expired_approval
+):
+    from mrml.data._actual_demo_service import ActualDemoService
+
+    owner, _, config, opening, scope, issuer = prepared
+    admission, reconciliation, _ = _demo_operator_services(prepared, monkeypatch)
+    with issuer.begin() as conn:
+        presentation = present_empirical_open(
+            conn, scope, opening.id, "fixture-operator", actual=True
+        )
+    _enable_actual_fixture(owner, presentation.scope_id)
+    assert (
+        _operator_request(
+            admission,
+            "execute",
+            intent=opening.id,
+            authorization=presentation.authorization_id,
+        )["status"]
+        == "error"
+    )
+    if expired_approval:
+        from mrml.broker.actual_demo_operator import proposal
+
+        expired = commit(GateJournal(owner), proposal("OPEN", "SELL", None))
+        with issuer.begin() as conn:
+            old = present_empirical_open(
+                conn, scope, expired.id, "fixture-operator", actual=True
+            )
+            issue_empirical_open(
+                conn, old, old.started_at + timedelta(milliseconds=400)
+            )
+        time.sleep(0.45)
+        assert (
+            _operator_request(admission, "terms", intent=expired.id)["status"]
+            == "error"
+        )
+        assert (
+            _operator_request(
+                admission,
+                "execute",
+                intent=expired.id,
+                authorization=old.authorization_id,
+            )["status"]
+            == "error"
+        )
+        assert _operator_request(admission, "status")["slots"] == {}
+        return
+    with issuer.begin() as conn:
+        presentation = present_empirical_open(
+            conn, scope, opening.id, "fixture-operator", actual=True
+        )
+        issue_empirical_open(
+            conn, presentation, presentation.started_at + timedelta(seconds=90)
+        )
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses,
+        [
+            Stream({**SESSION_INFO, "dealingEnabled": True}),
+            RequestException("Synthetic reconciliation failure"),
+        ],
+    )
+    fixture = SyntheticOpenFixture("lost_response", [])
+    admission.worker = _actual_http_worker(
+        monkeypatch, config, broker, fixture, presentation.wire
+    )
+    assert (
+        _operator_request(
+            admission,
+            "execute",
+            intent=opening.id,
+            authorization=presentation.authorization_id,
+        )["status"]
+        == "error"
+    )
+    status = _operator_request(admission, "status")
+    attempt = status["attempts"]["OPEN"]["attempt"]
+    assert status["unresolved_hold"]
+    assert (
+        _operator_request(reconciliation, "inspect", attempt=attempt)["outcome"]
+        == "unknown"
+    )
+    restarted = ActualDemoService(
+        admission.config, config.state_directory / "dummy", 0, reconciliation=False
+    )
+    assert (
+        _operator_request(
+            restarted,
+            "execute",
+            intent=opening.id,
+            authorization=presentation.authorization_id,
+        )["status"]
+        == "error"
+    )
+    assert (
+        _operator_request(reconciliation, "reconcile", attempt=attempt)["final"]
+        == "unresolved"
+    )
+    assert _operator_request(restarted, "status")["unresolved_hold"]
     assert fixture.calls == [presentation.wire]

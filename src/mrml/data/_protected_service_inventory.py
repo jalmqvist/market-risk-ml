@@ -1,4 +1,4 @@
-"""Catalog comparison for the reviewed, staged PostgreSQL 16 revision 0019."""
+"""Exact catalog comparisons for the supported PostgreSQL deployments."""
 
 from pathlib import Path
 
@@ -101,17 +101,83 @@ WHERE NOT t.tgisinternal AND (
 """
 
 
-def catalog_inventory(db: psycopg.Connection) -> dict[str, set[str]]:
+_CONSOLIDATED_RELATIONS = """
+SELECT r.relkind::text, r.oid::regclass::text,
+    CASE WHEN owner.rolname = session_user THEN '<administrator>'
+        ELSE owner.rolname END
+FROM pg_class r JOIN pg_namespace n ON n.oid = r.relnamespace
+JOIN pg_roles owner ON owner.oid = r.relowner
+WHERE n.nspname IN ('mrml_authority', 'mrml_acquisition_api')
+    OR (n.nspname = 'public' AND r.relname LIKE 'execution_%')
+UNION ALL
+SELECT 'schema', n.nspname::text,
+    CASE WHEN owner.rolname = session_user THEN '<administrator>'
+        ELSE owner.rolname END
+FROM pg_namespace n JOIN pg_roles owner ON owner.oid = n.nspowner
+WHERE n.nspname IN ('mrml_authority', 'mrml_acquisition_api')
+"""
+
+_CONSOLIDATED_CONSTRAINTS = """
+SELECT c.conrelid::regclass::text, c.conname::text,
+    concat(c.convalidated, '/',
+        encode(sha256(convert_to(pg_get_constraintdef(c.oid), 'UTF8')), 'hex'))
+FROM pg_constraint c
+JOIN pg_class r ON r.oid = c.conrelid
+JOIN pg_namespace n ON n.oid = r.relnamespace
+WHERE n.nspname = 'mrml_authority'
+    OR (n.nspname = 'public' AND r.relname LIKE 'execution_%')
+UNION ALL
+SELECT i.indrelid::regclass::text, r.relname::text,
+    concat(i.indisvalid, '/',
+        encode(sha256(convert_to(pg_get_indexdef(i.indexrelid), 'UTF8')), 'hex'))
+FROM pg_index i JOIN pg_class r ON r.oid = i.indexrelid
+JOIN pg_namespace n ON n.oid = r.relnamespace
+WHERE i.indisunique AND n.nspname = 'mrml_authority'
+"""
+
+
+CONSOLIDATED = "0037_empirical_actual_demo"
+RECONCILIATION_ROLE = "mrml_reconciliation_service"
+
+
+def catalog_inventory(
+    db: psycopg.Connection, *, consolidated: bool = False
+) -> dict[str, set[str]]:
     # regprocedure and trigger definitions must qualify application objects.
     db.execute("SET LOCAL search_path = pg_catalog, pg_temp")
+    acl, ownership, routines, guards = _ACL, _OWNERSHIP, _ROUTINES, _GUARDS
+    if consolidated:
+        acl = acl.replace(
+            "'mrml_admission_owner'",
+            f"'mrml_admission_owner', '{RECONCILIATION_ROLE}'",
+            1,
+        )
+        ownership = ownership.replace(
+            "'mrml_admission_owner'",
+            f"'mrml_admission_owner', '{RECONCILIATION_ROLE}'",
+            1,
+        )
+        routines = routines.replace(
+            "p.proname IN (", "(p.proname LIKE 'mrml_%empirical%' OR p.proname IN ("
+        ).replace("   ))", "   )))")
+        guards = guards.replace(
+            "AND c.relname IN (",
+            "AND (c.relname LIKE 'empirical_%' OR c.relname IN (",
+        ).replace(" ))", " )))")
+    queries = {
+        "privileges": acl,
+        "ownership": ownership,
+        "protected_routines": routines,
+        "claim_and_recovery_guards": guards,
+    }
+    if consolidated:
+        queries.update(
+            protected_relation_owners=_CONSOLIDATED_RELATIONS,
+            protected_constraints=_CONSOLIDATED_CONSTRAINTS,
+        )
     return {
         label: {"\t".join(row) for row in db.execute(query).fetchall()}
-        for label, query in (
-            ("privileges", _ACL),
-            ("ownership", _OWNERSHIP),
-            ("protected_routines", _ROUTINES),
-            ("claim_and_recovery_guards", _GUARDS),
-        )
+        for label, query in queries.items()
     }
 
 
@@ -128,9 +194,16 @@ _OWNER_SELF_EXECUTE = {
 }
 
 
-def catalog_checks(db: psycopg.Connection, *, deployed: bool) -> dict[str, bool]:
+def catalog_checks(
+    db: psycopg.Connection,
+    *,
+    deployed: bool,
+    consolidated: bool = False,
+    reconciliation_login: bool = False,
+) -> dict[str, bool]:
     expected: dict[str, set[str]] = {}
-    inventory = Path(__file__).with_name("_protected_service_inventory_0019.txt")
+    revision = "0037" if consolidated else "0019"
+    inventory = Path(__file__).with_name(f"_protected_service_inventory_{revision}.txt")
     for line in inventory.read_text(encoding="utf-8").splitlines():
         if line.startswith("#"):
             continue
@@ -140,8 +213,13 @@ def catalog_checks(db: psycopg.Connection, *, deployed: bool) -> dict[str, bool]
         expected["privileges"].add(
             "database\t<database>\tmrml_admission_service\tCONNECT"
         )
-    actual = catalog_inventory(db)
-    actual["privileges"] -= _OWNER_SELF_EXECUTE
+    if consolidated and reconciliation_login:
+        expected["privileges"].add(
+            f"database\t<database>\t{RECONCILIATION_ROLE}\tCONNECT"
+        )
+    actual = catalog_inventory(db, consolidated=consolidated)
+    if not consolidated:
+        actual["privileges"] -= _OWNER_SELF_EXECUTE
     return {
         label: observed == expected.get(label) for label, observed in actual.items()
     }

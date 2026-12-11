@@ -59,7 +59,7 @@ def require_terminal() -> None:
         os.close(terminal)
 
 
-def issuer_environment(uid: int) -> dict[str, str]:
+def issuer_environment(uid: int, command: str = "issue") -> dict[str, str]:
     config = protected_file(ISSUER_CONFIG)
     if (
         stat.S_IMODE(config.st_mode) != 0o440
@@ -88,7 +88,7 @@ def issuer_environment(uid: int) -> dict[str, str]:
         principal.pw_uid in (0, uid, pwd.getpwnam("mrml-runner").pw_uid)
         or os.environ.get("SUDO_USER") != operator
         or os.environ.get("SUDO_UID") != str(principal.pw_uid)
-        or os.environ.get("SUDO_COMMAND") != f"{LAUNCHER} issue"
+        or os.environ.get("SUDO_COMMAND") != f"{LAUNCHER} {command}"
     ):
         raise Refused("configured operator launch required")
     meta = protected_file(ISSUER_PASSFILE, owner=uid)
@@ -114,8 +114,8 @@ def execute(module: str, args: list[str], environment: dict[str, str]) -> None:
 
 
 def launch(args: list[str]) -> None:
-    if args not in (["status"], ["issuer-check"], ["issue"]):
-        raise Refused("expected status, issuer-check or issue")
+    if args not in (["status"], ["issuer-check"], ["issue"], ["issue-empirical"]):
+        raise Refused("expected status, issuer-check, issue or issue-empirical")
     if not sys.flags.isolated or Path(__file__) != LAUNCHER:
         raise Refused("protected installation required")
     if any(
@@ -132,14 +132,16 @@ def launch(args: list[str]) -> None:
         print("Issuer identity and terminal checks passed. Authentication unverified.")
         return
 
-    if args == ["issue"]:
+    if args[0] in ("issue", "issue-empirical"):
         uid = require_uid("mrml-issuer")
         require_terminal()
         protected_file(PYTHON)
-        environment = issuer_environment(uid)
+        environment = issuer_environment(uid, args[0])
         execute(
-            "mrml.broker.approval",
-            [],
+            "mrml.broker.approval"
+            if args == ["issue"]
+            else "mrml.broker.actual_demo_operator",
+            [] if args == ["issue"] else ["issuer"],
             {**environment, "PGPASSFILE": str(ISSUER_PASSFILE)},
         )
         return

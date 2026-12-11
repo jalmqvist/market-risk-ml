@@ -18,6 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+protected-demo = ["pycurl>=7.45.6,<8"]
 dev = [
     "mypy>=1.13,<2",
     "pre-commit>=4,<5",
@@ -51,4 +52,4 @@ module = ["mrml.contracts", "mrml.contracts.*"]
 strict = true
 
 [tool.setuptools.package-data]
-"mrml.data" = ["_protected_service_inventory_0019.txt"]
+"mrml.data" = ["_protected_service_inventory_0019.txt", "_protected_service_inventory_0037.txt"]

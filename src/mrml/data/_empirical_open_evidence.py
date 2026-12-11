@@ -213,6 +213,7 @@ def replay_empirical_open(
     capture: EmpiricalCapture | None = None,
     reads: tuple[PhysicalRead, ...] | None = None,
     predecessor: dict[str, Any] | None = None,
+    lane: str = "connected-synthetic",
 ) -> Eligibility:
     try:
         if not 0 < len(document) <= 130000 or digest(document) != sha256:
@@ -251,7 +252,8 @@ def replay_empirical_open(
             )
             or data.get("predecessor") != predecessor
             or data["purpose"] != "BOUNDED_DEMO_LIFECYCLE"
-            or data["lane"] != "connected-synthetic"
+            or data["lane"] != lane
+            or data["manifest"].get("lane", "connected-synthetic") != lane
             or data["evaluator"] != "mini-empirical-eligibility-v1"
             or data["true_source_age_verified"] is not False
             or data["broker_relative_utc_error_bound"] is not None

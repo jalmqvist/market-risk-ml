@@ -1,4 +1,4 @@
-"""Owner-controlled offline deployment checks and role lifecycle for revision 0019."""
+"""Owner-controlled offline deployment checks and service role lifecycle."""
 
 import argparse
 import contextlib
@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import Iterator
+from getpass import getpass
 from pathlib import Path
 from time import monotonic_ns, time_ns
 from typing import Any
@@ -18,6 +19,11 @@ from typing import Any
 import psycopg
 from psycopg import sql
 
+from mrml.data._actual_demo_service import (
+    RECONCILIATION_CONFIG,
+    RECONCILIATION_CREDENTIALS,
+    RECONCILIATION_SOCKET,
+)
 from mrml.data._protected_service_config import (
     CONFIG,
     CREDENTIALS,
@@ -32,7 +38,12 @@ from mrml.data._protected_service_config import (
     private_state,
     uuid,
 )
-from mrml.data._protected_service_inventory import catalog_checks
+from mrml.data._protected_service_inventory import (
+    CONSOLIDATED,
+    RECONCILIATION_ROLE,
+    catalog_checks,
+)
+from mrml.data.ig_empirical_policy import CANONICAL, SHA256
 
 _REVISION = "0019_protected_recovery"
 
@@ -142,15 +153,168 @@ def _scope_matches(db: psycopg.Connection, config: ServiceConfig) -> bool:
     return scopes == [(config.scope, "IG", "demo", config.account)]
 
 
+def _revision(db: psycopg.Connection) -> str:
+    rows = db.execute("SELECT version_num FROM public.alembic_version").fetchall()
+    if rows not in ([(_REVISION,)], [(CONSOLIDATED,)]):
+        raise ValueError("Unsupported protected database revision")
+    return str(rows[0][0])
+
+
+def _service_logins(db: psycopg.Connection) -> dict[str, bool]:
+    return dict(
+        db.execute(
+            "SELECT rolname, rolcanlogin FROM pg_roles WHERE rolname IN (%s, %s)",
+            (SERVICE_ROLE, RECONCILIATION_ROLE),
+        ).fetchall()
+    )
+
+
+def _consolidated_roles(db: psycopg.Connection) -> dict[str, bool]:
+    logins = _service_logins(db)
+    rows = db.execute(
+        """
+        SELECT rolname, rolcanlogin, NOT (
+            rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
+            OR EXISTS (SELECT FROM pg_auth_members WHERE r.oid IN (member, roleid))
+        ), coalesce(rolpassword LIKE 'SCRAM-SHA-256$%%', false)
+        FROM pg_authid r WHERE rolname = ANY(%s)
+    """,
+        (
+            [
+                SERVICE_ROLE,
+                RECONCILIATION_ROLE,
+                "mrml_admission_owner",
+                "mrml_runtime",
+                "mrml_issuer",
+            ],
+        ),
+    ).fetchall()
+    return {
+        "restricted_role_attributes": len(rows) == 5
+        and all(
+            clean
+            and (not login or scram or name == "mrml_runtime")
+            and (name != "mrml_admission_owner" or not login)
+            and (name != "mrml_runtime" or login)
+            for name, login, clean, scram in rows
+        ),
+        **catalog_checks(
+            db,
+            deployed=logins[SERVICE_ROLE],
+            consolidated=True,
+            reconciliation_login=logins[RECONCILIATION_ROLE],
+        ),
+    }
+
+
+def _empirical_policy_matches(db: psycopg.Connection, config: ServiceConfig) -> bool:
+    return db.execute("""
+        SELECT p.scope_id, p.profile, p.digest, d.canonical
+        FROM mrml_authority.mini_policy_approvals p
+        JOIN mrml_authority.mini_policy_definitions d ON d.id = p.policy_id
+        WHERE p.retired_at IS NULL
+    """).fetchall() == [
+        (config.scope, "ig-demo-sek-eurusd-mini-rc1", SHA256, CANONICAL)
+    ]
+
+
+def _remaining_sessions(db: psycopg.Connection, role: str) -> int:
+    db.execute("SELECT pg_stat_clear_snapshot()")
+    row = db.execute(
+        "SELECT count(*) FROM pg_stat_activity WHERE usename = %s", (role,)
+    ).fetchone()
+    if row is None:
+        raise ValueError
+    return int(row[0])
+
+
+def _role_preconditions(
+    db: psycopg.Connection, config: ServiceConfig, role: str
+) -> None:
+    _require_database_identity(db, config)
+    db.execute("SELECT pg_advisory_xact_lock(353510033)")
+    if (
+        role not in (SERVICE_ROLE, RECONCILIATION_ROLE)
+        or _revision(db) != CONSOLIDATED
+        or not _scope_matches(db, config)
+    ):
+        raise ValueError("Consolidated protected role scope refused")
+
+
+def stage_login(
+    db: psycopg.Connection, config: ServiceConfig, role: str, password: str
+) -> None:
+    _role_preconditions(db, config, role)
+    if (
+        not password
+        or len(password) > 1024
+        or password != password.strip()
+        or any(ord(char) < 32 or ord(char) == 127 for char in password)
+        or _service_logins(db)[role]
+        or _remaining_sessions(db, role)
+        or not all(_consolidated_roles(db).values())
+    ):
+        raise ValueError("Service credential staging refused")
+    verifier = db.pgconn.encrypt_password(
+        password.encode(), role.encode(), b"scram-sha-256"
+    )
+    db.execute(
+        sql.SQL("ALTER ROLE {} PASSWORD {}").format(
+            sql.Identifier(role), sql.Literal(verifier.decode("ascii"))
+        )
+    )
+
+
+def change_login(
+    db: psycopg.Connection, config: ServiceConfig, role: str, *, enabled: bool
+) -> None:
+    _role_preconditions(db, config, role)
+    if enabled:
+        if (
+            _service_logins(db)[role]
+            or _remaining_sessions(db, role)
+            or not all(_consolidated_roles(db).values())
+            or db.execute(
+                "SELECT rolpassword LIKE 'SCRAM-SHA-256$%%' "
+                "FROM pg_authid WHERE rolname = %s",
+                (role,),
+            ).fetchone()
+            != (True,)
+        ):
+            raise ValueError("Service login activation refused")
+        db.execute(sql.SQL("ALTER ROLE {} LOGIN").format(sql.Identifier(role)))
+        db.execute(
+            sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                sql.Identifier(config.database), sql.Identifier(role)
+            )
+        )
+        if not all(_consolidated_roles(db).values()):
+            raise ValueError("Activated role catalog verification failed")
+    else:
+        db.execute(
+            sql.SQL("ALTER ROLE {} NOLOGIN PASSWORD NULL").format(sql.Identifier(role))
+        )
+        db.execute(
+            sql.SQL("REVOKE CONNECT ON DATABASE {} FROM {}").format(
+                sql.Identifier(config.database), sql.Identifier(role)
+            )
+        )
+
+
 def database_checks(
     db: psycopg.Connection, config: ServiceConfig, *, deployed: bool
 ) -> dict[str, bool]:
     correct_revision = db.execute(
         "SELECT version_num FROM public.alembic_version"
     ).fetchall()
-    if correct_revision != [(_REVISION,)]:
+    consolidated = correct_revision == [(CONSOLIDATED,)]
+    if not consolidated and correct_revision != [(_REVISION,)]:
         return {"database_revision_0019": False}
-    checks = {"database_revision_0019": True, **role_checks(db, deployed=deployed)}
+    checks = (
+        {"database_revision_0037": True, **_consolidated_roles(db)}
+        if consolidated
+        else {"database_revision_0019": True, **role_checks(db, deployed=deployed)}
+    )
     operators = db.execute(
         """
         SELECT principal_id FROM mrml_authority.operator_principals
@@ -189,6 +353,39 @@ def database_checks(
               ON i.id = a.intent_id WHERE i.request->>'version' = '2'
           )
     """).fetchone() == (True,)
+    if consolidated:
+        checks["reviewed_empirical_policy"] = _empirical_policy_matches(db, config)
+        checks["no_operational_policy_or_approval"] = db.execute("""
+            SELECT NOT EXISTS (SELECT FROM mrml_authority.approval_mini_policies)
+              AND NOT EXISTS (
+                SELECT FROM public.execution_approvals a JOIN public.execution_intents i
+                  ON i.id = a.intent_id WHERE i.request->>'version' = '2'
+              )
+        """).fetchone() == (True,)
+        checks["account_hold_clear"] = db.execute(
+            """
+            SELECT NOT EXISTS (
+                SELECT FROM mrml_authority.native_recovery_holds h
+                WHERE h.scope_id = %s
+                  AND mrml_authority.native_hold_state(h.id) <> 'cleared'
+                  AND NOT (
+                    mrml_authority.native_hold_state(h.id) = 'committed'
+                    AND (
+                      EXISTS (SELECT FROM
+                        mrml_authority.empirical_open_reconciliation_results r
+                        WHERE r.scope_id = h.scope_id AND r.hold_id = h.id
+                          AND mrml_authority.empirical_open_gate_replay(
+                            r.claim_id, r.transition_id) IS NOT NULL)
+                      OR EXISTS (SELECT FROM mrml_authority.empirical_close_results r
+                        WHERE r.scope_id = h.scope_id AND r.hold_id = h.id
+                          AND mrml_authority.empirical_close_gate_replay(
+                            r.claim_id, r.transition_id) IS NOT NULL)
+                    )
+                  )
+            )
+        """,
+            (config.scope,),
+        ).fetchone() == (True,)
     return checks
 
 
@@ -387,6 +584,117 @@ def _filesystem_access(
         except KeyError:
             checks[name] = "unverified"
     return checks
+
+
+def consolidated_acceptance(
+    config: ServiceConfig, args: argparse.Namespace
+) -> dict[str, Any]:
+    admission = pwd.getpwnam(args.service_user)
+    reconciliation = pwd.getpwnam("mrml-reconciliation")
+    other = load_config(RECONCILIATION_CONFIG, reconciliation.pw_gid)
+    checks: dict[str, str] = {}
+    checks["matching_service_scope"] = _status(
+        (
+            config.revision,
+            config.scope,
+            config.account,
+            config.operators,
+            config.database,
+            config.host,
+            config.port,
+            config.tls,
+            config.administrator,
+        )
+        == (
+            other.revision,
+            other.scope,
+            other.account,
+            other.operators,
+            other.database,
+            other.host,
+            other.port,
+            other.tls,
+            other.administrator,
+        )
+        and other.socket_path == RECONCILIATION_SOCKET
+    )
+    checks["distinct_service_identities"] = _status(
+        admission.pw_uid != reconciliation.pw_uid
+        and len({admission.pw_gid, reconciliation.pw_gid, args.socket_gid}) == 3
+    )
+    pairs = (
+        ("admission", admission, reconciliation, config, args.config, args.credentials),
+        (
+            "reconciliation",
+            reconciliation,
+            admission,
+            other,
+            RECONCILIATION_CONFIG,
+            RECONCILIATION_CREDENTIALS,
+        ),
+    )
+    for name, identity, counterpart, settings, path, credentials in pairs:
+        members = {
+            user.pw_name for user in pwd.getpwall() if user.pw_gid == identity.pw_gid
+        } | set(grp.getgrgid(identity.pw_gid).gr_mem)
+        checks[f"{name}_identity"] = _status(
+            identity.pw_uid != 0
+            and identity.pw_uid not in config.operators
+            and identity.pw_shell
+            in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false")
+            and members == {identity.pw_name}
+        )
+        private_state(settings.state_directory, identity.pw_uid, identity.pw_gid)
+        private_file(credentials, identity.pw_gid, read=False)
+        checks[f"{name}_installation"] = _status(
+            _installed_tree(settings.installation, settings.revision)
+        )
+        admin_directory(settings.socket_path.parent)
+        info = settings.socket_path.lstat()
+        checks[f"{name}_socket"] = _status(
+            info.st_uid == 0
+            and info.st_gid == args.socket_gid
+            and stat.S_ISSOCK(info.st_mode)
+            and stat.S_IMODE(info.st_mode) == 0o660
+        )
+        checks[f"{name}_counterpart_denial"] = _access_probe(
+            counterpart, path, credentials, settings.state_directory, required=False
+        )
+        checks.update(
+            {
+                f"{name}_{key}": result
+                for key, result in _filesystem_access(
+                    settings,
+                    argparse.Namespace(
+                        config=path,
+                        credentials=credentials,
+                        runtime_user=args.runtime_user,
+                        unauthorized_user=args.unauthorized_user,
+                    ),
+                    identity,
+                ).items()
+            }
+        )
+    with _admin(config) as db:
+        if _revision(db) != CONSOLIDATED:
+            raise ValueError
+        checks.update(
+            {
+                key: _status(value)
+                for key, value in database_checks(db, config, deployed=False).items()
+            }
+        )
+        active = db.execute(
+            "SELECT EXISTS(SELECT FROM mrml_authority.empirical_actual_demo_enabled)"
+        ).fetchone()
+        checks["actual_execution_disabled"] = _status(active == (False,))
+        logins = _service_logins(db)
+    return {
+        "schema": "mrml-consolidated-offline-deployment-v1",
+        "revision": config.revision,
+        "logins": logins,
+        "checks": checks,
+    }
 
 
 def _assert_health(
@@ -640,15 +948,21 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=CONFIG)
     parser.add_argument("--service-user", default="mrml-admission")
     commands = parser.add_subparsers(dest="command", required=True)
-    check = commands.add_parser("check")
-    check.add_argument("--credentials", type=Path, default=CREDENTIALS)
-    check.add_argument("--socket-gid", type=int, required=True)
-    check.add_argument("--unauthorized-user")
-    check.add_argument("--runtime-user")
-    check.add_argument("--previous", type=Path)
+    for name in ("check", "check-consolidated"):
+        check = commands.add_parser(name)
+        check.add_argument("--credentials", type=Path, default=CREDENTIALS)
+        check.add_argument("--socket-gid", type=int, required=True)
+        check.add_argument("--unauthorized-user")
+        check.add_argument("--runtime-user")
+        if name == "check":
+            check.add_argument("--previous", type=Path)
     commands.add_parser("activate")
     commands.add_parser("deactivate")
     commands.add_parser("timing")
+    for action in ("stage-login", "enable-login", "revoke-login", "login-status"):
+        commands.add_parser(action).add_argument(
+            "role", choices=(SERVICE_ROLE, RECONCILIATION_ROLE)
+        )
     markers = commands.add_parser("inventory")
     markers.add_argument("directories", type=Path, nargs="+")
     args = parser.parse_args()
@@ -667,8 +981,39 @@ def main() -> int:
         config = load_config(args.config, identity.pw_gid)
         if args.command == "check":
             report = acceptance(config, args)
+        elif args.command == "check-consolidated":
+            report = consolidated_acceptance(config, args)
         elif args.command == "timing":
             report = timing(config)
+        elif args.command.endswith("-login") or args.command == "login-status":
+            if not _installed_tree(config.installation, config.revision):
+                raise ValueError
+            if args.command == "stage-login":
+                if not sys.stdin.isatty() or not sys.stderr.isatty():
+                    raise ValueError
+                password = getpass("Database password: ")
+                if password != getpass("Confirm database password: "):
+                    raise ValueError
+                with _admin(config, writable=True) as db:
+                    stage_login(db, config, args.role, password)
+                del password
+            elif args.command in ("enable-login", "revoke-login"):
+                with _admin(config, writable=True) as db:
+                    change_login(
+                        db, config, args.role, enabled=args.command == "enable-login"
+                    )
+            with _admin(config) as db:
+                if _revision(db) != CONSOLIDATED or not _scope_matches(db, config):
+                    raise ValueError
+                report = {
+                    "role": args.role,
+                    "login_enabled": _service_logins(db)[args.role],
+                    "remaining_sessions": _remaining_sessions(db, args.role),
+                    "checks": {
+                        key: _status(value)
+                        for key, value in _consolidated_roles(db).items()
+                    },
+                }
         else:
             with _admin(config, writable=True) as db:
                 if args.command == "activate":

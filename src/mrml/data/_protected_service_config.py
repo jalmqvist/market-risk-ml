@@ -188,6 +188,31 @@ class ServiceConfig:
     tls: str
     administrator: AdministratorEndpoint
 
+    def _dsn(self, role: str, password: str) -> str:
+        return make_conninfo(
+            host=self.host,
+            port=self.port,
+            dbname=self.database,
+            user=role,
+            password=password,
+            sslmode=self.tls,
+            **({"sslrootcert": "system"} if self.tls == "verify-full" else {}),
+        )
+
+    def reconciliation_dsn(self, path: Path, gid: int) -> str:
+        from mrml.data._protected_service_inventory import RECONCILIATION_ROLE
+
+        try:
+            parts = exact(
+                json_object(private_file(path, gid, read=True, limit=8192)),
+                "database_password",
+            )
+            password = parts["database_password"]
+            _secret(password)
+            return self._dsn(RECONCILIATION_ROLE, password)
+        except (OSError, ValueError, RecursionError):
+            raise ValueError("Protected reconciliation credentials refused") from None
+
     def acquisition(self, path: Path, gid: int) -> ProtectedNativeAcquisitionConfig:
         try:
             parts = exact(
@@ -198,25 +223,10 @@ class ServiceConfig:
                 "ig_password",
             )
             for secret in parts.values():
-                if (
-                    type(secret) is not str
-                    or not secret.strip()
-                    or secret != secret.strip()
-                    or len(secret) > 1024
-                    or any(ord(char) < 32 or ord(char) == 127 for char in secret)
-                ):
-                    raise ValueError
+                _secret(secret)
             if not parts["ig_key"].isascii():
                 raise ValueError
-            dsn = make_conninfo(
-                host=self.host,
-                port=self.port,
-                dbname=self.database,
-                user=SERVICE_ROLE,
-                password=parts["database_password"],
-                sslmode=self.tls,
-                **({"sslrootcert": "system"} if self.tls == "verify-full" else {}),
-            )
+            dsn = self._dsn(SERVICE_ROLE, parts["database_password"])
             return ProtectedNativeAcquisitionConfig(
                 dsn,
                 self.account,
@@ -230,6 +240,17 @@ class ServiceConfig:
             )
         except (OSError, ValueError, RecursionError):
             raise ValueError("Protected credentials refused") from None
+
+
+def _secret(value: Any) -> None:
+    if (
+        type(value) is not str
+        or not value.strip()
+        or value != value.strip()
+        or len(value) > 1024
+        or any(ord(char) < 32 or ord(char) == 127 for char in value)
+    ):
+        raise ValueError
 
 
 def database_host(value: Any) -> tuple[str, bool]:

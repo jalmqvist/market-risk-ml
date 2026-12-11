@@ -61,6 +61,14 @@ evidence and terminal gate and hold replay at migration 0036. The W2
 candidate remains in PR #67 for review. See the [W2A handoff audit](audit/MRML_W2A_PROTECTED_CLOSE.md)
 and [W2B terminal reconciliation audit](audit/MRML_W2B_TERMINAL_CLOSE.md).
 
+W3A connects the actual-demo lane to the protected lifecycle and bounded
+transport under migration 0037. W3B adds the separate terminal approval,
+admission and reconciliation commands, consolidated catalog verification
+and independent service logins. Review and comprehensive CI remain on
+PR #68. W4 owns installation from deployed revision 0019, actual-network
+timing and separately authorized B3/B4. See the [W3A transport audit](audit/MRML_W3A_PROTECTED_IG_TRANSPORT.md)
+and [W3B operator runbook](audit/MRML_W3B_OPERATOR_RUNBOOK.md).
+
 An unresolved or abnormal attempt retains its hold. Actual broker requests and
 deployment require separate explicit maintainer authorization.
 

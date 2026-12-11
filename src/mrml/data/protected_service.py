@@ -13,12 +13,18 @@ from dataclasses import fields
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 import psycopg
 
 from mrml.data import _protected_acquisition_diagnostics as diagnostics
+from mrml.data._actual_demo_service import (
+    RECONCILIATION_CONFIG,
+    RECONCILIATION_CREDENTIALS,
+    RECONCILIATION_SOCKET,
+    ActualDemoService,
+)
 from mrml.data._protected_service_config import (
     CONFIG,
     CREDENTIALS,
@@ -191,7 +197,11 @@ class DiagnosticServer:
             return "no_visible_hold" if hold == (None,) else "pending"
 
 
-def handle(server: DiagnosticServer, peer: socket.socket, finished: Event) -> None:
+class RequestServer(Protocol):
+    def request(self, peer: socket.socket) -> dict[str, Any]: ...
+
+
+def handle(server: RequestServer, peer: socket.socket, finished: Event) -> None:
     with peer:
         try:
             response = server.request(peer)
@@ -216,7 +226,7 @@ def handle(server: DiagnosticServer, peer: socket.socket, finished: Event) -> No
                 raise
 
 
-def serve(listener: socket.socket, server: DiagnosticServer, stop: Event) -> bool:
+def serve(listener: socket.socket, server: RequestServer, stop: Event) -> bool:
     """One active request. Reject excess accepted connections without dispatch."""
     listener.settimeout(0.2)
     active: Thread | None = None
@@ -327,15 +337,26 @@ def _client_result(response: dict[str, Any], operation: str) -> dict[str, Any]:
         exact(response, "version", "status", "operation", *keys)
         for key in keys:
             uuid(response[key])
-    else:
+    elif operation not in {"status", "terms", "execute", "inspect", "reconcile"}:
         raise ValueError
     return response
 
 
-def client(path: Path, operation: str, intent: str | None = None) -> dict[str, Any]:
+def client(
+    path: Path,
+    operation: str,
+    intent: str | None = None,
+    *,
+    attempt: str | None = None,
+    authorization: str | None = None,
+) -> dict[str, Any]:
     request = {"version": 1, "operation": operation}
     if intent is not None:
         request["intent"] = str(uuid(intent))
+    if attempt is not None:
+        request["attempt"] = str(uuid(attempt))
+    if authorization is not None:
+        request["authorization"] = str(uuid(authorization))
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
         peer.settimeout(READ_SECONDS)
         peer.connect(str(path))
@@ -348,18 +369,52 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     server = commands.add_parser("serve")
-    server.add_argument("--config", type=Path, default=CONFIG)
-    server.add_argument("--credentials", type=Path, default=CREDENTIALS)
-    server.add_argument("--enable-diagnostic", action="store_true")
-    for action in ("health", "acquire"):
+    server.add_argument("--config", type=Path)
+    server.add_argument("--credentials", type=Path)
+    modes = server.add_mutually_exclusive_group()
+    modes.add_argument("--enable-diagnostic", action="store_true")
+    modes.add_argument("--actual-demo", action="store_true")
+    modes.add_argument("--reconciliation", action="store_true")
+    for action in (
+        "health",
+        "acquire",
+        "status",
+        "terms",
+        "execute",
+        "inspect",
+        "reconcile",
+    ):
         command = commands.add_parser(action)
-        command.add_argument("--socket", type=Path, default=SOCKET)
-        if action == "acquire":
+        command.add_argument(
+            "--socket",
+            type=Path,
+            default=RECONCILIATION_SOCKET
+            if action in ("inspect", "reconcile")
+            else SOCKET,
+        )
+        if action in ("acquire", "terms", "execute"):
             command.add_argument("intent")
+        if action == "execute":
+            command.add_argument("authorization")
+        if action in ("inspect", "reconcile"):
+            command.add_argument("attempt")
     args = parser.parse_args()
     if args.command != "serve":
         try:
-            response = client(args.socket, args.command, getattr(args, "intent", None))
+            if args.command == "execute":
+                terms = client(args.socket, "terms", args.intent)
+                if terms.get("status") != "ok" or terms.get("authorization") != str(
+                    uuid(args.authorization)
+                ):
+                    raise ValueError
+                print(json.dumps(terms), file=sys.stderr, flush=True)
+            response = client(
+                args.socket,
+                args.command,
+                getattr(args, "intent", None),
+                attempt=getattr(args, "attempt", None),
+                authorization=getattr(args, "authorization", None),
+            )
         except (OSError, ValueError, RecursionError):
             response = error("connection_or_request_failed")
         print(json.dumps(response))
@@ -371,7 +426,13 @@ def main() -> int:
     try:
         if os.geteuid() == 0 or any(key.startswith("PG") for key in os.environ):
             raise ValueError
-        config = load_config(args.config, os.getegid())
+        config_path = args.config or (
+            RECONCILIATION_CONFIG if args.reconciliation else CONFIG
+        )
+        credentials = args.credentials or (
+            RECONCILIATION_CREDENTIALS if args.reconciliation else CREDENTIALS
+        )
+        config = load_config(config_path, os.getegid())
         if (
             os.geteuid() in config.operators
             or Path(sys.prefix) != config.installation
@@ -381,9 +442,19 @@ def main() -> int:
         if installed_revision(config.installation) != config.revision:
             raise ValueError
         private_state(config.state_directory, os.geteuid(), os.getegid())
-        daemon = DiagnosticServer(
-            config, args.credentials, enabled=args.enable_diagnostic
-        )
+        daemon: RequestServer
+        if args.actual_demo or args.reconciliation:
+            if config.socket_path != (
+                RECONCILIATION_SOCKET if args.reconciliation else SOCKET
+            ):
+                raise ValueError
+            daemon = ActualDemoService(
+                config, credentials, os.getegid(), reconciliation=args.reconciliation
+            )
+        else:
+            daemon = DiagnosticServer(
+                config, credentials, enabled=args.enable_diagnostic
+            )
         stop = Event()
 
         def shutdown(*_: Any) -> None:

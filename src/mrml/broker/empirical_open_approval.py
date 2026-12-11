@@ -24,6 +24,7 @@ class EmpiricalOpenPresentation:
     operator: str
     wire: _FrozenRequest
     started_at: datetime
+    actual: bool = False
 
     @property
     def effective_terms(self) -> str:
@@ -32,25 +33,32 @@ class EmpiricalOpenPresentation:
 
 
 def present_empirical_open(
-    db: Connection, scope: Scope, intent: UUID, operator: str
+    db: Connection, scope: Scope, intent: UUID, operator: str, *, actual: bool = False
 ) -> EmpiricalOpenPresentation:
-    return _present_empirical(db, scope, intent, operator, close=False)
+    return _present_empirical(db, scope, intent, operator, close=False, actual=actual)
 
 
 def present_empirical_close(
-    db: Connection, scope: Scope, intent: UUID, operator: str
+    db: Connection, scope: Scope, intent: UUID, operator: str, *, actual: bool = False
 ) -> EmpiricalOpenPresentation:
-    return _present_empirical(db, scope, intent, operator, close=True)
+    return _present_empirical(db, scope, intent, operator, close=True, actual=actual)
 
 
 def _present_empirical(
-    db: Connection, scope: Scope, intent: UUID, operator: str, *, close: bool
+    db: Connection,
+    scope: Scope,
+    intent: UUID,
+    operator: str,
+    *,
+    close: bool,
+    actual: bool,
 ) -> EmpiricalOpenPresentation:
     operation = "close" if close else "open"
+    suffix = "_actual" if actual else ""
     row = db.execute(
         text(f"""
             SELECT p.*, statement_timestamp() AS started_at
-            FROM public.mrml_present_empirical_{operation}
+            FROM public.mrml_present_empirical_{operation}{suffix}
                 (:intent, :account, :operator) p
         """),
         {"intent": intent, "account": scope.account_id, "operator": operator},
@@ -83,6 +91,7 @@ def _present_empirical(
         operator,
         wire,
         row.started_at,
+        actual,
     )
 
 
@@ -107,9 +116,10 @@ def _issue_empirical(
     close: bool,
 ) -> datetime:
     operation = "close" if close else "open"
+    suffix = "_actual" if presentation.actual else ""
     issued: datetime = db.execute(
         text(f"""
-            SELECT public.mrml_issue_empirical_{operation}(
+            SELECT public.mrml_issue_empirical_{operation}{suffix}(
                 :intent, :account, :operator, :authorization, :principal,
                 :policy, :digest, :wire, :started, :expiry
             )
