@@ -3855,6 +3855,12 @@ def test_connected_terminal_close(
             "OPEN": True,
             "CLOSE": True,
         }
+        from mrml.data import protected_service_admin as admin
+
+        with admin._admin(admission.config) as db:
+            assert all(
+                admin.database_checks(db, admission.config, deployed=True).values()
+            )
     else:
         worker._admit_close(closing.id, peer)
     assert fixture.calls == [presentation.wire]
