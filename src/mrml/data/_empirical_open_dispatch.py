@@ -308,6 +308,7 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
                 monotonic(),
             )
             transport.preflight_enabled = True
+            transport.read_before = float(clock.tick_before)
             currency = client._check_execution_session(
                 self._config.account_id,
                 live,

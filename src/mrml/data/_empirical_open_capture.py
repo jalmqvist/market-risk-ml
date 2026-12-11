@@ -36,6 +36,7 @@ from mrml.data._empirical_open_evidence import (
     decode_close_predecessor,
     replay_empirical_open,
 )
+from mrml.data._ig_demo_http import _DemoHTTP
 from mrml.data.ig import (
     DEMO_GATEWAY,
     IGClient,
@@ -50,7 +51,7 @@ from mrml.data.ig_empirical_eligibility import (
     ObservationBinding,
     evaluate_empirical,
 )
-from mrml.data.ig_empirical_policy import decode_empirical_policy
+from mrml.data.ig_empirical_policy import APPROVED, decode_empirical_policy
 from mrml.data.ig_eurusd_mini import MINI
 from mrml.data.ig_native_market import IGReadTiming
 from mrml.data.protected_acquisition import (
@@ -249,9 +250,17 @@ class ProtectedEmpiricalOpenCapture(ProtectedAcquisitionService):
                         started_tick + 20,
                     )
                 client.authenticate(bounded=True)
-                raw = client._collect_native_capture(
-                    MINI.epic, account_id=config.account_id
-                )
+                if isinstance(client._session, _ReadOnlySyntheticSession):
+                    client._session.read_before = (
+                        monotonic() + APPROVED.timing.acquisition.total_seconds()
+                    )
+                try:
+                    raw = client._collect_native_capture(
+                        MINI.epic, account_id=config.account_id
+                    )
+                finally:
+                    if isinstance(client._session, _ReadOnlySyntheticSession):
+                        client._session.read_before = None
                 capture = _project_capture(raw, self._capture_receipts(client))
                 current = db.execute(
                     "SELECT * FROM mrml_acquisition_api.read_empirical_open(%s,%s)",
@@ -311,6 +320,7 @@ class _ReadOnlySyntheticSession:
         self._source = source
         self.reads: list[_PhysicalRead] = []
         self.preflight_enabled = False
+        self.read_before: float | None = None
         self.close_read_deadline: tuple[datetime, float] | None = None
         self.reserve_reconciliation: Callable[[str], tuple[str, UUID]] | None = None
 
@@ -342,6 +352,19 @@ class _ReadOnlySyntheticSession:
         ):
             raise AcquisitionRefused("Synthetic market version refused")
         started_at, started_tick = datetime.now(UTC), monotonic()
+        if isinstance(self._source, _DemoHTTP):
+            deadlines = [
+                deadline
+                for deadline in (
+                    self.read_before,
+                    self.close_read_deadline[1]
+                    if self.close_read_deadline is not None
+                    else None,
+                )
+                if deadline is not None
+            ]
+            if deadlines:
+                kwargs["protected_before"] = min(deadlines)
         response = self._source.request(method, url, **kwargs)
         timing = IGReadTiming(started_at, datetime.now(UTC), started_tick, monotonic())
         self.reads.append(_PhysicalRead(kind, request, uuid4(), timing))

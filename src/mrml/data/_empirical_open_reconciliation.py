@@ -512,6 +512,7 @@ class ProtectedSyntheticEmpiricalOpenReads(ProtectedSyntheticEmpiricalDispatch):
             check_window(reads)
 
         transport.close_read_deadline = None
+        transport.read_before = tick_before
         transport.reserve_reconciliation = reserve
         try:
             for index in range(rules.confirmation_gets):

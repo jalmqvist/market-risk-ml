@@ -70,12 +70,15 @@ class _DemoHTTP:
         if login:
             body = json.dumps(options["json"], separators=(",", ":")).encode("utf-8")
             headers = dict(headers) | {"Content-Type": "application/json"}
+        before = monotonic() + _READ_SECONDS
+        if options.get("protected_before") is not None:
+            before = min(before, options["protected_before"])
         return self._transfer(
             method,
             url + "?fetchSessionTokens=false" if session_query else url,
             headers,
             body,
-            monotonic() + _READ_SECONDS,
+            before,
             _MAX_RANGE_BYTES,
         )
 

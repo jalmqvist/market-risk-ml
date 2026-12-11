@@ -3990,3 +3990,26 @@ def test_actual_demo_dispatch_failure_stays_held(prepared, peer, monkeypatch, fa
     with pytest.raises(AcquisitionWriteUnconfirmed):
         ProtectedActualDemoWorker(config)._admit(opening.id, peer)
     assert fixture.calls == ([] if failure == "expired" else [presentation.wire])
+
+
+def test_actual_demo_refuses_synthetic_approval(prepared, peer, monkeypatch):
+    owner, _, config, opening, _, _ = prepared
+    presentation = issue(prepared)
+    _enable_actual_fixture(owner, presentation.scope_id)
+
+    def unexpected_http(*args, **kwargs):
+        pytest.fail("Synthetic approval reached the actual HTTP boundary")
+
+    monkeypatch.setattr(_DemoHTTP, "_transfer", unexpected_http)
+    with pytest.raises(AcquisitionRefused, match="evidence lane"):
+        ProtectedActualDemoWorker(config)._admit(opening.id, peer)
+    with owner.connect() as conn:
+        assert (
+            conn.scalar(
+                text(
+                    "SELECT count(*) FROM "
+                    "mrml_authority.empirical_close_capture_credits"
+                )
+            )
+            == 0
+        )
