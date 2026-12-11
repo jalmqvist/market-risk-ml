@@ -594,6 +594,7 @@ class ProtectedOpenReconciliation:
                         snapshot["document"],
                         snapshot["digest"],
                         expected_action=action,
+                        lane=snapshot.get("lane", "connected-synthetic"),
                     )
                     derived = _replay_attribution(snapshot, action, eligibility)
                 except (AcquisitionRefused, ValueError):

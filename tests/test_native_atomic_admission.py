@@ -772,6 +772,7 @@ def test_scoped_api_denials_and_backing_privileges(rehearsal):
                         "archive_empirical_open_marker",
                         "read_empirical_close_predecessor",
                         "reserve_empirical_close_capture",
+                        "empirical_dispatch_lane",
                         "finalize_empirical_close",
                         "read_empirical_close_finalization",
                     )

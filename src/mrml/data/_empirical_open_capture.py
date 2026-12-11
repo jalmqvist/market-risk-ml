@@ -129,6 +129,8 @@ class EmpiricalOpenAssessment:
 class ProtectedEmpiricalOpenCapture(ProtectedAcquisitionService):
     """Assess one issuer-approved OPEN in the isolated process, without admission."""
 
+    _lane = "connected-synthetic"
+
     def assess(self, intent: UUID, peer: socket.socket) -> EmpiricalOpenAssessment:
         if type(intent) is not UUID:
             raise AcquisitionRefused(
@@ -171,6 +173,25 @@ class ProtectedEmpiricalOpenCapture(ProtectedAcquisitionService):
                 (intent, operator),
             )
             approval = cursor.fetchone()
+            lane = self._lane
+            installed = db.execute(
+                "SELECT to_regprocedure("
+                "'mrml_acquisition_api.empirical_dispatch_lane(uuid,uuid)') IS NOT NULL"
+                " AS lane_api"
+            ).fetchone()
+            if installed and installed["lane_api"]:
+                row = db.execute(
+                    "SELECT mrml_acquisition_api.empirical_dispatch_lane(%s,%s)"
+                    " AS lane",
+                    (intent, operator),
+                ).fetchone()
+                if approval is not None and (row is None or row["lane"] != lane):
+                    raise AcquisitionRefused(
+                        "Protected empirical evidence lane refused"
+                    )
+            elif lane != "connected-synthetic":
+                raise AcquisitionRefused("Actual demo execution authority unavailable")
+
             if (
                 approval is None
                 or approval["account_id"] != scope.account_id
@@ -205,10 +226,12 @@ class ProtectedEmpiricalOpenCapture(ProtectedAcquisitionService):
             predecessor = read_predecessor() if close else None
             credit = None
             with self._client() as client:
-                if close:
+                if close or lane != "connected-synthetic":
                     transport: object = client._session
                     if type(transport) is not _ReadOnlySyntheticSession:
-                        raise AcquisitionRefused("Synthetic CLOSE transport required")
+                        raise AcquisitionRefused(
+                            "Protected empirical receipt transport required"
+                        )
                     credit = uuid4()
                     started_at, started_tick = datetime.now(UTC), monotonic()
                     db.execute("SET synchronous_commit = on")
@@ -610,6 +633,9 @@ class ProtectedSyntheticEmpiricalAdmission(ProtectedEmpiricalOpenCapture):
             if predecessor is not None:
                 manifest["operation"] = "CLOSE"
                 manifest["read_credit"] = str(approval["read_credit"])
+            if self._lane != "connected-synthetic":
+                manifest["lane"] = self._lane
+                manifest["read_credit"] = str(approval["read_credit"])
             document = _canonical(
                 {
                     "manifest": manifest,
@@ -620,7 +646,7 @@ class ProtectedSyntheticEmpiricalAdmission(ProtectedEmpiricalOpenCapture):
                     ),
                     **({"predecessor": predecessor} if predecessor is not None else {}),
                     "purpose": "BOUNDED_DEMO_LIFECYCLE",
-                    "lane": "connected-synthetic",
+                    "lane": self._lane,
                     "evaluator": "mini-empirical-eligibility-v1",
                     "action": assessment.action,
                     "policy_id": approval["policy_id"],
@@ -644,6 +670,7 @@ class ProtectedSyntheticEmpiricalAdmission(ProtectedEmpiricalOpenCapture):
                 capture=assessment.capture,
                 reads=physical_reads,
                 predecessor=predecessor,
+                lane=self._lane,
             )
             hold_context = manifest | {"sha256": digest(document)}
             establish_pending(self._pending, hold_context)

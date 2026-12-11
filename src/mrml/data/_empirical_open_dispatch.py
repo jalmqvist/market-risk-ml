@@ -109,9 +109,12 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
         self,
         config: ProtectedAcquisitionConfig,
         responses: _SyntheticResponses,
-        mutation: SyntheticOpenFixture,
+        mutation: SyntheticOpenFixture | None,
     ) -> None:
         super().__init__(config, responses)
+        if self._lane == "connected-demo-actual" and mutation is None:
+            self._mutation = None
+            return
         if (
             type(mutation) is not SyntheticOpenFixture
             or type(mutation.calls) is not list
@@ -128,6 +131,13 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
         elif type(reply) is not str:
             raise TypeError("Invalid in-memory synthetic OPEN outcome")
         self._mutation = mutation
+
+    def _invoke_mutation(
+        self, wire: _FrozenRequest, client: IGClient, clock: _Continuity
+    ) -> _FixtureReply | str:
+        if self._lane != "connected-synthetic" or self._mutation is None:
+            raise AcquisitionRefused("Synthetic mutation authority required")
+        return self._mutation._invoke(wire)
 
     @staticmethod
     def _phase(
@@ -255,6 +265,8 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
                 "attempt": str(attempt),
                 "worker": str(worker),
             }
+            if self._lane != "connected-synthetic":
+                binding["lane"] = self._lane
             ownership = directory / f"dispatch-{assessment.intent_id}.json"
             with self._transaction() as db:
                 document = self._phase(db, binding, "verify")
@@ -271,6 +283,7 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
                     capture=assessment.capture,
                     reads=reads,
                     predecessor=prior,
+                    lane=self._lane,
                 )
                 establish_pending(ownership, binding)
                 binding["fence_xid"] = self._phase(db, binding, "fence")
@@ -351,7 +364,7 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
                 check_owner()
                 check_marker()
                 verify_worker()
-                reply = self._mutation._invoke(wire)
+                reply = self._invoke_mutation(wire, client, clock)
                 self._phase(
                     db,
                     binding,

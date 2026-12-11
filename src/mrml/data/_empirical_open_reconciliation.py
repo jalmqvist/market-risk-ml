@@ -210,6 +210,7 @@ def replay_empirical_gate_evidence(
     confirmation_value = _decode(confirmation_document["value"], IGConfirmation)
     exposure = _decode(inventory_document["value"], IGNativeExposure)
     scope = action.scope
+    lane = snapshot.get("lane", "connected-synthetic")
     acknowledgement = None
     if snapshot["transport_outcome"] == "acknowledged":
         acknowledgement_at = datetime.fromisoformat(snapshot["outcome_recorded_at"])
@@ -218,7 +219,7 @@ def replay_empirical_gate_evidence(
                 f"{snapshot['attempt']}-dispatch-ack",
                 scope,
                 acknowledgement_at,
-                "connected-synthetic-dispatch",
+                f"{lane}-dispatch",
             ),
             snapshot["reference"],
         )
@@ -228,7 +229,7 @@ def replay_empirical_gate_evidence(
             str(confirmation_read.receipt_id),
             scope,
             confirmation_read.timing.received_at,
-            "connected-synthetic-confirmation",
+            f"{lane}-confirmation",
         ),
     )
     position_read = inventory_reads[2]
@@ -238,7 +239,7 @@ def replay_empirical_gate_evidence(
             str(position_read.receipt_id),
             scope,
             position_read.timing.received_at,
-            "connected-synthetic-positions",
+            f"{lane}-positions",
         ),
         True,
         tuple(
@@ -265,7 +266,7 @@ def replay_empirical_gate_evidence(
             str(order_read.receipt_id),
             scope,
             order_read.timing.received_at,
-            "connected-synthetic-working-orders",
+            f"{lane}-working-orders",
         ),
         True,
         tuple(working_order_evidence(row) for row in exposure.working_orders),
@@ -385,7 +386,10 @@ class HistoricalEmpiricalOpen:
         ):
             raise AcquisitionRefused("Exact historical empirical approval unavailable")
         eligibility = replay_empirical_open(
-            result["document"], result["digest"], expected_action=action
+            result["document"],
+            result["digest"],
+            expected_action=action,
+            lane=result.get("lane", "connected-synthetic"),
         )
         result["attribution"] = _replay_attribution(result, action, eligibility)
         return result
@@ -397,6 +401,8 @@ class ProtectedSyntheticEmpiricalOpenReads(ProtectedSyntheticEmpiricalDispatch):
     def _after_dispatch(self, attempt: UUID, principal: UUID, client: IGClient) -> None:
         reader = HistoricalEmpiricalOpen(self._config)
         historical = reader._snapshot(attempt, principal)
+        if historical.get("lane", "connected-synthetic") != self._lane:
+            raise AcquisitionRefused("Protected reconciliation evidence lane mismatch")
         close = historical.get("operation") == "CLOSE"
         if not close:
             reader._validate_open_snapshot(historical)
