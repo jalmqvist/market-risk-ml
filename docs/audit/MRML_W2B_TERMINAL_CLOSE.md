@@ -78,6 +78,7 @@ mrml_pg_port=$(docker port "$mrml_container" 5432/tcp | cut -d: -f2)
 export MRML_TEST_POSTGRES_URL="postgresql+psycopg://postgres@127.0.0.1:$mrml_pg_port/postgres"
 export MRML_TEST_ROLE_ADMIN_URL="$MRML_TEST_POSTGRES_URL"
 .venv/bin/pytest -xq -rs --tb=short tests/test_connected_empirical_open.py -k 'connected_terminal_close or migration_roundtrips'
+.venv/bin/pytest -q -rs tests/test_account_gate.py tests/test_protected_reconciliation.py tests/test_postgres_roles.py tests/test_account_integrity.py -k 'test_account_gate or test_protected_reconciliation or test_postgres_roles or shipped_barriers_and_roles'
 .venv/bin/pytest -q -rs
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
