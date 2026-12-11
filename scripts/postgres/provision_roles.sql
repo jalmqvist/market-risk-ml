@@ -1034,6 +1034,29 @@ DO $$ BEGIN
     IF EXISTS (
         SELECT FROM public.alembic_version WHERE version_num = '0037_empirical_actual_demo'
     ) THEN
+        -- Make the staged ACL exact on both initial provisioning and reprovisioning.
+        -- Remove the owner ACL entries that a subsequent provisioning run drops.
+        REVOKE EXECUTE ON FUNCTION
+            mrml_acquisition_api.archive_empirical_open_marker(uuid,uuid,jsonb,jsonb),
+            mrml_acquisition_api.empirical_dispatch_phase(jsonb,text,jsonb),
+            mrml_acquisition_api.establish_empirical_hold(uuid,uuid,uuid,uuid,xid8,integer,jsonb),
+            mrml_acquisition_api.establish_native_hold(jsonb,xid8,integer),
+            mrml_acquisition_api.inspect_empirical_hold(uuid,uuid,jsonb),
+            mrml_acquisition_api.inspect_native_hold(uuid,uuid),
+            mrml_acquisition_api.lock_empirical_reconciliation_scope(uuid,uuid,text),
+            mrml_acquisition_api.read_empirical_open_reconciliation(uuid,uuid,text),
+            mrml_acquisition_api.record_empirical_open_attribution(uuid,uuid,text,text,text),
+            mrml_acquisition_api.record_empirical_open_reconciliation(uuid,uuid,text,text,text,uuid,integer,uuid,uuid,uuid,uuid,uuid,timestamp with time zone,timestamp with time zone,jsonb,jsonb),
+            mrml_acquisition_api.record_empirical_reconciliation_observation(uuid,uuid,text,uuid,text),
+            mrml_acquisition_api.recover_native_hold(uuid,uuid,jsonb,text),
+            mrml_acquisition_api.reserve_empirical_close_capture(uuid,uuid,uuid),
+            mrml_acquisition_api.reserve_empirical_reconciliation_read(uuid,uuid,text,uuid,text),
+            mrml_acquisition_api.write_empirical_open(uuid,text,timestamp with time zone),
+            mrml_authority.bind_empirical_native_projection(),
+            mrml_authority.bind_empirical_open_reconciliation_result(),
+            mrml_authority.bind_empirical_reconciliation_inputs(),
+            public.mrml_issue_empirical_close(uuid,text,text,uuid,uuid,uuid,text,text,timestamp with time zone,timestamp with time zone)
+            FROM mrml_admission_owner;
         GRANT SELECT ON mrml_authority.empirical_actual_demo_enabled TO mrml_admission_owner;
         GRANT INSERT (evidence_lane)
             ON mrml_authority.empirical_open_approvals TO mrml_admission_owner;

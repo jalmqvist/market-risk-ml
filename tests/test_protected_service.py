@@ -679,3 +679,106 @@ def test_acl_inventory_distinguishes_overloads_with_a_shared_prefix(native_db):
         assert second_grant in privileges
         assert not catalog_checks(db, deployed=True)["privileges"]
         db.rollback()
+
+
+def test_consolidated_independent_role_lifecycle(isolated_db, tmp_path):
+    from alembic import command
+    from test_protected_native_evidence import ACCOUNT, REQUEST_V2, create
+
+    from mrml.broker.journal import ExecutionJournal
+    from mrml.broker.mini_policy_admin import (
+        approve_empirical_policy,
+        publish_empirical_policy,
+    )
+    from mrml.data.ig_empirical_policy import CANONICAL, SHA256
+
+    owner, url, migration = isolated_db
+    command.upgrade(migration, "0019_protected_recovery")
+    provision(owner)
+    config = metadata(tmp_path, account=ACCOUNT.account_id, url=url)
+    with admin._admin(config) as db:
+        assert all(admin.role_checks(db, deployed=False).values())
+    command.upgrade(migration, "0037_empirical_actual_demo")
+    provision(owner)
+    create(ExecutionJournal(owner), scope=ACCOUNT, request=REQUEST_V2)
+    with owner.begin() as db:
+        scope = db.scalar(text("SELECT id FROM public.execution_accounts"))
+        config = replace(config, scope=scope)
+        db.execute(
+            text(
+                "INSERT INTO mrml_authority.acquisition_service_scope VALUES "
+                "('mrml_admission_service', :scope)"
+            ),
+            {"scope": scope},
+        )
+        db.execute(
+            text("""
+            INSERT INTO mrml_authority.operator_principals
+                (scope_id, issuer_operator, principal_id)
+            VALUES (:scope, 'fixture-operator', :principal)
+        """),
+            {"scope": scope, "principal": next(iter(config.operators.values()))},
+        )
+        policy = publish_empirical_policy(db, config.account, CANONICAL, SHA256)
+        approve_empirical_policy(db, config.account, policy, SHA256)
+
+    admission_role, reconciler = (
+        protected_config.SERVICE_ROLE,
+        admin.RECONCILIATION_ROLE,
+    )
+    password = "disposable-fixture-password"
+
+    def session(role):
+        return psycopg.connect(
+            url.set(
+                drivername="postgresql", username=role, password=password
+            ).render_as_string(False)
+        )
+
+    with admin._admin(config) as db:
+        assert all(admin.database_checks(db, config, deployed=False).values())
+        assert admin._service_logins(db) == dict.fromkeys(
+            (admission_role, reconciler), False
+        )
+    for role in (reconciler, admission_role):
+        with pytest.raises(psycopg.OperationalError):
+            session(role)
+        with admin._admin(config, writable=True) as db:
+            admin.stage_login(db, config, role, password)
+            admin.change_login(db, config, role, enabled=True)
+        with session(role) as db:
+            assert db.execute("SELECT session_user").fetchone() == (role,)
+    with session(reconciler) as db:
+        assert db.execute("""
+            SELECT has_function_privilege(
+                'mrml_acquisition_api.finalize_empirical_close(uuid,uuid,text)',
+                'EXECUTE'),
+                has_function_privilege(
+                'mrml_acquisition_api.empirical_dispatch_phase(jsonb,text,jsonb)',
+                'EXECUTE')
+        """).fetchone() == (True, False)
+    with admin._admin(config) as db:
+        assert db.execute(
+            "SELECT count(*) FROM mrml_authority.empirical_actual_demo_enabled"
+        ).fetchone() == (0,)
+        assert all(admin.database_checks(db, config, deployed=True).values())
+    with session(admission_role) as prior:
+        with admin._admin(config, writable=True) as db:
+            admin.change_login(db, config, admission_role, enabled=False)
+        with pytest.raises(psycopg.OperationalError):
+            session(admission_role)
+        assert prior.execute("SELECT 1").fetchone() == (1,)
+        with admin._admin(config) as db:
+            assert admin._remaining_sessions(db, admission_role) == 1
+            assert admin._service_logins(db) == {
+                admission_role: False,
+                reconciler: True,
+            }
+    with session(reconciler) as db:
+        assert db.execute("SELECT 1").fetchone() == (1,)
+    with admin._admin(config, writable=True) as db:
+        assert admin._remaining_sessions(db, admission_role) == 0
+        admin.change_login(db, config, reconciler, enabled=False)
+    provision(owner)
+    with admin._admin(config) as db:
+        assert all(admin.database_checks(db, config, deployed=False).values())
