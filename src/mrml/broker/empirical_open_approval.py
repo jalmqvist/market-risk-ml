@@ -1,14 +1,15 @@
-"""Independent issuer projection for the protected empirical OPEN lane."""
+"""Independent issuer projection for protected empirical actions."""
 
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from mrml.broker.approval import ApprovalRefused
-from mrml.broker.evidence import Scope
+from mrml.broker.evidence import Position, Scope
 from mrml.data._ig_dispatch import _freeze_request, _FrozenRequest
 
 
@@ -33,18 +34,45 @@ class EmpiricalOpenPresentation:
 def present_empirical_open(
     db: Connection, scope: Scope, intent: UUID, operator: str
 ) -> EmpiricalOpenPresentation:
+    return _present_empirical(db, scope, intent, operator, close=False)
+
+
+def present_empirical_close(
+    db: Connection, scope: Scope, intent: UUID, operator: str
+) -> EmpiricalOpenPresentation:
+    return _present_empirical(db, scope, intent, operator, close=True)
+
+
+def _present_empirical(
+    db: Connection, scope: Scope, intent: UUID, operator: str, *, close: bool
+) -> EmpiricalOpenPresentation:
+    operation = "close" if close else "open"
     row = db.execute(
-        text("""
+        text(f"""
             SELECT p.*, statement_timestamp() AS started_at
-            FROM public.mrml_present_empirical_open(:intent, :account, :operator) p
+            FROM public.mrml_present_empirical_{operation}
+                (:intent, :account, :operator) p
         """),
         {"intent": intent, "account": scope.account_id, "operator": operator},
     ).one_or_none()
     if row is None or row.approved_at > row.started_at:
-        raise ApprovalRefused("Empirical OPEN presentation unavailable")
-    wire = _freeze_request(scope, scope.account_id, row.canonical, row.fingerprint)
+        raise ApprovalRefused("Empirical action presentation unavailable")
+    predecessor = row.predecessor if close else None
+    position = (
+        Position(
+            predecessor["deal"],
+            predecessor["instrument"],
+            predecessor["side"],
+            Decimal(predecessor["quantity"]),
+        )
+        if predecessor is not None
+        else None
+    )
+    wire = _freeze_request(
+        scope, scope.account_id, row.canonical, row.fingerprint, predecessor=position
+    )
     if wire.digest != row.wire_digest:
-        raise ApprovalRefused("Protected and rendered OPEN wire digests differ")
+        raise ApprovalRefused("Protected and rendered empirical wire digests differ")
     return EmpiricalOpenPresentation(
         intent,
         row.scope_id,
@@ -62,9 +90,26 @@ def issue_empirical_open(
     db: Connection, presentation: EmpiricalOpenPresentation, expires_at: datetime
 ) -> datetime:
     """Issue after independent confirmation using a caller-owned transaction."""
+    return _issue_empirical(db, presentation, expires_at, close=False)
+
+
+def issue_empirical_close(
+    db: Connection, presentation: EmpiricalOpenPresentation, expires_at: datetime
+) -> datetime:
+    return _issue_empirical(db, presentation, expires_at, close=True)
+
+
+def _issue_empirical(
+    db: Connection,
+    presentation: EmpiricalOpenPresentation,
+    expires_at: datetime,
+    *,
+    close: bool,
+) -> datetime:
+    operation = "close" if close else "open"
     issued: datetime = db.execute(
-        text("""
-            SELECT public.mrml_issue_empirical_open(
+        text(f"""
+            SELECT public.mrml_issue_empirical_{operation}(
                 :intent, :account, :operator, :authorization, :principal,
                 :policy, :digest, :wire, :started, :expiry
             )

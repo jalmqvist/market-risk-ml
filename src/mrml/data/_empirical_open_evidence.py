@@ -10,6 +10,7 @@ from types import UnionType
 from typing import Any, Literal, get_args, get_origin, get_type_hints
 from uuid import UUID
 
+from mrml.broker.evidence import AffectedDeal, Confirmation, Provenance
 from mrml.data.ig import IGNativeExposure
 from mrml.data.ig_broker_state import (
     IGAffectedDeal,
@@ -21,6 +22,7 @@ from mrml.data.ig_empirical_eligibility import (
     Eligibility,
     EmpiricalCapture,
     ObservationBinding,
+    SyntheticOpening,
     evaluate_empirical,
 )
 from mrml.data.ig_execution_market import NativeField
@@ -69,10 +71,14 @@ def _hints(model: type) -> dict[str, Any]:
         return _SCHEMAS[model]
     if model in (
         PhysicalRead,
+        AffectedDeal,
+        Confirmation,
+        Provenance,
         ActionTerms,
         EmpiricalCapture,
         Eligibility,
         ObservationBinding,
+        SyntheticOpening,
         IGNativeExposure,
         IGAffectedDeal,
         IGConfirmation,
@@ -189,6 +195,16 @@ def _provenance(capture: EmpiricalCapture, reads: tuple[PhysicalRead, ...]) -> N
             raise ValueError("Empirical observation receipt binding refused")
 
 
+def decode_close_predecessor(binding: dict[str, Any]) -> SyntheticOpening:
+    try:
+        confirmation = _decode(binding["confirmation"], Confirmation)
+        return SyntheticOpening(UUID(binding["authorization"]), confirmation)
+    except (ValueError, KeyError, TypeError, ArithmeticError):
+        raise AcquisitionRefused(
+            "Protected empirical CLOSE predecessor refused"
+        ) from None
+
+
 def replay_empirical_open(
     document: str,
     sha256: str,
@@ -196,6 +212,7 @@ def replay_empirical_open(
     expected_action: ActionTerms,
     capture: EmpiricalCapture | None = None,
     reads: tuple[PhysicalRead, ...] | None = None,
+    predecessor: dict[str, Any] | None = None,
 ) -> Eligibility:
     try:
         if not 0 < len(document) <= 130000 or digest(document) != sha256:
@@ -224,8 +241,15 @@ def replay_empirical_open(
                 "database_before",
                 "eligibility",
             }
+            | ({"predecessor"} if predecessor is not None else set())
             or canonical(data) != document
-            or data["contract"] != "protected-empirical-open-v1"
+            or data["contract"]
+            != (
+                "protected-empirical-close-v1"
+                if predecessor is not None
+                else "protected-empirical-open-v1"
+            )
+            or data.get("predecessor") != predecessor
             or data["purpose"] != "BOUNDED_DEMO_LIFECYCLE"
             or data["lane"] != "connected-synthetic"
             or data["evaluator"] != "mini-empirical-eligibility-v1"
@@ -258,6 +282,7 @@ def replay_empirical_open(
             now=now,
             tick=tick,
             database_before=database_before,
+            predecessor=decode_close_predecessor(predecessor) if predecessor else None,
         )
         if (
             not result.eligible

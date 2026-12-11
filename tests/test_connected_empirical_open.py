@@ -27,8 +27,11 @@ from test_protected_native_evidence import REQUEST_V2, transport
 from test_protected_native_evidence import native_db as native_db
 from test_protected_native_evidence import peer as peer
 
+from mrml.broker.approval import ApprovalRefused
 from mrml.broker.empirical_open_approval import (
+    issue_empirical_close,
     issue_empirical_open,
+    present_empirical_close,
     present_empirical_open,
 )
 from mrml.broker.evidence import (
@@ -39,7 +42,7 @@ from mrml.broker.evidence import (
     WorkingOrderRead,
 )
 from mrml.broker.gate import GateJournal
-from mrml.broker.journal import JournalStorageError
+from mrml.broker.journal import ApprovedRequest, JournalStorageError
 from mrml.broker.mini_policy_admin import (
     approve_empirical_policy,
     publish_empirical_policy,
@@ -2099,7 +2102,9 @@ def test_empirical_postdispatch_reads_are_durable(
         )
         atomic_finalizer = db.scalar(
             text("""
-            SELECT version_num = '0034_empirical_open_atomic'
+            SELECT version_num IN (
+                '0034_empirical_open_atomic', '0035_empirical_full_close'
+            )
             FROM public.alembic_version
         """)
         )
@@ -3180,3 +3185,390 @@ def test_empirical_observation_commit_uncertainty_never_retries_open(
             opening.id, peer
         )
     assert len(fixture.calls) == 1
+
+
+@pytest.fixture
+def close_request(prepared):
+    _, _, _, opening, _, _ = prepared
+    side = json.loads(opening.canonical_request)["side"]
+    return ApprovedRequest(
+        operation="CLOSE",
+        instrument=REQUEST_V2.instrument,
+        side="SELL" if side == "BUY" else "BUY",
+        quantity=Decimal("0.10"),
+        order_type="MARKET",
+        expiry="-",
+        target_deal_id="BOOKEDMINI",
+    )
+
+
+@pytest.fixture
+def finalized_open(prepared, peer, monkeypatch):
+    owner, url, config, opening, scope, _ = prepared
+    side = json.loads(opening.canonical_request)["side"]
+    stop = "10711" if side == "BUY" else "10911"
+    position = {
+        "market": {"epic": REQUEST_V2.instrument, "marketStatus": "TRADEABLE"},
+        "position": {
+            "dealId": "BOOKEDMINI",
+            "dealReference": "empirical-open",
+            "size": "0.10",
+            "direction": side,
+            "level": "10811",
+            "stopLevel": stop,
+            "controlledRisk": False,
+        },
+    }
+    confirmation = {
+        "dealReference": "empirical-open",
+        "dealStatus": "ACCEPTED",
+        "status": "OPEN",
+        "dealId": "BOOKEDMINI",
+        "affectedDeals": [{"dealId": "BOOKEDMINI", "status": "OPENED"}],
+        "epic": REQUEST_V2.instrument,
+        "direction": side,
+        "size": "0.10",
+        "level": "10811",
+        "stopLevel": stop,
+    }
+    account = {
+        "accountId": config.account_id,
+        "currency": "SEK",
+        "status": "ENABLED",
+        "accountType": "CFD",
+        "balance": {
+            "balance": 2000,
+            "available": 1875,
+            "deposit": 125,
+            "profitLoss": 0,
+        },
+    }
+    presentation = issue(prepared)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses,
+        map(
+            Stream,
+            (
+                {**SESSION_INFO, "dealingEnabled": True},
+                confirmation,
+                SESSION_INFO,
+                {"accounts": [account]},
+                {"positions": [position]},
+                {"workingOrders": []},
+                SESSION_INFO,
+            ),
+        ),
+    )
+    fixture = SyntheticOpenFixture(
+        _FixtureReply(200, b'{"dealReference":"empirical-open"}'), []
+    )
+    ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)._admit(
+        opening.id, peer
+    )
+    assert fixture.calls == [presentation.wire]
+    with owner.begin() as db:
+        attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
+        db.exec_driver_sql("ALTER ROLE mrml_reconciliation_service LOGIN")
+        db.exec_driver_sql(
+            f"GRANT CONNECT ON DATABASE {url.database} TO mrml_reconciliation_service"
+        )
+    service = create_engine(url.set(username="mrml_reconciliation_service"))
+    try:
+        protected = ProtectedOpenReconciliation(service, scope, config.operators)
+        assert protected.reconcile_empirical_open(attempt, peer) == "expected"
+        yield attempt, position, service
+    finally:
+        service.dispose()
+
+
+def test_close_presentation_requires_native_backed_acceptance(prepared, close_request):
+    owner, _, _, opening, scope, issuer = prepared
+    issue(prepared)
+    closing = commit(GateJournal(owner), close_request)
+    with issuer.begin() as db:
+        with pytest.raises(ApprovalRefused):
+            present_empirical_close(db, scope, closing.id, "fixture-operator")
+        with pytest.raises(ApprovalRefused):
+            present_empirical_close(db, scope, opening.id, "fixture-operator")
+
+
+@pytest.mark.parametrize("prepared", ["BUY", "SELL"], indirect=True)
+def test_connected_protected_close(
+    prepared, finalized_open, close_request, peer, monkeypatch
+):
+    owner, url, config, opening, scope, issuer = prepared
+    open_attempt, position, readback = finalized_open
+    closing = commit(GateJournal(owner), close_request)
+    principal = next(iter(config.operators.values()))
+    wrong_requests = (
+        replace(close_request, side=position["position"]["direction"]),
+        replace(close_request, quantity=Decimal("0.11")),
+        replace(close_request, target_deal_id="WRONGDEAL"),
+        replace(close_request, instrument="WRONGEPIC"),
+    )
+    for request in wrong_requests:
+        wrong = commit(GateJournal(owner), request)
+        with issuer.connect() as db, pytest.raises(ApprovalRefused):
+            present_empirical_close(db, scope, wrong.id, "fixture-operator")
+    with issuer.connect() as db, pytest.raises(ApprovalRefused):
+        present_empirical_close(
+            db,
+            replace(scope, account_id="wrong-account"),
+            closing.id,
+            "fixture-operator",
+        )
+    alternative = commit(GateJournal(owner), close_request)
+    with issuer.begin() as db:
+        competing = present_empirical_close(
+            db, scope, alternative.id, "fixture-operator"
+        )
+        approval = present_empirical_close(db, scope, closing.id, "fixture-operator")
+        issue_empirical_close(db, approval, approval.started_at + timedelta(seconds=90))
+    with issuer.begin() as db, pytest.raises(DBAPIError):
+        issue_empirical_close(
+            db, competing, competing.started_at + timedelta(seconds=90)
+        )
+    restricted = create_engine(url.set(username="mrml_admission_service"))
+    try:
+        assert_denied(
+            restricted,
+            "SELECT mrml_acquisition_api.finalize_empirical_open(NULL,NULL,NULL)",
+        )
+        assert_denied(
+            restricted,
+            "SELECT public.mrml_present_empirical_close(NULL,NULL,NULL)",
+        )
+    finally:
+        restricted.dispose()
+    broker = transport(
+        monkeypatch,
+        market=native_v2_payload(),
+        funds=25,
+        positions={"positions": [position]},
+    )
+    broker.responses = chain(
+        broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True})]
+    )
+    expected_reference = "close-result" if close_request.side == "SELL" else None
+    reply = (
+        _FixtureReply(200, b'{"dealReference":"close-result"}')
+        if expected_reference is not None
+        else _FixtureReply(200, b'{"dealReference":"empirical-open"}')
+    )
+    fixture = SyntheticOpenFixture(reply, [])
+    worker = ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)
+    marker = config.state_directory / "pending-acquisition.json"
+    archived = config.state_directory / f"resolved-empirical-open-{opening.id}.json"
+    ownership = config.state_directory / f"dispatch-{opening.id}.json"
+    original_marker, original_ownership = marker.read_bytes(), ownership.read_bytes()
+    tampered = json.loads(original_marker) | {"hold": str(uuid4())}
+    marker.write_text(json.dumps(tampered))
+    with pytest.raises(AdmissionRecoveryPending):
+        worker._admit_close(closing.id, peer)
+    assert not archived.exists()
+    marker.write_bytes(original_marker)
+
+    def interrupted_archive(_directory):
+        raise OSError("interruption before archival fsync")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(empirical, "sync_directory", interrupted_archive)
+        with pytest.raises(AcquisitionRefused):
+            worker._admit_close(closing.id, peer)
+    assert marker.read_bytes() == archived.read_bytes() == original_marker
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        worker._admit(opening.id, peer)
+    with pytest.raises(AcquisitionRefused):
+        worker._admit_close(closing.id, peer)
+    assert not broker.calls
+    assert not fixture.calls
+    assert archived.read_bytes() == original_marker
+    with readback.connect() as db:
+        assert (
+            db.scalar(
+                text("""
+            SELECT mrml_acquisition_api.read_empirical_open_finalization(:a,:p,:account)
+            ->>'outcome'
+        """),
+                {"a": open_attempt, "p": principal, "account": config.account_id},
+            )
+            == "expected"
+        )
+    # The complete OPEN used fourteen GETs. Age that fixed history out of the
+    # frozen rolling window before acquiring the eight CLOSE reads.
+    time.sleep(60)
+    with pytest.raises(AcquisitionRefused):
+        worker._admit(opening.id, peer)
+    assert not broker.calls
+
+    def close_broker(positions):
+        result = transport(
+            monkeypatch,
+            market=native_v2_payload(),
+            funds=25,
+            positions={"positions": positions},
+        )
+        result.responses = chain(
+            result.responses, [Stream({**SESSION_INFO, "dealingEnabled": True})]
+        )
+        return result
+
+    if expected_reference is not None:
+        incomplete = ProtectedSyntheticEmpiricalDispatch(
+            config, close_broker([]), fixture
+        )
+        with pytest.raises(AcquisitionRefused, match="eligibility"):
+            incomplete._admit_close(closing.id, peer)
+        assert not fixture.calls
+        assert not marker.exists()
+        worker = ProtectedSyntheticEmpiricalDispatch(
+            config, close_broker([position]), fixture
+        )
+        worker._admit_close(closing.id, peer)
+    else:
+        ready = Barrier(2, timeout=3)
+
+        def admit(worker):
+            ready.wait()
+            try:
+                worker._admit_close(closing.id, peer)
+            except (AcquisitionRefused, AdmissionRecoveryPending):
+                return False
+            return True
+
+        other_directory = config.state_directory / "competing"
+        other_directory.mkdir(mode=0o700)
+        misplaced = close_broker([position])
+        with pytest.raises(AcquisitionRefused):
+            ProtectedSyntheticEmpiricalDispatch(
+                replace(config, state_directory=other_directory), misplaced, fixture
+            )._admit_close(closing.id, peer)
+        assert not misplaced.calls
+        workers = tuple(
+            ProtectedSyntheticEmpiricalDispatch(
+                config, close_broker([position]), fixture
+            )
+            for _ in range(2)
+        )
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = list(executor.map(admit, workers))
+        assert outcomes.count(True) == 1
+        worker = workers[outcomes.index(True)]
+    assert fixture.calls == [approval.wire]
+    wire = fixture.calls[0]
+    assert wire.method == "DELETE"
+    assert wire.url.endswith("/positions/otc")
+    assert dict(wire.headers)["VERSION"] == "1"
+    assert wire.body == (
+        b'{"dealId":"BOOKEDMINI","direction":"'
+        + close_request.side.encode()
+        + b'","orderType":"MARKET","timeInForce":"FILL_OR_KILL","size":0.10}'
+    )
+    assert wire.broker_reference is None
+    assert archived.read_bytes() == original_marker
+    assert ownership.read_bytes() == original_ownership
+    with owner.connect() as db:
+        close_attempt, revision, reference, hold = db.execute(
+            text("""
+            SELECT a.id, a.gate_revision, o.acknowledgement,
+                mrml_authority.native_hold_state(a.admission_hold_id)
+            FROM mrml_authority.dispatch_attempts a
+            JOIN mrml_authority.empirical_dispatch_outcomes o ON o.attempt_id = a.id
+            WHERE a.operation = 'CLOSE'
+        """)
+        ).one()
+        assert (revision, reference, hold) == (1, expected_reference, "pending")
+        assert db.scalar(text("SELECT count(*) FROM public.execution_claims")) == 2
+    with readback.connect() as db:
+        result = db.scalar(
+            text("""
+            SELECT mrml_acquisition_api.read_empirical_open_finalization(:a,:p,:account)
+        """),
+            {"a": open_attempt, "p": principal, "account": config.account_id},
+        )
+        assert result["hold_state"] == "committed"
+        assert result["outcome"] == "expected"
+    with worker._connect() as db:
+        snapshot = db.execute(
+            """
+            SELECT mrml_acquisition_api.empirical_reconciliation_snapshot(%s,%s,%s)
+        """,
+            (close_attempt, principal, config.account_id),
+        ).fetchone()[0]
+        assert snapshot["reference"] == expected_reference
+        assert snapshot["transport_outcome"] == (
+            "acknowledged" if expected_reference else "reference_mismatch"
+        )
+        assert snapshot["operation"] == "CLOSE"
+    with pytest.raises(AdmissionRecoveryPending):
+        worker._admit_close(closing.id, peer)
+    with pytest.raises((AcquisitionWriteUnconfirmed, AcquisitionRefused)):
+        worker._admit(opening.id, peer)
+    assert len(fixture.calls) == 1
+
+
+def test_close_presentation_refuses_another_pending_hold(
+    prepared, finalized_open, close_request
+):
+    owner, _, _, _, scope, issuer = prepared
+    assert finalized_open is not None
+    closing = commit(GateJournal(owner), close_request)
+    with owner.begin() as db:
+        db.execute(
+            text("""
+            INSERT INTO mrml_authority.native_recovery_holds
+                (id, scope_id, service_name, original_xid, request_context)
+            SELECT :id, scope_id, 'mrml_admission_service', pg_current_xact_id(),
+                jsonb_build_object('version', 4)
+            FROM mrml_authority.empirical_open_decisions WHERE operation = 'OPEN'
+        """),
+            {"id": uuid4()},
+        )
+    with issuer.connect() as db, pytest.raises(ApprovalRefused):
+        present_empirical_close(db, scope, closing.id, "fixture-operator")
+
+
+@pytest.mark.parametrize("native_db", ["0034_empirical_open_atomic"], indirect=True)
+def test_close_upgrade_preserves_finalized_open(
+    native_db, prepared, finalized_open, close_request
+):
+    owner, url, migration, _, _, _, config = native_db
+    _, _, _, opening, scope, issuer = prepared
+    open_attempt, _, readback = finalized_open
+    principal = next(iter(config.operators.values()))
+    args = {
+        "attempt": open_attempt,
+        "principal": principal,
+        "account": config.account_id,
+    }
+    query = text("""
+        SELECT mrml_acquisition_api.read_empirical_open_finalization(
+            :attempt, :principal, :account
+        )
+    """)
+    with readback.connect() as db:
+        initial = db.scalar(query, args)
+    command.upgrade(migration, "0035_empirical_full_close")
+    with owner.begin() as db:
+        db.exec_driver_sql("ALTER ROLE mrml_admission_service NOLOGIN")
+        db.exec_driver_sql("ALTER ROLE mrml_reconciliation_service NOLOGIN")
+        db.exec_driver_sql(
+            f"REVOKE CONNECT ON DATABASE {url.database} FROM mrml_admission_service"
+        )
+    provision(owner)
+    with owner.begin() as db:
+        db.exec_driver_sql("ALTER ROLE mrml_reconciliation_service LOGIN")
+        db.exec_driver_sql(
+            f"GRANT CONNECT ON DATABASE {url.database} TO mrml_reconciliation_service"
+        )
+    with readback.connect() as db:
+        assert db.scalar(query, args) == initial
+    closing = commit(GateJournal(owner), close_request)
+    with issuer.begin() as db:
+        presentation = present_empirical_close(
+            db, scope, closing.id, "fixture-operator"
+        )
+        assert presentation.wire.method == "DELETE"
+    marker = config.state_directory / "pending-acquisition.json"
+    assert json.loads(marker.read_bytes())["intent"] == str(opening.id)
