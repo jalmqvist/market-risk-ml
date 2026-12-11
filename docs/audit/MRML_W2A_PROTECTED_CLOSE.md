@@ -136,9 +136,16 @@ export MRML_TEST_ROLE_ADMIN_URL="$MRML_TEST_POSTGRES_URL"
 git diff --check
 ```
 
-The implementation regression selection collected 305 cases before the new
-CLOSE-specific tests were added and all passed. A final restricted-role and
-shared fault regression passed 16 cases. The new CLOSE acceptance tests cover
+| Selection | Passed | Deselected | Skipped | Alembic warnings |
+| --- | ---: | ---: | ---: | ---: |
+| Policy, protected reconciliation, connected OPEN and roles | 305 | 2 | 0 | 239 |
+| Final connected CLOSE, predecessor refusals and migration round trip | 5 | 192 | 0 | 8 |
+| Final restricted roles, migration and shared dispatch faults | 16 | 185 | 0 | 24 |
+| Populated 0034-to-0035 upgrade with finalized OPEN | 1 | 197 | 0 | 2 |
+
+Selections overlap. The warning in each selection is the existing Alembic
+`path_separator` deprecation. Ruff lint and format, mypy and the diff check
+passed. The new CLOSE acceptance tests cover
 independent issuer and service roles, missing native proof, the exact BUY and
 SELL predecessor handoff, wrong action or account, wrong marker, interruption
 during archive, an unrelated hold, absent residual, competing approval and
