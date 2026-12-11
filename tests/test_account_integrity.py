@@ -340,7 +340,7 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
         ) == {
             (role, "mrml_authority.empirical_open_gate_replay(uuid,uuid)")
             for role in ("mrml_runtime", "mrml_issuer")
-        }
+        } | {("mrml_runtime", "mrml_authority.empirical_close_gate_replay(uuid,uuid)")}
         assert not conn.scalar(
             text("""
             SELECT EXISTS (

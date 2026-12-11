@@ -42,6 +42,9 @@ class GateTransitionRow(ExecutionBase):
             "(reason IN ('OPENING_RESOLVED', 'REJECTION_RESOLVED') "
             "AND claim_id IS NOT NULL "
             "AND intent_id IS NOT NULL AND assessment_id IS NOT NULL "
+            "AND positions_id IS NOT NULL AND orders_id IS NOT NULL) OR "
+            "(reason = 'CLOSING_RESOLVED' AND claim_id IS NOT NULL "
+            "AND intent_id IS NOT NULL AND assessment_id IS NULL "
             "AND positions_id IS NOT NULL AND orders_id IS NOT NULL)",
             name="ck_gate_transition_reason",
         ),

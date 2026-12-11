@@ -367,8 +367,7 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
                 self._commit_phase(db, "outcome")
         # From this point the live session can only be used for reconciliation.
         self._continuation = None
-        if prior is None:
-            self._after_dispatch(attempt, UUID(marker["principal"]), client)
+        self._after_dispatch(attempt, UUID(marker["principal"]), client)
 
     def _after_dispatch(self, attempt: UUID, principal: UUID, client: IGClient) -> None:
         """End the default dispatch checkpoint without reading broker evidence."""

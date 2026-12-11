@@ -355,7 +355,7 @@ class HistoricalEmpiricalOpen:
     def inspect(self, attempt: UUID, peer: socket.socket) -> dict[str, Any]:
         return self._historical(attempt, _operator(peer, self._operators))
 
-    def _historical(self, attempt: UUID, principal: UUID) -> dict[str, Any]:
+    def _snapshot(self, attempt: UUID, principal: UUID) -> dict[str, Any]:
         with psycopg.connect(
             self._config.database_dsn,
             autocommit=True,
@@ -369,7 +369,12 @@ class HistoricalEmpiricalOpen:
             ).fetchone()
         if row is None or not isinstance(row[0], dict):
             raise AcquisitionRefused("Exact historical empirical attempt unavailable")
-        result = row[0]
+        return row[0]
+
+    def _historical(self, attempt: UUID, principal: UUID) -> dict[str, Any]:
+        return self._validate_open_snapshot(self._snapshot(attempt, principal))
+
+    def _validate_open_snapshot(self, result: dict[str, Any]) -> dict[str, Any]:
         action = _decode(json.loads(result["document"])["action"], ActionTerms)
         if (
             str(action.authorization) != result["authorization"]
@@ -390,9 +395,16 @@ class ProtectedSyntheticEmpiricalOpenReads(ProtectedSyntheticEmpiricalDispatch):
     """Continue with budgeted reads after retiring the mutation continuation."""
 
     def _after_dispatch(self, attempt: UUID, principal: UUID, client: IGClient) -> None:
-        historical = HistoricalEmpiricalOpen(self._config)._historical(
-            attempt, principal
-        )
+        reader = HistoricalEmpiricalOpen(self._config)
+        historical = reader._snapshot(attempt, principal)
+        close = historical.get("operation") == "CLOSE"
+        if not close:
+            reader._validate_open_snapshot(historical)
+        if close and (
+            historical["transport_outcome"] != "acknowledged"
+            or historical["reference"] is None
+        ):
+            return
         live = client._session_observation
         if self._continuation is not None or (
             live is None or str(live.generation) != historical["session"]
@@ -460,6 +472,7 @@ class ProtectedSyntheticEmpiricalOpenReads(ProtectedSyntheticEmpiricalDispatch):
                     "(%s,%s,%s,%s,%s)",
                     (attempt, principal, account, identity, allowed[path]),
                 )
+            check_window([])
             return allowed[path], identity
 
         def record(value: Any, start: int) -> None:
@@ -469,7 +482,11 @@ class ProtectedSyntheticEmpiricalOpenReads(ProtectedSyntheticEmpiricalDispatch):
             check_window(reads)
             document = canonical(
                 {
-                    "contract": "empirical-open-observation-v1",
+                    "contract": (
+                        "empirical-close-observation-v1"
+                        if close
+                        else "empirical-open-observation-v1"
+                    ),
                     "attempt": attempt,
                     "reference": reference,
                     "session": live.generation,
@@ -488,6 +505,7 @@ class ProtectedSyntheticEmpiricalOpenReads(ProtectedSyntheticEmpiricalDispatch):
                 )
             check_window(reads)
 
+        transport.close_read_deadline = None
         transport.reserve_reconciliation = reserve
         try:
             for index in range(rules.confirmation_gets):

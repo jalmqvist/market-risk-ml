@@ -700,6 +700,66 @@ class ProtectedOpenReconciliation:
                 "Empirical reconciliation commit could not be verified"
             ) from None
 
+    def reconcile_empirical_close(self, attempt_id: UUID, peer: socket) -> str:
+        """Resolve the exact terminal CLOSE or read its committed result."""
+        from mrml.data.protected_acquisition import AcquisitionRefused, _operator
+
+        try:
+            principal = _operator(peer, self._operators)
+        except AcquisitionRefused as error:
+            raise ReconciliationRefused(str(error)) from None
+        params = {
+            "attempt": attempt_id,
+            "principal": principal,
+            "account": self._scope.account_id,
+        }
+        original = None
+        try:
+            with self._gate._transaction() as session:
+                session.connection(
+                    execution_options={"isolation_level": "READ COMMITTED"}
+                )
+                session.execute(text("SET LOCAL synchronous_commit = on"))
+                original = session.scalar(
+                    text("""
+                    SELECT mrml_acquisition_api.finalize_empirical_close(
+                        :attempt, :principal, :account
+                    )
+                    """),
+                    params,
+                )
+        except (JournalStorageError, SQLAlchemyError):
+            try:
+                with self._gate._transaction() as session:
+                    recovered = session.scalar(
+                        text("""
+                        SELECT mrml_acquisition_api.read_empirical_close_finalization(
+                            :attempt, :principal, :account
+                        )
+                        """),
+                        params,
+                    )
+            except (JournalStorageError, SQLAlchemyError):
+                recovered = None
+            if recovered is None or (
+                original is not None
+                and recovered.get("source_digest") != original.get("source_digest")
+            ):
+                raise ReconciliationRefused(
+                    "Empirical CLOSE reconciliation commit could not be verified"
+                ) from None
+            original = recovered
+        if original is None:
+            return "unresolved"
+        if (
+            original.get("attempt") != str(attempt_id)
+            or original.get("outcome") != "expected"
+        ):
+            raise ReconciliationRefused(
+                "Empirical CLOSE reconciliation readback refused"
+            )
+        return "expected"
+
     def _validate_empirical_finalization(
         self,
         result: object,

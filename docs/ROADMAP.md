@@ -56,10 +56,10 @@ do not add packages merely to increase assurance coverage.
 
 W1 completed in merged PR #65 at `3db5d5ccc5229bfc60d2e3559f60cfafa165ff36`.
 W2A connects the separately approved protected full synthetic CLOSE at
-migration 0035. The draft candidate is in independent review. See the [W2A
-implementation audit and finite acceptance matrix](audit/MRML_W2A_PROTECTED_CLOSE.md).
-W2B owns independent CLOSE attribution, replayed recovery resolution and
-final-flat acceptance under R9.
+migration 0035. W2B adds independent CLOSE attribution, complete final-flat
+evidence and terminal gate and hold replay at migration 0036. The W2
+candidate remains in PR #67 for review. See the [W2A handoff audit](audit/MRML_W2A_PROTECTED_CLOSE.md)
+and [W2B terminal reconciliation audit](audit/MRML_W2B_TERMINAL_CLOSE.md).
 
 An unresolved or abnormal attempt retains its hold. Actual broker requests and
 deployment require separate explicit maintainer authorization.

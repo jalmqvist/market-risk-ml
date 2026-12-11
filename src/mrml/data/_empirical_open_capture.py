@@ -305,6 +305,7 @@ class _ReadOnlySyntheticSession:
             kind, request = self.reserve_reconciliation(path)
             expected_method = "GET"
         elif index == len(self._routes) and self.preflight_enabled:
+            self.preflight_enabled = False
             kind, expected_method, path = ("preflight", "GET", "/session")
         elif index < len(self._routes):
             kind, expected_method, path = self._routes[index]

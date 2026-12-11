@@ -59,6 +59,7 @@ class Blocker(StrEnum):
 class TransitionReason(StrEnum):
     OPENING_RESOLVED = "OPENING_RESOLVED"
     REJECTION_RESOLVED = "REJECTION_RESOLVED"
+    CLOSING_RESOLVED = "CLOSING_RESOLVED"
     OPERATIONAL_RESTRICTION = "OPERATIONAL_RESTRICTION"
 
 
@@ -464,6 +465,29 @@ class GateJournal(ObservationJournal):
         ):
             blockers.add(Blocker.OPERATIONAL_RESTRICTION)
 
+        terminal_by_claim: dict[UUID, dict[str, object]] = {}
+        subsequent_projections: dict[UUID, tuple[UUID, UUID]] = {}
+        if session.bind is not None and session.bind.dialect.name == "postgresql":
+            for transition in history:
+                if (
+                    transition.reason != TransitionReason.CLOSING_RESOLVED
+                    or transition.claim_id is None
+                    or transition.decided_at > at
+                ):
+                    continue
+                terminal = session.scalar(
+                    text("""
+                    SELECT mrml_authority.empirical_close_gate_replay(
+                        :claim, :transition)
+                    """),
+                    {"claim": transition.claim_id, "transition": transition.id},
+                )
+                if isinstance(terminal, dict) and terminal.get("outcome") == "expected":
+                    terminal_by_claim[transition.claim_id] = terminal
+                    subsequent_projections[UUID(terminal["opening_claim"])] = (
+                        UUID(terminal["positions"]),
+                        UUID(terminal["orders"]),
+                    )
         latest = None
         outstanding: list[DispatchClaim] = []
         attributed_deals: set[str] = set()
@@ -483,6 +507,17 @@ class GateJournal(ObservationJournal):
                         )
                     )
                 )
+            if (
+                recorded is not None
+                and recorded.reason == TransitionReason.CLOSING_RESOLVED
+            ):
+                terminal = terminal_by_claim.get(claim.id) if empirical else None
+                if terminal is None:
+                    blockers.add(Blocker.EVIDENCE_UNREPLAYABLE)
+                    outstanding.append(claim)
+                elif terminal.get("recovery_pending") is not False:
+                    blockers.add(Blocker.OPERATIONAL_RESTRICTION)
+                continue
             if empirical:
                 replay = None
                 if recorded is not None:
@@ -531,6 +566,7 @@ class GateJournal(ObservationJournal):
                         claim,
                         recorded,
                         at,
+                        subsequent_projections=subsequent_projections.get(claim.id, ()),
                     )
                 except (GateEvidenceError, ReplayUnavailable) as error:
                     blockers.add(
@@ -600,6 +636,8 @@ class GateJournal(ObservationJournal):
         claim: DispatchClaim,
         recorded: GateTransition,
         at: datetime,
+        *,
+        subsequent_projections: tuple[UUID, ...] = (),
     ) -> _Resolution:
         if (
             recorded.assessment_id is None
@@ -615,6 +653,7 @@ class GateJournal(ObservationJournal):
             recorded.assessment_id,
             recorded.decided_at,
             recorded_at=recorded.recorded_at,
+            subsequent_projections=subsequent_projections,
         )
         if (
             result.reason != recorded.reason
@@ -670,6 +709,7 @@ class GateJournal(ObservationJournal):
         at: datetime,
         *,
         recorded_at: datetime | None = None,
+        subsequent_projections: tuple[UUID, ...] = (),
     ) -> _Resolution:
         row = session.scalar(
             select(AssessmentRow).where(
@@ -747,6 +787,7 @@ class GateJournal(ObservationJournal):
             confirmed_at,
             at,
             recorded_at=recorded_at,
+            subsequent_projections=subsequent_projections,
         )
         self._verify_collection(
             session,
@@ -756,6 +797,7 @@ class GateJournal(ObservationJournal):
             confirmed_at,
             at,
             recorded_at=recorded_at,
+            subsequent_projections=subsequent_projections,
         )
         opened = next(
             (
@@ -777,6 +819,7 @@ class GateJournal(ObservationJournal):
         at: datetime,
         *,
         recorded_at: datetime | None,
+        subsequent_projections: tuple[UUID, ...],
     ) -> None:
         row = session.scalar(
             select(ObservationRow).where(
@@ -805,6 +848,8 @@ class GateJournal(ObservationJournal):
             )
         )
         for other in others:
+            if other.id in subsequent_projections:
+                continue
             if (
                 recorded_at is None
                 or _utc(other.recorded_at) <= recorded_at

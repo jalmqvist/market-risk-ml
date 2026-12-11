@@ -2103,7 +2103,8 @@ def test_empirical_postdispatch_reads_are_durable(
         atomic_finalizer = db.scalar(
             text("""
             SELECT version_num IN (
-                '0034_empirical_open_atomic', '0035_empirical_full_close'
+                '0034_empirical_open_atomic', '0035_empirical_full_close',
+                '0036_empirical_close_terminal'
             )
             FROM public.alembic_version
         """)
@@ -3446,7 +3447,7 @@ def test_connected_protected_close(
             )._admit_close(closing.id, peer)
         assert not misplaced.calls
         workers = tuple(
-            ProtectedSyntheticEmpiricalDispatch(
+            ProtectedSyntheticEmpiricalOpenReads(
                 config, close_broker([position]), fixture
             )
             for _ in range(2)
@@ -3572,3 +3573,245 @@ def test_close_upgrade_preserves_finalized_open(
         assert presentation.wire.method == "DELETE"
     marker = config.state_directory / "pending-acquisition.json"
     assert json.loads(marker.read_bytes())["intent"] == str(opening.id)
+
+
+@pytest.mark.parametrize("prepared", ["BUY", "SELL"], indirect=True)
+def test_connected_terminal_close(
+    prepared, finalized_open, close_request, peer, monkeypatch
+):
+    owner, url, config, opening, scope, issuer = prepared
+    open_attempt, position, service = finalized_open
+    closing = commit(GateJournal(owner), close_request)
+    principal = next(iter(config.operators.values()))
+    with issuer.begin() as conn:
+        presentation = present_empirical_close(
+            conn, scope, closing.id, "fixture-operator"
+        )
+        issue_empirical_close(
+            conn, presentation, presentation.started_at + timedelta(seconds=115)
+        )
+    # OPEN used 14 GETs. The successful CLOSE needs another 14 and must use fresh reads.
+    time.sleep(60)
+    broker = transport(
+        monkeypatch,
+        market=native_v2_payload(),
+        funds=25,
+        positions={"positions": [position]},
+    )
+    confirmation = {
+        "dealReference": "close-result",
+        "dealStatus": "ACCEPTED",
+        "status": "CLOSED",
+        "dealId": "BOOKEDMINI",
+        "affectedDeals": [{"dealId": "BOOKEDMINI", "status": "FULLY_CLOSED"}],
+        "epic": REQUEST_V2.instrument,
+        "direction": close_request.side,
+        "size": "0.10",
+        "level": "10811",
+        "reason": "SUCCESS",
+    }
+    flat_account = {
+        "accountId": config.account_id,
+        "currency": "SEK",
+        "status": "ENABLED",
+        "accountType": "CFD",
+        "balance": {"balance": 2000, "available": 2000, "deposit": 0, "profitLoss": 0},
+    }
+    broker.responses = chain(
+        broker.responses,
+        map(
+            Stream,
+            (
+                {**SESSION_INFO, "dealingEnabled": True},
+                confirmation,
+                SESSION_INFO,
+                {"accounts": [flat_account]},
+                {"positions": []},
+                {"workingOrders": []},
+                SESSION_INFO,
+            ),
+        ),
+    )
+    fixture = SyntheticOpenFixture(
+        _FixtureReply(200, b'{"dealReference":"close-result"}'), []
+    )
+    ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)._admit_close(
+        closing.id, peer
+    )
+    assert fixture.calls == [presentation.wire]
+    assert len(broker.calls) == 15
+    with owner.connect() as conn:
+        close_attempt = conn.scalar(
+            text("""
+            SELECT id FROM mrml_authority.dispatch_attempts WHERE operation = 'CLOSE'
+        """)
+        )
+        assert (
+            conn.scalar(text("SELECT count(*) FROM mrml_authority.dispatch_markers"))
+            == 2
+        )
+        assert (
+            conn.scalar(
+                text("""
+            SELECT count(*) FROM mrml_authority.empirical_reconciliation_reads
+            WHERE attempt_id = :attempt
+        """),
+                {"attempt": close_attempt},
+            )
+            == 6
+        )
+        assert (
+            conn.scalar(
+                text("""
+            SELECT mrml_authority.empirical_account_read_count(
+                scope_id, clock_timestamp()
+            ) FROM mrml_authority.dispatch_attempts WHERE id = :attempt
+        """),
+                {"attempt": close_attempt},
+            )
+            == 14
+        )
+    finalizer = ProtectedOpenReconciliation(service, scope, config.operators)
+    assert_denied(
+        service,
+        "SELECT mrml_authority.empirical_close_evidence(NULL,NULL)",
+    )
+    assert_denied(
+        service,
+        "INSERT INTO mrml_authority.empirical_close_results DEFAULT VALUES",
+    )
+    args = {"a": close_attempt, "p": principal, "account": config.account_id}
+    finalize = text("""
+        SELECT mrml_acquisition_api.finalize_empirical_close(:a,:p,:account)
+    """)
+    if close_request.side == "SELL":
+        # Substitute otherwise valid-looking native source rows inside disposable
+        # transactions. The proof must still derive exact attribution from the source.
+        with owner.connect() as conn:
+            recorded_account = conn.scalar(
+                text("""
+                SELECT o.canonical::jsonb#>'{value,account}'
+                FROM mrml_authority.empirical_reconciliation_observations o
+                JOIN mrml_authority.empirical_reconciliation_reads r ON r.id = o.id
+                WHERE r.attempt_id = :a AND r.kind = 'session'
+                """),
+                args,
+            )
+        unsettled = recorded_account | {
+            "balances": recorded_account["balances"] | {"deposit": "10"}
+        }
+        changes = (
+            ("confirmation", {"deal_reference": "empirical-open"}),
+            ("confirmation", {"deal_id": "OTHERDEAL"}),
+            ("confirmation", {"size": "0.05"}),
+            ("confirmation", {"status": "PARTIALLY_CLOSED"}),
+            ("confirmation", {"deal_status": "REJECTED"}),
+            ("session", {"positions": [position]}),
+            ("session", {"working_orders": [{"deal_id": "OTHERORDER"}]}),
+            ("session", {"account": unsettled}),
+        )
+        with owner.connect() as conn:
+            for kind, change in changes:
+                with conn.begin() as txn:
+                    conn.exec_driver_sql("SET LOCAL session_replication_role = replica")
+                    conn.execute(
+                        text("""
+                        WITH changed AS (
+                            SELECT o.id, jsonb_set(o.canonical::jsonb, '{value}',
+                                o.canonical::jsonb->'value' || CAST(:change AS jsonb)
+                            )::text AS canonical
+                            FROM mrml_authority.empirical_reconciliation_observations o
+                            JOIN mrml_authority.empirical_reconciliation_reads r
+                                ON r.id = o.id
+                            WHERE r.attempt_id = :a AND r.kind = :kind
+                        )
+                        UPDATE mrml_authority.empirical_reconciliation_observations o
+                        SET canonical = c.canonical, digest =
+                            mrml_authority.acquisition_digest(c.canonical)
+                        FROM changed c WHERE c.id = o.id
+                        """),
+                        {
+                            "change": json.dumps(change),
+                            "kind": kind,
+                            "a": close_attempt,
+                        },
+                    )
+                    conn.exec_driver_sql("SET LOCAL session_replication_role = origin")
+                    conn.exec_driver_sql(
+                        "SET LOCAL SESSION AUTHORIZATION mrml_reconciliation_service"
+                    )
+                    assert conn.scalar(finalize, args) is None
+                    txn.rollback()
+        # A caller transaction can roll back all four terminal writes together.
+        with service.connect() as conn:
+            txn = conn.begin()
+            assert conn.scalar(finalize, args)["outcome"] == "expected"
+            txn.rollback()
+        with owner.connect() as conn:
+            assert (
+                conn.scalar(
+                    text("SELECT count(*) FROM mrml_authority.empirical_close_results")
+                )
+                == 0
+            )
+            assert (
+                conn.scalar(
+                    text("""
+                SELECT mrml_authority.native_hold_state(admission_hold_id)
+                FROM mrml_authority.dispatch_attempts WHERE id = :a
+            """),
+                    args,
+                )
+                == "pending"
+            )
+
+        def lose_commit(connection):
+            connection.connection.driver_connection.commit()
+            raise OperationalError(
+                None, None, OSError("synthetic terminal commit loss")
+            )
+
+        event.listen(service, "commit", lose_commit, once=True)
+        assert finalizer.reconcile_empirical_close(close_attempt, peer) == "expected"
+    else:
+
+        def resolve(_):
+            return finalizer.reconcile_empirical_close(close_attempt, peer)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            assert list(executor.map(resolve, range(2))) == ["expected", "expected"]
+    assert finalizer.reconcile_empirical_close(close_attempt, peer) == "expected"
+    runtime = create_engine(url.set(username="mrml_runtime"))
+    try:
+        gate = GateJournal(runtime).recover_gate(scope, at=datetime.now(UTC))
+        assert not gate.outstanding_claims
+        assert not gate.attributable_positions
+        assert not gate.unmatched_positions
+        assert gate.revision == 2
+        assert gate.history[-1].reason == "CLOSING_RESOLVED"
+    finally:
+        runtime.dispose()
+    with service.connect() as conn:
+        assert (
+            conn.scalar(
+                text("""
+            SELECT mrml_acquisition_api.read_empirical_open_finalization(:a,:p,:account)
+            ->>'outcome'
+        """),
+                {"a": open_attempt, "p": principal, "account": config.account_id},
+            )
+            == "expected"
+        )
+    with owner.connect() as conn:
+        assert conn.scalars(
+            text("""
+            SELECT mrml_authority.native_hold_state(id)
+            FROM mrml_authority.native_recovery_holds ORDER BY established_at
+        """)
+        ).all() == ["committed", "committed"]
+    worker = ProtectedSyntheticEmpiricalOpenReads(config, broker, fixture)
+    with pytest.raises(AdmissionRecoveryPending):
+        worker._admit_close(closing.id, peer)
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        worker._admit(opening.id, peer)
+    assert fixture.calls == [presentation.wire]
