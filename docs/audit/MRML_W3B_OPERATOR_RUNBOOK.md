@@ -65,7 +65,12 @@ need separate authority. The maintainer deployment remains at 0019.
    confirm `active=false`, 20 available GETs for a fresh scope and both action
    slots unused. Verify an unmapped peer is refused, no broker session is
    opened, and reconciliation refuses an unknown attempt. Document exact
-   HBA and cross-identity file denials. Verify PycURL's one-second mutation
+   HBA and cross-identity file denials. As root run
+   `check-consolidated --socket-gid GID --runtime-user mrml-runner
+   --unauthorized-user OUTSIDER` with the administrator module. Require
+   the 0037 policy, scope, catalog, barrier, hold and disabled-state checks
+   and both sets of installation, socket and effective access checks.
+   Verify PycURL's one-second mutation
    and 1.5-second read caps in W4. If they cannot support safe operation,
    stop and obtain separate review.
 
@@ -79,11 +84,19 @@ account-wide window before B3 after any such reads. Status and preparation
 commands perform no broker HTTP.
 
 Only after separate W4 authorization, the database-owning administrator
-inserts the reviewed scope UUID into
-`mrml_authority.empirical_actual_demo_enabled(scope_id)` in a committed
-owner transaction, and rechecks `status`. Use the exact UUID from the
-verified service-scope row, with the corresponding account, active policy
-and verified private record. The table trigger takes the account lock.
+sets `approved_scope` to the verified scope UUID in the private owner psql
+session. Match it against the service-scope row, account and active policy.
+Run the following and require exactly one inserted row. The table trigger
+takes the account lock. Recheck `status` for `active=true`.
+
+```sql
+BEGIN;
+INSERT INTO mrml_authority.empirical_actual_demo_enabled(scope_id)
+SELECT scope_id FROM mrml_authority.acquisition_service_scope
+WHERE service_name = 'mrml_admission_service'
+  AND scope_id = :'approved_scope'::uuid;
+COMMIT;
+```
 
 1. As the restricted runtime identity, using its fixed private passfile,
    run `python -I -m mrml.broker.actual_demo_operator propose ACCOUNT OPEN SELL`
@@ -130,9 +143,18 @@ repair, resend, renew an expired approval, or close an unidentified deal.
 
 ## Deactivate and retain evidence
 
-Remove only the reviewed scope row from the actual-demo switch in a
-committed owner transaction. Confirm `active=false`. The trigger takes the
-same account lock as dispatch. Treat any in-flight call of uncertain
+Using the same verified owner session and scope variable, remove the
+reviewed switch row. Require exactly one deleted row for an enabled scope,
+commit and confirm `active=false`. The trigger takes the same account lock
+as dispatch.
+
+```sql
+BEGIN;
+DELETE FROM mrml_authority.empirical_actual_demo_enabled
+WHERE scope_id = :'approved_scope'::uuid;
+COMMIT;
+```
+Treat any in-flight call of uncertain
 disposition as held. Deactivation leaves historical reconciliation available.
 
 To decommission a service, finish or explicitly account for outstanding

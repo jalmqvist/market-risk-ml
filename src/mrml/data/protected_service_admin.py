@@ -19,6 +19,11 @@ from typing import Any
 import psycopg
 from psycopg import sql
 
+from mrml.data._actual_demo_service import (
+    RECONCILIATION_CONFIG,
+    RECONCILIATION_CREDENTIALS,
+    RECONCILIATION_SOCKET,
+)
 from mrml.data._protected_service_config import (
     CONFIG,
     CREDENTIALS,
@@ -581,6 +586,117 @@ def _filesystem_access(
     return checks
 
 
+def consolidated_acceptance(
+    config: ServiceConfig, args: argparse.Namespace
+) -> dict[str, Any]:
+    admission = pwd.getpwnam(args.service_user)
+    reconciliation = pwd.getpwnam("mrml-reconciliation")
+    other = load_config(RECONCILIATION_CONFIG, reconciliation.pw_gid)
+    checks: dict[str, str] = {}
+    checks["matching_service_scope"] = _status(
+        (
+            config.revision,
+            config.scope,
+            config.account,
+            config.operators,
+            config.database,
+            config.host,
+            config.port,
+            config.tls,
+            config.administrator,
+        )
+        == (
+            other.revision,
+            other.scope,
+            other.account,
+            other.operators,
+            other.database,
+            other.host,
+            other.port,
+            other.tls,
+            other.administrator,
+        )
+        and other.socket_path == RECONCILIATION_SOCKET
+    )
+    checks["distinct_service_identities"] = _status(
+        admission.pw_uid != reconciliation.pw_uid
+        and len({admission.pw_gid, reconciliation.pw_gid, args.socket_gid}) == 3
+    )
+    pairs = (
+        ("admission", admission, reconciliation, config, args.config, args.credentials),
+        (
+            "reconciliation",
+            reconciliation,
+            admission,
+            other,
+            RECONCILIATION_CONFIG,
+            RECONCILIATION_CREDENTIALS,
+        ),
+    )
+    for name, identity, counterpart, settings, path, credentials in pairs:
+        members = {
+            user.pw_name for user in pwd.getpwall() if user.pw_gid == identity.pw_gid
+        } | set(grp.getgrgid(identity.pw_gid).gr_mem)
+        checks[f"{name}_identity"] = _status(
+            identity.pw_uid != 0
+            and identity.pw_uid not in config.operators
+            and identity.pw_shell
+            in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false")
+            and members == {identity.pw_name}
+        )
+        private_state(settings.state_directory, identity.pw_uid, identity.pw_gid)
+        private_file(credentials, identity.pw_gid, read=False)
+        checks[f"{name}_installation"] = _status(
+            _installed_tree(settings.installation, settings.revision)
+        )
+        admin_directory(settings.socket_path.parent)
+        info = settings.socket_path.lstat()
+        checks[f"{name}_socket"] = _status(
+            info.st_uid == 0
+            and info.st_gid == args.socket_gid
+            and stat.S_ISSOCK(info.st_mode)
+            and stat.S_IMODE(info.st_mode) == 0o660
+        )
+        checks[f"{name}_counterpart_denial"] = _access_probe(
+            counterpart, path, credentials, settings.state_directory, required=False
+        )
+        checks.update(
+            {
+                f"{name}_{key}": result
+                for key, result in _filesystem_access(
+                    settings,
+                    argparse.Namespace(
+                        config=path,
+                        credentials=credentials,
+                        runtime_user=args.runtime_user,
+                        unauthorized_user=args.unauthorized_user,
+                    ),
+                    identity,
+                ).items()
+            }
+        )
+    with _admin(config) as db:
+        if _revision(db) != CONSOLIDATED:
+            raise ValueError
+        checks.update(
+            {
+                key: _status(value)
+                for key, value in database_checks(db, config, deployed=False).items()
+            }
+        )
+        active = db.execute(
+            "SELECT EXISTS(SELECT FROM mrml_authority.empirical_actual_demo_enabled)"
+        ).fetchone()
+        checks["actual_execution_disabled"] = _status(active == (False,))
+        logins = _service_logins(db)
+    return {
+        "schema": "mrml-consolidated-offline-deployment-v1",
+        "revision": config.revision,
+        "logins": logins,
+        "checks": checks,
+    }
+
+
 def _assert_health(
     response: dict[str, Any], config: ServiceConfig, pending: str, uid: int
 ) -> str:
@@ -832,12 +948,14 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=CONFIG)
     parser.add_argument("--service-user", default="mrml-admission")
     commands = parser.add_subparsers(dest="command", required=True)
-    check = commands.add_parser("check")
-    check.add_argument("--credentials", type=Path, default=CREDENTIALS)
-    check.add_argument("--socket-gid", type=int, required=True)
-    check.add_argument("--unauthorized-user")
-    check.add_argument("--runtime-user")
-    check.add_argument("--previous", type=Path)
+    for name in ("check", "check-consolidated"):
+        check = commands.add_parser(name)
+        check.add_argument("--credentials", type=Path, default=CREDENTIALS)
+        check.add_argument("--socket-gid", type=int, required=True)
+        check.add_argument("--unauthorized-user")
+        check.add_argument("--runtime-user")
+        if name == "check":
+            check.add_argument("--previous", type=Path)
     commands.add_parser("activate")
     commands.add_parser("deactivate")
     commands.add_parser("timing")
@@ -863,6 +981,8 @@ def main() -> int:
         config = load_config(args.config, identity.pw_gid)
         if args.command == "check":
             report = acceptance(config, args)
+        elif args.command == "check-consolidated":
+            report = consolidated_acceptance(config, args)
         elif args.command == "timing":
             report = timing(config)
         elif args.command.endswith("-login") or args.command == "login-status":
