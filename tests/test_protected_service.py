@@ -3,11 +3,15 @@
 import json
 import os
 import socket
+import sys
+import venv
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import psycopg
@@ -797,3 +801,106 @@ def test_consolidated_independent_role_lifecycle(isolated_db, tmp_path):
     provision(owner)
     with admin._admin(config) as db:
         assert all(admin.database_checks(db, config, deployed=False).values())
+
+
+def test_consolidated_distinct_installations(tmp_path, monkeypatch):
+    revision = "a" * 40
+    admission_root = tmp_path / "admission"
+    other = tmp_path / "reconciliation"
+    admission_root.mkdir()
+    venv.EnvBuilder().create(other)
+    (other / "lib64").unlink(missing_ok=True)
+    package = next(other.glob("lib/python*/site-packages")) / "mrml/data"
+    package.mkdir(parents=True)
+    module = package / "protected_service_admin.py"
+    module.touch()
+    (package / "protected_service.py").touch()
+    for root in (admission_root, other):
+        (root / "REVISION").write_text(revision + "\n")
+
+    # Confine the real descriptor walk to the test user's temporary tree.
+    original = protected_config._admin_open
+    monkeypatch.setattr(
+        protected_config,
+        "_admin_open",
+        lambda path, *, directory: original(
+            Path("/") / path.relative_to(tmp_path), directory=directory, root=tmp_path
+        ),
+    )
+    for target in (admin, protected_config):
+        monkeypatch.setattr(target, "ADMIN_UID", os.geteuid())
+    monkeypatch.setattr(sys, "prefix", str(admission_root))
+    monkeypatch.setattr(admin, "__file__", str(admission_root / module.name))
+    assert not admin._installed_tree(other, revision)
+
+    def identity(name):
+        uid = 101 if name == "admission" else 102
+        return SimpleNamespace(
+            pw_name=name, pw_uid=uid, pw_gid=uid, pw_shell="/bin/false"
+        )
+
+    monkeypatch.setattr(admin.pwd, "getpwnam", identity)
+    monkeypatch.setattr(admin.pwd, "getpwall", lambda: [])
+    monkeypatch.setattr(admin.grp, "getgrgid", lambda gid: SimpleNamespace(gr_mem=[]))
+    monkeypatch.setattr(os, "getgrouplist", lambda name, gid: [gid])
+    run = admin.subprocess.run
+
+    def unprivileged(command, *, user, group, extra_groups, **kwargs):
+        assert user == group == 102 and extra_groups == [102]
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(admin.subprocess, "run", unprivileged)
+    scope = dict(
+        revision=revision,
+        scope=1,
+        account=1,
+        operators={},
+        database=1,
+        host=1,
+        port=1,
+        tls=1,
+        administrator=1,
+        state_directory=tmp_path,
+        socket_path=admission_root / "socket",
+    )
+    config = SimpleNamespace(installation=admission_root, **scope)
+    reconciliation = SimpleNamespace(installation=other, **scope)
+    config.socket_path.touch()
+    monkeypatch.setattr(admin, "load_config", lambda *args: reconciliation)
+    for name in (
+        "private_state",
+        "private_file",
+        "_access_probe",
+        "_filesystem_access",
+        "_admin",
+        "database_checks",
+        "_service_logins",
+    ):
+        monkeypatch.setattr(admin, name, MagicMock())
+    monkeypatch.setattr(admin, "_revision", lambda db: admin.CONSOLIDATED)
+    args = SimpleNamespace(
+        service_user="admission",
+        socket_gid=103,
+        config=None,
+        credentials=None,
+        runtime_user=None,
+        unauthorized_user=None,
+    )
+
+    def check():
+        checks = admin.consolidated_acceptance(config, args)["checks"]
+        assert checks["admission_installation"] == "observed"
+        return checks["reconciliation_installation"]
+
+    assert check() == "observed"
+    module.chmod(0o666)
+    assert check() == "failed"
+    module.chmod(0o644)
+    reconciliation.revision = "b" * 40
+    assert check() == "failed"
+    reconciliation.revision = revision
+    module.write_text(f"__file__ = {str(admission_root / 'REVISION')!r}")
+    assert check() == "failed"
+    module.unlink()
+    module.symlink_to(admission_root / "REVISION")
+    assert check() == "failed"

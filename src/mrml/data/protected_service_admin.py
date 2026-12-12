@@ -25,6 +25,7 @@ from mrml.data._actual_demo_service import (
     RECONCILIATION_SOCKET,
 )
 from mrml.data._protected_service_config import (
+    ADMIN_UID,
     CONFIG,
     CREDENTIALS,
     SERVICE_ROLE,
@@ -433,11 +434,15 @@ def deactivate(db: psycopg.Connection, config: ServiceConfig) -> None:
 
 
 def _installed_tree(installation: Path, revision: str) -> bool:
+    return (
+        Path(sys.prefix) == installation
+        and Path(__file__).is_relative_to(installation)
+        and _installation_files(installation, revision)
+    )
+
+
+def _installation_files(installation: Path, revision: str) -> bool:
     admin_directory(installation)
-    if Path(sys.prefix) != installation or not Path(__file__).is_relative_to(
-        installation
-    ):
-        return False
 
     def inaccessible(error: OSError) -> None:
         raise error
@@ -446,12 +451,56 @@ def _installed_tree(installation: Path, revision: str) -> bool:
         for name in dirs + files:
             info = (Path(directory) / name).lstat()
             if (
-                info.st_uid != 0
+                info.st_uid != ADMIN_UID
                 or info.st_mode & 0o022
                 or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))
             ):
                 return False
     return installed_revision(installation) == revision
+
+
+_RECONCILIATION_PROBE = """
+import sys
+from pathlib import Path
+from mrml.data import protected_service, protected_service_admin
+
+root = Path(sys.argv[1])
+if Path(sys.prefix) == root and all(
+    Path(module.__file__).resolve(strict=True).is_relative_to(root)
+    for module in (protected_service, protected_service_admin)
+):
+    print("verified")
+"""
+
+
+def _reconciliation_installation(
+    installation: Path, revision: str, identity: pwd.struct_passwd
+) -> bool:
+    try:
+        if identity.pw_uid == 0 or not _installation_files(installation, revision):
+            return False
+        result = subprocess.run(
+            [
+                str(installation / "bin/python"),
+                "-I",
+                "-B",
+                "-c",
+                _RECONCILIATION_PROBE,
+                str(installation),
+            ],
+            user=identity.pw_uid,
+            group=identity.pw_gid,
+            extra_groups=os.getgrouplist(identity.pw_name, identity.pw_gid),
+            env={},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=8,
+            check=False,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and result.stdout == b"verified\n"
 
 
 def _probe(config: ServiceConfig, identity: pwd.struct_passwd) -> dict[str, Any]:
@@ -648,6 +697,10 @@ def consolidated_acceptance(
         private_file(credentials, identity.pw_gid, read=False)
         checks[f"{name}_installation"] = _status(
             _installed_tree(settings.installation, settings.revision)
+            if name == "admission"
+            else _reconciliation_installation(
+                settings.installation, settings.revision, identity
+            )
         )
         admin_directory(settings.socket_path.parent)
         info = settings.socket_path.lstat()
