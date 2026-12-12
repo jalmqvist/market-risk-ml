@@ -3,8 +3,8 @@
 import json
 import os
 import socket
+import subprocess
 import sys
-import venv
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -808,7 +808,18 @@ def test_consolidated_distinct_installations(tmp_path, monkeypatch):
     admission_root = tmp_path / "admission"
     other = tmp_path / "reconciliation"
     admission_root.mkdir()
-    venv.EnvBuilder().create(other)
+    subprocess.run(
+        [
+            "/usr/bin/python3",
+            "-I",
+            "-m",
+            "venv",
+            "--copies",
+            "--without-pip",
+            str(other),
+        ],
+        check=True,
+    )
     (other / "lib64").unlink(missing_ok=True)
     package = next(other.glob("lib/python*/site-packages")) / "mrml/data"
     package.mkdir(parents=True)
@@ -817,6 +828,9 @@ def test_consolidated_distinct_installations(tmp_path, monkeypatch):
     (package / "protected_service.py").touch()
     for root in (admission_root, other):
         (root / "REVISION").write_text(revision + "\n")
+
+    for path in tmp_path.rglob("*"):
+        path.chmod(path.stat().st_mode & ~0o022)
 
     # Confine the real descriptor walk to the test user's temporary tree.
     original = protected_config._admin_open
