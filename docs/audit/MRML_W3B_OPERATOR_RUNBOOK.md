@@ -2,7 +2,17 @@
 
 W3B prepares R10 while preserving the R1–R9 boundaries. Use this runbook in
 W4 on the single reviewed IG demo account and EUR/USD Mini. B3 and B4 each
-need separate authority. The maintainer deployment remains at 0019.
+need separate authority.
+
+**Maintainer checkpoint (2026-12-12):** W4A/W4B are accepted on komplett
+at migration 0037 and application revision
+`6c673a14233d9924947c74c60300819b3648e7d2`. Both sockets and services
+are stopped, both restricted database logins remain enabled and actual
+execution is disabled. See the [deployment acceptance record](MRML_W4B_DEPLOYMENT_ACCEPTANCE_20261212.md).
+The staging instructions below are retained for reproducibility, not a
+request to repeat migration or provisioning on the accepted deployment.
+Resume with separately authorized W4C read-only broker acceptance before
+arming execution. No B3/B4 authority follows from W4B acceptance.
 
 ## Stage the consolidated deployment
 
