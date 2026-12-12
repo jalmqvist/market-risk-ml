@@ -91,3 +91,12 @@ and password enforcement on the target, actual-network behavior under
 the frozen timeouts, then separately authorize B3 and B4. The maintainer
 remains on 0019. Comprehensive GitHub CI and independent review remain
 required before merge.
+
+## Subsequent deployment checkpoint (2026-12-12)
+
+The preceding W3B record describes the historical implementation checkpoint.
+PR #68 has since merged, W4A/W4B are accepted at migration 0037, and PR #69
+resolved F-W4-01 in the actual deployment verifier. See the
+[W4A/W4B acceptance record](MRML_W4B_DEPLOYMENT_ACCEPTANCE_20261212.md).
+Actual-network acceptance and B3/B4 remain outstanding and separately
+authorized; actual-demo execution remains disabled.
