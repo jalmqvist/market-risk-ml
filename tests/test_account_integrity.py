@@ -408,11 +408,35 @@ def test_shipped_barriers_and_roles(issuer_db):  # noqa: F811
             "read_empirical_reconciliation_source(uuid,uuid,text)",
             "empirical_native_successor_predicate(uuid,uuid,text)",
             "finalize_empirical_open(uuid,uuid,text)",
+            "finalize_empirical_non_execution(uuid,uuid,uuid,text)",
             "finalize_empirical_close(uuid,uuid,text)",
             "read_empirical_close_finalization(uuid,uuid,text)",
             "read_empirical_open_finalization(uuid,uuid,text)",
             "lock_empirical_open_finalization_scope(uuid,uuid,text)",
         }
+        assert conn.execute(
+            text("""
+            SELECT r.rolname, acl.privilege_type, acl.is_grantable
+            FROM pg_proc p
+            CROSS JOIN LATERAL aclexplode(p.proacl) acl
+            JOIN pg_roles r ON r.oid = acl.grantee
+            WHERE p.oid = 'mrml_acquisition_api.finalize_empirical_non_execution'
+                '(uuid,uuid,uuid,text)'::regprocedure
+        """)
+        ).all() == [("mrml_reconciliation_service", "EXECUTE", False)]
+        assert not conn.scalar(
+            text("""
+            SELECT EXISTS (
+                SELECT FROM pg_roles
+                WHERE rolname IN (
+                    'mrml_runtime', 'mrml_issuer', 'mrml_admission_service'
+                )
+                AND has_function_privilege(
+                    oid, 'mrml_acquisition_api.finalize_empirical_non_execution'
+                        '(uuid,uuid,uuid,text)', 'EXECUTE')
+            )
+        """)
+        )
         assert not conn.scalar(
             text("""
             SELECT EXISTS (
