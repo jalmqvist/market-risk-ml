@@ -11,8 +11,10 @@ are stopped, both restricted database logins remain enabled and actual
 execution is disabled. See the [deployment acceptance record](MRML_W4B_DEPLOYMENT_ACCEPTANCE_20261212.md).
 The staging instructions below are retained for reproducibility, not a
 request to repeat migration or provisioning on the accepted deployment.
-Resume with separately authorized W4C read-only broker acceptance before
-arming execution. No B3/B4 authority follows from W4B acceptance.
+W4C read-only broker acceptance was subsequently completed on 2026-12-14.
+See the [W4C record](MRML_W4C_BROKER_ACCEPTANCE_20261214.md). Resume with
+W4D operational preparation and separate authorization before arming.
+No B3/B4 authority follows from W4B or W4C acceptance.
 
 ## Stage the consolidated deployment
 
