@@ -9,7 +9,10 @@
 > approvals and dispatch attempts all zero. Both sockets/services remain
 > stopped at last preflight; actual-demo execution disabled.
 > **Zero IG orders have been opened or closed through MRML.**
-> Next: W4D operational preparation and separately authorized B3/B4.
+> W4D paused after an unused OPEN approval expired before dispatch.
+> Migration 0038 permits fresh independent issuance after unused expiry
+> and preserves the permanent OPEN and CLOSE decision limits. Deployment
+> verification and separately authorized B3/B4 remain outstanding.
 > [Deployment acceptance](audit/MRML_W4B_DEPLOYMENT_ACCEPTANCE_20261212.md) ·
 > [Broker acceptance](audit/MRML_W4C_BROKER_ACCEPTANCE_20261214.md).
 

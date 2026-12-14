@@ -815,9 +815,14 @@ def test_expiry_while_waiting_for_empirical_account_lock(prepared, peer, monkeyp
 
 def test_consumed_open_has_no_replacement_approval(prepared, peer, monkeypatch):
     owner, _, config, opening, scope, issuer = prepared
-    issue(prepared)
+    approval = issue(prepared, valid_for=2)
     broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
     ProtectedSyntheticEmpiricalAdmission(config, broker)._admit(opening.id, peer)
+    with owner.connect() as db:
+        db.execute(
+            text("SELECT pg_sleep_until(:expiry)"),
+            {"expiry": approval.started_at + timedelta(seconds=2)},
+        )
     contender = commit(
         GateJournal(owner), replace(REQUEST_V2, request_reference="second-open")
     )
@@ -2108,7 +2113,8 @@ def test_empirical_postdispatch_reads_are_durable(
             text("""
             SELECT version_num IN (
                 '0034_empirical_open_atomic', '0035_empirical_full_close',
-                '0036_empirical_close_terminal', '0037_empirical_actual_demo'
+                '0036_empirical_close_terminal', '0037_empirical_actual_demo',
+                '0038_empirical_unused_approval'
             )
             FROM public.alembic_version
         """)
@@ -3767,6 +3773,12 @@ def test_connected_terminal_close(
     operator_workflow = actual == "operator"
     open_attempt, position, service = finalized_open[:3]
     if operator_workflow:
+        expired = commit(GateJournal(owner), close_request)
+        with issuer.begin() as conn:
+            prior = present_empirical_close(
+                conn, scope, expired.id, "fixture-operator", actual=True
+            )
+            issue_empirical_close(conn, prior, prior.started_at + timedelta(seconds=30))
         time.sleep(81)
     closing = commit(GateJournal(owner), close_request)
     principal = next(iter(config.operators.values()))
@@ -4221,7 +4233,7 @@ def test_operator_restart_preserves_uncertain_attempt(
             == "error"
         )
         assert _operator_request(admission, "status")["slots"] == {}
-        return
+        # Continue with independent fresh authority, then lose the response.
     with issuer.begin() as conn:
         presentation = present_empirical_open(
             conn, scope, opening.id, "fixture-operator", actual=True
@@ -4275,3 +4287,102 @@ def test_operator_restart_preserves_uncertain_attempt(
     )
     assert _operator_request(restarted, "status")["unresolved_hold"]
     assert fixture.calls == [presentation.wire]
+
+
+@pytest.mark.parametrize("native_db", ["0037_empirical_actual_demo"], indirect=True)
+def test_unused_open_upgrade_and_concurrent_issuance(prepared, native_db):
+    owner, _, _, opening, scope, issuer = prepared
+    migration = native_db[2]
+    with issuer.begin() as db:
+        old = present_empirical_open(
+            db, scope, opening.id, "fixture-operator", actual=True
+        )
+        issue_empirical_open(db, old, old.started_at + timedelta(milliseconds=400))
+
+    def history():
+        with owner.connect() as db:
+            return db.execute(
+                text("""
+                SELECT * FROM mrml_authority.empirical_open_approvals
+                ORDER BY issued_at
+            """)
+            ).all()
+
+    original = history()
+    command.upgrade(migration, "head")
+    assert history() == original
+    time.sleep(0.45)
+    ready = Barrier(2)
+
+    def compete(intent):
+        with issuer.begin() as db:
+            candidate = present_empirical_open(
+                db, scope, intent.id, "fixture-operator", actual=True
+            )
+            ready.wait(timeout=5)
+            try:
+                issue_empirical_open(
+                    db, candidate, candidate.started_at + timedelta(seconds=90)
+                )
+            except DBAPIError as error:
+                assert "Empirical issuance refused" in str(error.orig)
+                return False
+            return True
+
+    intents = [
+        commit(GateJournal(owner), replace(REQUEST_V2, request_reference=str(i)))
+        for i in range(2)
+    ]
+    with ThreadPoolExecutor(2) as pool:
+        assert sum(pool.map(compete, intents)) == 1
+    rows = history()
+    assert len(rows) == 2 and rows[:1] == original
+    assert rows[1].intent_id != opening.id
+    assert rows[1].authorization_id != old.authorization_id
+    with pytest.raises(
+        DBAPIError, match="empirical_open_approvals_scope_id_operation_key"
+    ):
+        command.downgrade(migration, "0037_empirical_actual_demo")
+    assert history() == rows
+
+
+@pytest.mark.parametrize("commit_credit", [True, False])
+def test_unused_open_credit_race(prepared, commit_credit):
+    owner, _, config, opening, scope, issuer = prepared
+    second = commit(GateJournal(owner), replace(REQUEST_V2, request_reference="second"))
+    with issuer.begin() as db:
+        old = present_empirical_open(
+            db, scope, opening.id, "fixture-operator", actual=True
+        )
+        expiry = old.started_at + timedelta(seconds=1)
+        issue_empirical_open(db, old, expiry)
+    _enable_actual_fixture(owner, old.scope_id)
+    started = Event()
+
+    def compete():
+        with issuer.begin() as db:
+            candidate = present_empirical_open(
+                db, scope, second.id, "fixture-operator", actual=True
+            )
+            started.set()
+            issue_empirical_open(
+                db, candidate, candidate.started_at + timedelta(seconds=90)
+            )
+
+    with ThreadPoolExecutor(1) as pool, psycopg.connect(config.database_dsn) as db:
+        db.execute(
+            "SELECT mrml_acquisition_api.reserve_empirical_close_capture(%s,%s,%s)",
+            (opening.id, old.principal_id, uuid4()),
+        )
+        pending = pool.submit(compete)
+        assert started.wait(5)
+        # Keep the protected reservation lock across the expiry boundary.
+        db.execute("SELECT pg_sleep_until(%s)", (expiry,))
+        assert not pending.done()
+        if commit_credit:
+            db.commit()
+            with pytest.raises(DBAPIError, match="Empirical issuance refused"):
+                pending.result(timeout=5)
+        else:
+            db.rollback()
+            pending.result(timeout=5)

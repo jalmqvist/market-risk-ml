@@ -712,7 +712,7 @@ def test_consolidated_independent_role_lifecycle(isolated_db, tmp_path):
     config = metadata(tmp_path, account=ACCOUNT.account_id, url=url)
     with admin._admin(config) as db:
         assert all(admin.role_checks(db, deployed=False).values())
-    command.upgrade(migration, "0037_empirical_actual_demo")
+    command.upgrade(migration, "0038_empirical_unused_approval")
     provision(owner)
     create(ExecutionJournal(owner), scope=ACCOUNT, request=REQUEST_V2)
     with owner.begin() as db:
