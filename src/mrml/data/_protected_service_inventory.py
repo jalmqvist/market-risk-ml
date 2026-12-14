@@ -136,7 +136,7 @@ WHERE i.indisunique AND n.nspname = 'mrml_authority'
 """
 
 
-CONSOLIDATED = "0037_empirical_actual_demo"
+CONSOLIDATED = "0038_empirical_unused_approval"
 RECONCILIATION_ROLE = "mrml_reconciliation_service"
 
 
@@ -202,7 +202,7 @@ def catalog_checks(
     reconciliation_login: bool = False,
 ) -> dict[str, bool]:
     expected: dict[str, set[str]] = {}
-    revision = "0037" if consolidated else "0019"
+    revision = "0038" if consolidated else "0019"
     inventory = Path(__file__).with_name(f"_protected_service_inventory_{revision}.txt")
     for line in inventory.read_text(encoding="utf-8").splitlines():
         if line.startswith("#"):

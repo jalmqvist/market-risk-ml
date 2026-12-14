@@ -312,7 +312,7 @@ def database_checks(
     if not consolidated and correct_revision != [(_REVISION,)]:
         return {"database_revision_0019": False}
     checks = (
-        {"database_revision_0037": True, **_consolidated_roles(db)}
+        {"database_revision_0038": True, **_consolidated_roles(db)}
         if consolidated
         else {"database_revision_0019": True, **role_checks(db, deployed=deployed)}
     )
