@@ -4607,6 +4607,86 @@ def test_actual_pretransport_recovery(
             command.downgrade(native_db[2], "0038_empirical_unused_approval")
 
 
+def test_held_pretransport_deployment(prepared, peer, monkeypatch, native_db):
+    from test_postgres_roles import provision
+
+    from mrml.data import protected_service_admin as admin
+    from mrml.data._protected_service_config import SERVICE_ROLE
+
+    owner, _, config, opening, scope, issuer = prepared
+    admission, reconciliation, _ = _demo_operator_services(prepared, monkeypatch)
+    command.downgrade(native_db[2], "0038_empirical_unused_approval")
+    with issuer.begin() as db:
+        approval = present_empirical_open(
+            db, scope, opening.id, "fixture-operator", actual=True
+        )
+        issue_empirical_open(db, approval, approval.started_at + timedelta(seconds=90))
+    _enable_actual_fixture(owner, approval.scope_id)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(broker.responses, [Stream(DOCUMENTED_SESSION)])
+    fixture = SyntheticOpenFixture("lost_response", [])
+    worker = _actual_http_worker(monkeypatch, config, broker, fixture, approval.wire)
+    phase = worker._phase
+
+    def fail_before_preflight(db, binding, stage, payload=None):
+        if stage == "preflight":
+            raise AcquisitionRefused("synthetic preflight failure")
+        return phase(db, binding, stage, payload)
+
+    monkeypatch.setattr(worker, "_phase", fail_before_preflight)
+    with pytest.raises(AcquisitionRefused):
+        worker._admit(opening.id, peer)
+    markers = {
+        path: path.read_bytes() for path in config.state_directory.glob("*.json")
+    }
+    assert len(markers) == 2 and not fixture.calls
+    with owner.begin() as db:
+        attempt = db.scalar(text("SELECT id FROM mrml_authority.dispatch_attempts"))
+        db.execute(text("DELETE FROM mrml_authority.empirical_actual_demo_enabled"))
+        wait = db.scalar(
+            text("""
+                SELECT greatest(0, extract(epoch FROM
+                    dispatch_before - clock_timestamp()))
+                FROM mrml_authority.dispatch_attempts
+            """)
+        )
+        for role in (SERVICE_ROLE, admin.RECONCILIATION_ROLE):
+            db.exec_driver_sql(f"ALTER ROLE {role} NOLOGIN PASSWORD NULL")
+            db.exec_driver_sql(
+                f"REVOKE CONNECT ON DATABASE {native_db[1].database} FROM {role}"
+            )
+    time.sleep(float(wait) + 0.05)
+    command.upgrade(native_db[2], "0039_empirical_pretransport")
+    provision(owner)
+    with admin._admin(admission.config) as db:
+        checks = admin.database_checks(db, admission.config, deployed=False)
+        assert not checks.pop("account_hold_clear") and all(checks.values())
+    for role in (SERVICE_ROLE, admin.RECONCILIATION_ROLE):
+        with admin._admin(admission.config, writable=True) as db:
+            admin.stage_login(db, admission.config, role, "fixture-only-protected")
+            admin.change_login(db, admission.config, role, enabled=True)
+    status = _operator_request(admission, "status")
+    assert not status["active"] and status["unresolved_hold"]
+    assert status["slots"] == {"OPEN": True}
+    result = _operator_request(reconciliation, "reconcile", attempt=attempt)
+    assert result["final"] == "pre_transport_non_execution"
+    assert result["hold"] == "committed" and result["outcome"] == "unrecorded"
+    assert result["preflight_committed"] is False and result["open_deal"] is None
+    status = _operator_request(admission, "status")
+    assert not status["active"] and not status["unresolved_hold"]
+    assert status["slots"] == {"OPEN": True}
+    with admin._admin(admission.config) as db:
+        assert all(admin.database_checks(db, admission.config, deployed=True).values())
+        primary, marker, source = db.execute("""
+            SELECT e.primary_snapshot_sha256, e.marker_snapshot_sha256, n.source_digest
+            FROM mrml_authority.native_recovery_events e
+            JOIN mrml_authority.empirical_non_execution n ON n.hold_id = e.hold_id
+        """).fetchone()
+        assert primary == marker == source
+    assert {path: path.read_bytes() for path in markers} == markers
+    assert not fixture.calls
+
+
 @pytest.mark.parametrize(
     "entitlement",
     [{}, {"dealingEnabled": False}, {"dealingEnabled": None}, {"dealingEnabled": 1}],
