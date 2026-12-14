@@ -1,18 +1,19 @@
-# MRML Roadmap (v0.13, W4A/W4B acceptance 2026-12-12)
+# MRML Roadmap (v0.14, W4C acceptance 2026-12-14)
 
-> **Last deployed acceptance (2026-12-12).** On `komplett/mrml` at
-> `0037_empirical_actual_demo`, W4A and W4B are accepted. All three
-> installed applications are aligned with
-> `6c673a14233d9924947c74c60300819b3648e7d2` (PR #69).
-> Consolidated deployment verification: 33/33; both unmapped peer tests
-> passed. Both sockets and services are stopped; restricted service
-> database logins remain enabled. Actual-demo execution remains disabled,
-> both ordinary decision barriers remain active, and no new broker requests
-> were made during W4A/W4B. **Zero IG orders have been opened or closed
-> through MRML.** Next: separately authorized W4C read-only broker
-> acceptance. [Deployment acceptance](audit/MRML_W4B_DEPLOYMENT_ACCEPTANCE_20261212.md).
+> **Current acceptance (2026-12-14).** W4A/W4B accepted on
+> `komplett/mrml` at `0037_empirical_actual_demo`, all three installed
+> applications at `6c673a14233d9924947c74c60300819b3648e7d2`.
+> W4C accepted: two actual read-only captures, all 16 HTTP exchanges
+> successful, eight installed predicate groups and 18 diagnostic checks
+> passed in the final capture. Post-diagnostic enabled scopes, empirical
+> approvals and dispatch attempts all zero. Both sockets/services remain
+> stopped at last preflight; actual-demo execution disabled.
+> **Zero IG orders have been opened or closed through MRML.**
+> Next: W4D operational preparation and separately authorized B3/B4.
+> [Deployment acceptance](audit/MRML_W4B_DEPLOYMENT_ACCEPTANCE_20261212.md) ·
+> [Broker acceptance](audit/MRML_W4C_BROKER_ACCEPTANCE_20261214.md).
 
-## rc1 implementation focus (decision 2026-12-10; checkpoint 2026-12-12)
+## rc1 implementation focus (decision 2026-12-10; checkpoint 2026-12-14)
 
 The release contract is unchanged: one configured IG demo SEK CFD account,
 EUR/USD Mini, one exact 0.10-contract market OPEN with the reviewed ordinary
@@ -23,9 +24,9 @@ framework is a prerequisite. See the [rc1 lifecycle contract](architecture/MRML_
 
 ### Current position and scope reset
 
-W1–W3 implementation and W4A/W4B maintainer deployment are complete.
-The remaining bottleneck is actual broker acceptance, not missing general
-platform foundations. Preserve the existing architecture and safety
+W1–W3 implementation, W4A/W4B maintainer deployment and W4C read-only
+broker acceptance are complete. The remaining empirical gate is the actual
+B3/B4 lifecycle, not missing general platform foundations. Preserve the existing architecture and safety
 invariants. The cost of duplicated Python/SQL decoding, role provisioning,
 migrations and differential verification must not turn rc1 into an open-ended
 production assurance programme. Retain the protected authority boundary
@@ -41,7 +42,7 @@ Do not start another general predicate-hardening phase.
 | W1 — Finish PR #65 | Native-backed atomic OPEN result, exact source-linked journal projection, successor transition and hold resolution; connected synthetic OPEN and bounded adversarial acceptance | Complete |
 | W2 — Connected CLOSE | Fresh exact attributed residual, separate approval/consumption, one-shot full CLOSE, independent final flat reconciliation; complete synthetic lifecycle and abnormal/uncertain refusal tests | Complete |
 | W3 — Actual demo adapter and minimal terminal workflow | Fixed demo transport and same-session safeguards, bounded mutation I/O, separate finalizer, minimal operator commands and abnormal runbook; offline review and CI | Complete |
-| W4 — Consolidated deployment and B3/B4 | W4A database and W4B installed services accepted; W4C actual read-only acceptance and W4D separately authorized lifecycle outstanding | In progress |
+| W4 — Consolidated deployment and B3/B4 | W4A/W4B deployment and W4C actual read-only acceptance accepted; W4D separately authorized lifecycle outstanding | In progress |
 | W5 — Package rc1 | Versioned artifacts, instructions/configuration, sanitized acceptance evidence and explicit limitations | Pending |
 
 W1 completed in merged PR #65 at `3db5d5ccc5229bfc60d2e3559f60cfafa165ff36`.
@@ -63,15 +64,18 @@ deployment passed all 33 consolidated checks after redeployment. See the
 [dated deployment record](audit/MRML_W4B_DEPLOYMENT_ACCEPTANCE_20261212.md).
 The historical database and ryzzie were not upgraded.
 
-### Remaining work from the accepted W4B checkpoint
+W4C verified the actual installed read transport, native scope, flat account,
+metadata, timing and indicative risk compatibility in two bounded captures.
+No policy change is indicated. See the [W4C record](audit/MRML_W4C_BROKER_ACCEPTANCE_20261214.md).
+
+### Remaining work from the accepted W4C checkpoint
 
 | Checkpoint | Exit criterion | Focused effort |
 | --- | --- | --- |
-| W4C — Read-only broker acceptance | Separate authorization; exact demo scope, flat account and complete exposure, current metadata and observations, clocks and actual read deadlines, policy/read-budget compatibility; no execution arming | 0.5–1 day |
 | W4D — Actual B3/B4 lifecycle | Separately authorized exact OPEN then independently approved full CLOSE; native attribution and reconciliation, final independent flat evidence and terminal replay; disable execution after acceptance | 0.5–1 day |
 | W5 — rc1 packaging | Versioned artifacts, sanitized evidence, operational instructions and explicit limitations | 0.5–1 day |
 
-Remaining planning range: **1.5–3 focused days**, conditional on broker
+Remaining planning range: **1–2 focused days**, conditional on broker
 behavior and no new blocking findings, not a calendar commitment. Reuse
 existing observation and timing methodology. W4C does not establish
 mutation timing or authorize B3/B4. Actual execution remains disabled
