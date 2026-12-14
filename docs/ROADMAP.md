@@ -1,6 +1,11 @@
 # MRML Roadmap (v0.14, W4C acceptance 2026-12-14)
 
-> **Current acceptance (2026-12-14).** W4A/W4B accepted on
+> **W4D-B3 update.** The 0038 OPEN stopped after its committed marker
+> and before committed preflight. The slot is spent. [0039 correction and
+> feasibility](audit/MRML_W4D_B3_PRETRANSPORT.md) is pending independent
+> review, deployment and operational recovery. Actual execution remains disabled.
+
+> **Earlier acceptance (2026-12-14).** W4A/W4B accepted on
 > `komplett/mrml` at `0037_empirical_actual_demo`, all three installed
 > applications at `6c673a14233d9924947c74c60300819b3648e7d2`.
 > W4C accepted: two actual read-only captures, all 16 HTTP exchanges

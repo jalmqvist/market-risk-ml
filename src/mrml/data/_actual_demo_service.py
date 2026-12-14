@@ -11,7 +11,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
 
 from mrml.broker.evidence import Scope
-from mrml.broker.protected_reconciliation import ProtectedOpenReconciliation
+from mrml.broker.protected_reconciliation import (
+    ProtectedOpenReconciliation,
+    ReconciliationRefused,
+)
 from mrml.data._empirical_actual_demo import ProtectedActualDemoWorker
 from mrml.data._protected_service_config import ServiceConfig, exact, uuid
 from mrml.data._protected_service_inventory import RECONCILIATION_ROLE
@@ -108,6 +111,32 @@ class ActualDemoService:
             "deal": terms["target_deal_id"],
         }
 
+    def _recover_unsent(self, operator: UUID, attempt: UUID) -> dict[str, Any]:
+        # Never retry a write on a lost COMMIT acknowledgement. Only a fresh
+        # primary read of this peer's exact attempt can establish completion.
+        try:
+            with self.connect() as db:
+                row = db.execute(
+                    "SELECT mrml_acquisition_api.finalize_empirical_non_execution"
+                    "(%s,%s,%s,%s)",
+                    (attempt, operator, self.config.scope, self.config.account),
+                ).fetchone()
+                if row != (True,):
+                    raise ReconciliationRefused("Non-execution unavailable")
+        except psycopg.Error:
+            pass
+        result = self.status(operator, attempt)["attempts"].get("OPEN")
+        if (
+            not isinstance(result, dict)
+            or result.get("attempt") != str(attempt)
+            or result.get("preflight_committed") is not False
+            or result.get("hold") != "committed"
+            or result.get("outcome") != "unrecorded"
+            or result.get("final") != "pre_transport_non_execution"
+        ):
+            raise ReconciliationRefused("Non-execution unconfirmed")
+        return result
+
     def request(self, peer: socket) -> dict[str, Any]:
         from mrml.data.protected_service import READ_SECONDS, error, receive
 
@@ -134,7 +163,17 @@ class ActualDemoService:
                     if operation == "OPEN"
                     else self.finalizer.reconcile_empirical_close
                 )
-                result["final"] = finalize(attempt, peer)
+                try:
+                    if (
+                        operation == "OPEN"
+                        and result["outcome"] == "unrecorded"
+                        and result.get("preflight_committed") is False
+                    ):
+                        result = self._recover_unsent(operator, attempt)
+                    else:
+                        result["final"] = finalize(attempt, peer)
+                except ReconciliationRefused:
+                    return error("refused")
             payload = {"action": operation, **result}
         elif not self.reconciliation and action == "status":
             exact(request, *base)

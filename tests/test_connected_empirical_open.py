@@ -3,7 +3,7 @@
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
@@ -14,9 +14,9 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import psycopg
+import pycurl
 import pytest
 from alembic import command
-from requests import Response
 from requests.exceptions import RequestException
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import DBAPIError, OperationalError
@@ -1103,7 +1103,18 @@ def test_dispatch_blocks_clock_regression_and_elapsed_disagreement(
     assert fixture.calls == []
 
 
-@pytest.mark.parametrize("updates", [{"dealingEnabled": False}, {"accountId": "wrong"}])
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"dealingEnabled": False},
+        {"dealingEnabled": None},
+        {"dealingEnabled": 1},
+        {"dealingEnabled": "true"},
+        {"accountId": "wrong"},
+        {"clientId": "wrong"},
+        {"currency": "USD"},
+    ],
+)
 def test_dispatch_refuses_failed_same_session_preflight(
     prepared, peer, monkeypatch, updates
 ):
@@ -1111,7 +1122,7 @@ def test_dispatch_refuses_failed_same_session_preflight(
     issue(prepared)
     broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
     broker.responses = chain(
-        broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True, **updates})]
+        broker.responses, [Stream({**DOCUMENTED_SESSION, **updates})]
     )
     fixture = SyntheticOpenFixture("lost_response", [])
     with pytest.raises(AcquisitionRefused):
@@ -2114,7 +2125,7 @@ def test_empirical_postdispatch_reads_are_durable(
             SELECT version_num IN (
                 '0034_empirical_open_atomic', '0035_empirical_full_close',
                 '0036_empirical_close_terminal', '0037_empirical_actual_demo',
-                '0038_empirical_unused_approval'
+                '0038_empirical_unused_approval', '0039_empirical_pretransport'
             )
             FROM public.alembic_version
         """)
@@ -3213,26 +3224,74 @@ def close_request(prepared):
     )
 
 
-def _actual_http_worker(monkeypatch, config, broker, fixture, approved):
-    def transfer(self, method, url, headers, body, before, limit):
-        assert time.monotonic() < before
-        if url.endswith("/positions/otc"):
-            assert (method, url, body) == (approved.method, approved.url, approved.body)
-            assert headers == dict(approved.headers) | {
-                "X-IG-API-KEY": config.api_key,
-                "CST": broker.calls[-1]["headers"]["CST"],
-                "X-SECURITY-TOKEN": broker.calls[-1]["headers"]["X-SECURITY-TOKEN"],
-            }
-            reply = fixture._invoke(approved)
-            if isinstance(reply, str):
-                raise RequestException("Synthetic interrupted transport")
-            response = Response()
-            response.status_code = reply.status
-            response._content = reply.body
-            return response
-        return broker.request(method, url, headers=dict(headers))
+DOCUMENTED_SESSION = {
+    **SESSION_INFO,
+    "lightstreamerEndpoint": "https://stream.invalid",
+    "locale": "en_GB",
+    "timezoneOffset": 0,
+}
 
-    monkeypatch.setattr(_DemoHTTP, "_transfer", transfer)
+
+def _actual_http_worker(monkeypatch, config, broker, fixture, approved):
+    # Keep the actual URL construction, transfer limits, callbacks and strict
+    # native decoding. Replace only libcurl's network handle.
+    class Handle:
+        def __enter__(self):
+            self.options = {}
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def setopt(self, key, value):
+            self.options[key] = value
+
+        def getinfo(self, key):
+            assert key == pycurl.RESPONSE_CODE
+            return self.status
+
+        def perform(self):
+            opts = self.options
+            url, method = opts[pycurl.URL], opts[pycurl.CUSTOMREQUEST]
+            headers = dict(
+                item.split(": ", 1)
+                for item in opts[pycurl.HTTPHEADER]
+                if item != "Expect:"
+            )
+            assert opts[pycurl.FRESH_CONNECT] == opts[pycurl.FORBID_REUSE] == 1
+            assert opts[pycurl.FOLLOWLOCATION] == 0
+            assert opts[pycurl.CONNECTTIMEOUT_MS] == opts[pycurl.TIMEOUT_MS] > 0
+            assert opts[pycurl.XFERINFOFUNCTION](0, 0, 0, 0) == 0
+            if url.endswith("/positions/otc"):
+                assert (method, url, opts[pycurl.POSTFIELDS]) == (
+                    approved.method,
+                    approved.url,
+                    approved.body,
+                )
+                assert headers == dict(approved.headers) | {
+                    "X-IG-API-KEY": config.api_key,
+                    "CST": broker.calls[-1]["headers"]["CST"],
+                    "X-SECURITY-TOKEN": broker.calls[-1]["headers"]["X-SECURITY-TOKEN"],
+                }
+                reply = fixture._invoke(approved)
+                if isinstance(reply, str):
+                    raise pycurl.error(pycurl.E_OPERATION_TIMEDOUT, "fixture")
+                self.status, body = reply.status, reply.body
+            else:
+                if method == "GET" and "/session" in url:
+                    assert url.endswith("/session?fetchSessionTokens=false")
+                    assert headers["VERSION"] == "1"
+                    assert opts[pycurl.TIMEOUT_MS] <= 1500
+                response = broker.request(method, url, headers=headers)
+                self.status = response.status_code
+                for name, value in response.headers.items():
+                    opts[pycurl.HEADERFUNCTION](f"{name}: {value}\r\n".encode())
+                body = response.payload
+                if not isinstance(body, bytes):
+                    body = json.dumps(body).encode()
+            assert opts[pycurl.WRITEFUNCTION](body) == len(body)
+
+    monkeypatch.setattr(pycurl, "Curl", Handle)
     return ProtectedActualDemoWorker(config)
 
 
@@ -3370,7 +3429,7 @@ def finalized_open(prepared, peer, monkeypatch, request):
         map(
             Stream,
             (
-                {**SESSION_INFO, "dealingEnabled": True},
+                DOCUMENTED_SESSION,
                 confirmation,
                 SESSION_INFO,
                 {"accounts": [account]},
@@ -3826,7 +3885,7 @@ def test_connected_terminal_close(
         map(
             Stream,
             (
-                {**SESSION_INFO, "dealingEnabled": True},
+                DOCUMENTED_SESSION,
                 confirmation,
                 SESSION_INFO,
                 {"accounts": [flat_account]},
@@ -4039,6 +4098,18 @@ def test_connected_terminal_close(
             )
             == "expected"
         )
+    with owner.connect() as conn:
+        receipts = conn.scalars(
+            text("""
+            SELECT reads->0 FROM mrml_authority.empirical_dispatch_preflights
+        """)
+        ).all()
+        assert len(receipts) == 2
+        for receipt in receipts:
+            assert receipt["entitlement_source"] == "login_v2"
+            assert receipt["dealing_enabled"] is True
+            assert receipt["identity_source"] == "session_v1"
+            assert "dealingEnabled" not in receipt
     with owner.connect() as conn:
         assert conn.scalars(
             text("""
@@ -4386,3 +4457,228 @@ def test_unused_open_credit_race(prepared, commit_credit):
         else:
             db.rollback()
             pending.result(timeout=5)
+
+
+@pytest.mark.parametrize("committed_preflight", [False, True])
+def test_actual_pretransport_recovery(
+    prepared, peer, monkeypatch, committed_preflight, native_db
+):
+    owner, _, config, opening, scope, issuer = prepared
+    admission, reconciliation, _ = _demo_operator_services(prepared, monkeypatch)
+    with issuer.begin() as db:
+        approval = present_empirical_open(
+            db, scope, opening.id, "fixture-operator", actual=True
+        )
+        issue_empirical_open(db, approval, approval.started_at + timedelta(seconds=90))
+    _enable_actual_fixture(owner, approval.scope_id)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(broker.responses, [Stream(DOCUMENTED_SESSION)])
+    fixture = SyntheticOpenFixture("lost_response", [])
+    worker = _actual_http_worker(monkeypatch, config, broker, fixture, approval.wire)
+    entered, resume = Event(), Event()
+    phase, commit_phase = worker._phase, worker._dispatch_commit
+
+    def suspend(db, binding, stage, payload=None):
+        if stage == "preflight" and not committed_preflight:
+            entered.set()
+            assert resume.wait(12)
+        return phase(db, binding, stage, payload)
+
+    def lost_ack(db, stage):
+        commit_phase(db, stage)
+        if stage == "preflight":
+            entered.set()
+            raise OSError("lost acknowledgement")
+
+    monkeypatch.setattr(worker, "_phase", suspend)
+    monkeypatch.setattr(worker, "_dispatch_commit", lost_ack)
+    with ThreadPoolExecutor(3) as pool:
+        original = pool.submit(worker._admit, opening.id, peer)
+        try:
+            assert entered.wait(5)
+            status = _operator_request(admission, "status")
+            attempt = status["attempts"]["OPEN"]["attempt"]
+            files = list(config.state_directory.glob("*.json"))
+            assert len(files) == 2
+            markers = {path: path.read_bytes() for path in files}
+            calls = len(broker.calls)
+
+            def recover():
+                return _operator_request(reconciliation, "reconcile", attempt=attempt)
+
+            def check_blocked():
+                result = recover()
+                if committed_preflight:
+                    assert result["final"] == "unresolved", result
+                else:
+                    assert result["code"] == "refused"
+
+            check_blocked()
+            with owner.begin() as db:
+                db.execute(
+                    text("DELETE FROM mrml_authority.empirical_actual_demo_enabled")
+                )
+                left = db.scalar(
+                    text("""
+                    SELECT extract(epoch FROM dispatch_before - clock_timestamp())
+                    FROM mrml_authority.dispatch_attempts
+                """)
+                )
+            assert left > 0
+            check_blocked()
+            time.sleep(float(left) + 0.05)
+            if committed_preflight:
+                # The protected routine itself must refuse even a direct call.
+                with (
+                    reconciliation.connect() as db,
+                    pytest.raises(psycopg.errors.NoDataFound),
+                ):
+                    db.execute(
+                        "SELECT mrml_acquisition_api.finalize_empirical_non_execution"
+                        "(%s,%s,%s,%s)",
+                        (
+                            UUID(attempt),
+                            approval.principal_id,
+                            approval.scope_id,
+                            config.account_id,
+                        ),
+                    )
+            else:
+                connect = reconciliation.connect
+                writes = []
+
+                @contextmanager
+                def lose_ack():
+                    with connect() as db:
+                        yield db
+                        writing = db.execute(
+                            "SHOW transaction_read_only"
+                        ).fetchone() == ("off",)
+                    if writing:
+                        writes.append(True)
+                        raise psycopg.OperationalError("lost commit acknowledgement")
+
+                monkeypatch.setattr(reconciliation, "connect", lose_ack)
+            ready = Barrier(2)
+
+            def compete(_):
+                ready.wait(timeout=5)
+                return recover()
+
+            for result in pool.map(compete, range(2)):
+                if committed_preflight:
+                    assert result["final"] == "unresolved"
+                else:
+                    assert result["final"] == "pre_transport_non_execution", result
+                    assert result["outcome"] == "unrecorded"
+                    assert result["open_deal"] is None
+        finally:
+            resume.set()
+        with pytest.raises((AcquisitionRefused, AdmissionRecoveryPending)):
+            original.result(timeout=5)
+    assert not fixture.calls and len(broker.calls) == calls
+    assert {path: path.read_bytes() for path in files} == markers
+    status = _operator_request(admission, "status")
+    assert status["slots"] == {"OPEN": True}
+    assert status["unresolved_hold"] is committed_preflight
+    with owner.connect() as db:
+        for table in ("empirical_non_execution", "native_recovery_events"):
+            assert db.scalar(text(f"SELECT count(*) FROM mrml_authority.{table}")) == (
+                0 if committed_preflight else 1
+            )
+        assert db.scalar(text("SELECT count(*) FROM public.execution_claims")) == 1
+        assert (
+            db.scalar(text("SELECT count(*) FROM public.execution_reservations")) == 1
+        )
+        assert (
+            db.scalar(text("SELECT count(*) FROM public.broker_gate_transitions")) == 0
+        )
+        assert (
+            db.scalar(
+                text("SELECT count(*) FROM mrml_authority.empirical_dispatch_outcomes")
+            )
+            == 0
+        )
+    if not committed_preflight:
+        assert len(writes) == 2
+        monkeypatch.setattr(reconciliation, "connect", connect)
+        assert recover()["final"] == "pre_transport_non_execution"
+        with pytest.raises(DBAPIError, match="Preserve terminal"):
+            command.downgrade(native_db[2], "0038_empirical_unused_approval")
+
+
+@pytest.mark.parametrize(
+    "entitlement",
+    [{}, {"dealingEnabled": False}, {"dealingEnabled": None}, {"dealingEnabled": 1}],
+)
+def test_actual_login_entitlement_required(prepared, peer, monkeypatch, entitlement):
+    owner, _, config, opening, scope, issuer = prepared
+    with issuer.begin() as db:
+        approval = present_empirical_open(
+            db, scope, opening.id, "fixture-operator", actual=True
+        )
+        issue_empirical_open(db, approval, approval.started_at + timedelta(seconds=90))
+    _enable_actual_fixture(owner, approval.scope_id)
+    broker = transport(
+        monkeypatch, market=native_v2_payload(), funds=2000, dealing_fields=entitlement
+    )
+    fixture = SyntheticOpenFixture("lost_response", [])
+    worker = _actual_http_worker(monkeypatch, config, broker, fixture, approval.wire)
+    with pytest.raises(AcquisitionRefused, match="eligibility refused"):
+        worker._admit(opening.id, peer)
+    assert not fixture.calls
+    with owner.connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM public.execution_claims")) == 0
+
+
+@pytest.mark.parametrize(
+    "failure", ["transport", "session_validation", "preflight_sql"]
+)
+def test_sanitized_actual_preflight_failure(
+    prepared, peer, monkeypatch, capfd, failure
+):
+    owner, _, config, opening, scope, issuer = prepared
+    with issuer.begin() as db:
+        approval = present_empirical_open(
+            db, scope, opening.id, "fixture-operator", actual=True
+        )
+        issue_empirical_open(db, approval, approval.started_at + timedelta(seconds=90))
+    _enable_actual_fixture(owner, approval.scope_id)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    response = {
+        "transport": RequestException("sensitive-fixture"),
+        "session_validation": Stream(
+            {**DOCUMENTED_SESSION, "dealingEnabled": "sensitive-fixture"}
+        ),
+        "preflight_sql": Stream(DOCUMENTED_SESSION),
+    }[failure]
+    broker.responses = chain(broker.responses, [response])
+    fixture = SyntheticOpenFixture("lost_response", [])
+    worker = _actual_http_worker(monkeypatch, config, broker, fixture, approval.wire)
+    phase = worker._phase
+
+    def corrupt(db, binding, stage, payload=None):
+        if stage == "preflight":
+            payload[0]["entitlement_source"] = "sensitive-fixture"
+        return phase(db, binding, stage, payload)
+
+    monkeypatch.setattr(worker, "_phase", corrupt)
+    with pytest.raises(AcquisitionRefused):
+        worker._admit(opening.id, peer)
+    assert not fixture.calls
+    with owner.connect() as db:
+        attempt = db.scalar(
+            text("SELECT attempt_id FROM mrml_authority.dispatch_markers")
+        )
+        assert attempt is not None
+        assert (
+            db.scalar(
+                text(
+                    "SELECT count(*) FROM mrml_authority.empirical_dispatch_preflights"
+                )
+            )
+            == 0
+        )
+    diagnostic = capfd.readouterr().err
+    assert f"attempt={attempt} phase={failure}" in diagnostic
+    assert "sensitive-fixture" not in diagnostic
