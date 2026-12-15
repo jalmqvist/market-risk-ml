@@ -1,9 +1,16 @@
-# MRML Roadmap (v0.14, W4C acceptance 2026-12-14)
+# MRML Roadmap (v0.15, W4D-B3 recovery acceptance 2026-12-15)
 
-> **W4D-B3 update.** The 0038 OPEN stopped after its committed marker
-> and before committed preflight. The slot is spent. [0039 correction and
-> feasibility](audit/MRML_W4D_B3_PRETRANSPORT.md) is pending independent
-> review, deployment and operational recovery. Actual execution remains disabled.
+> **Current acceptance (2026-12-15).** W4D-B3 incident recovered on
+> `komplett/mrml` at `0039_empirical_pretransport`; all three installations
+> at `634253826c2f44dc422a12eacfc7305aada5511b` (PR #73).
+> The 0038 actual OPEN stopped before committed preflight and broker mutation.
+> Independent terminal result `pre_transport_non_execution` is durable;
+> 33/33 consolidated checks passed. The hold is resolved, original OPEN slot
+> remains spent, both historical marker files are preserved, and actual
+> execution is disabled. **Zero IG orders have been opened or closed through
+> MRML.** Successful actual B3/B4 remains the release gate. See the
+> [recovery acceptance](audit/MRML_W4D_B3_RECOVERY_ACCEPTANCE_20261215.md)
+> and [corrective design](audit/MRML_W4D_B3_PRETRANSPORT.md).
 
 > **Earlier acceptance (2026-12-14).** W4A/W4B accepted on
 > `komplett/mrml` at `0037_empirical_actual_demo`, all three installed
@@ -21,7 +28,7 @@
 > [Deployment acceptance](audit/MRML_W4B_DEPLOYMENT_ACCEPTANCE_20261212.md) ·
 > [Broker acceptance](audit/MRML_W4C_BROKER_ACCEPTANCE_20261214.md).
 
-## rc1 implementation focus (decision 2026-12-10; checkpoint 2026-12-14)
+## rc1 implementation focus (decision 2026-12-10; checkpoint 2026-12-15)
 
 The release contract is unchanged: one configured IG demo SEK CFD account,
 EUR/USD Mini, one exact 0.10-contract market OPEN with the reviewed ordinary
@@ -50,7 +57,7 @@ Do not start another general predicate-hardening phase.
 | W1 — Finish PR #65 | Native-backed atomic OPEN result, exact source-linked journal projection, successor transition and hold resolution; connected synthetic OPEN and bounded adversarial acceptance | Complete |
 | W2 — Connected CLOSE | Fresh exact attributed residual, separate approval/consumption, one-shot full CLOSE, independent final flat reconciliation; complete synthetic lifecycle and abnormal/uncertain refusal tests | Complete |
 | W3 — Actual demo adapter and minimal terminal workflow | Fixed demo transport and same-session safeguards, bounded mutation I/O, separate finalizer, minimal operator commands and abnormal runbook; offline review and CI | Complete |
-| W4 — Consolidated deployment and B3/B4 | W4A/W4B deployment and W4C actual read-only acceptance accepted; W4D separately authorized lifecycle outstanding | In progress |
+| W4 — Consolidated deployment and B3/B4 | W4A/W4B and W4C accepted; W4D-B3 terminal non-execution recovery accepted at 0039; fresh separately authorized successful actual lifecycle outstanding | In progress |
 | W5 — Package rc1 | Versioned artifacts, instructions/configuration, sanitized acceptance evidence and explicit limitations | Pending |
 
 W1 completed in merged PR #65 at `3db5d5ccc5229bfc60d2e3559f60cfafa165ff36`.
@@ -76,18 +83,36 @@ W4C verified the actual installed read transport, native scope, flat account,
 metadata, timing and indicative risk compatibility in two bounded captures.
 No policy change is indicated. See the [W4C record](audit/MRML_W4C_BROKER_ACCEPTANCE_20261214.md).
 
-### Remaining work from the accepted W4C checkpoint
+W4D-B3 recovery completed in merged PR #73 at
+`634253826c2f44dc422a12eacfc7305aada5511b`. The original actual OPEN was
+admitted and fenced but never reached committed preflight or mutation.
+Migration 0039 corrects native session entitlement provenance and adds
+independent terminal non-execution recovery. Full CI passed (1,715 PostgreSQL
+passed, seven skipped). Actual held-state deployment and terminal recovery
+are accepted; no new execution authority was created. See the
+[dated recovery record](audit/MRML_W4D_B3_RECOVERY_ACCEPTANCE_20261215.md).
+The historical exception is unconfirmed; the documented IG session
+contract discrepancy was reproduced offline and corrected.
+
+### Remaining work from the accepted W4D-B3 recovery checkpoint
 
 | Checkpoint | Exit criterion | Focused effort |
 | --- | --- | --- |
-| W4D — Actual B3/B4 lifecycle | Separately authorized exact OPEN then independently approved full CLOSE; native attribution and reconciliation, final independent flat evidence and terminal replay; disable execution after acceptance | 0.5–1 day |
+| W4D — Subsequent lifecycle feasibility and preparation | Verify a genuinely separate IG demo account and isolated deployment as the preferred route; preserve original spent scope and historical evidence. If infeasible, separately review minimum same-account continuation; no implicit renewal | Pending feasibility |
+| W4D — Actual B3/B4 lifecycle | Separately authorized exact OPEN then independently approved full CLOSE; native attribution and reconciliation, final independent flat evidence and terminal replay; disable execution after acceptance | 0.5–1 day after preparation |
 | W5 — rc1 packaging | Versioned artifacts, sanitized evidence, operational instructions and explicit limitations | 0.5–1 day |
 
-Remaining planning range: **1–2 focused days**, conditional on broker
-behavior and no new blocking findings, not a calendar commitment. Reuse
-existing observation and timing methodology. W4C does not establish
-mutation timing or authorize B3/B4. Actual execution remains disabled
-until a separate W4D authorization. An unresolved or abnormal attempt
+The earlier **1–2 focused days** estimate applies only to actual lifecycle
+acceptance and packaging after a suitable subsequent deployment is ready.
+Account availability and preparation effort are not yet established. Reuse
+existing observation and timing methodology. Prefer a genuinely separate
+demo account and isolated deployment, subject to verification; this is not
+an approved account cutover or a change to the single-account rc1 contract.
+The original recovery deployment remains disabled with its spent OPEN slot
+and retained markers. Do not reset the slot, alias the old account, or
+remove historical evidence. W4C and terminal recovery do not establish
+successful mutation timing or authorize B3/B4. Any subsequent actual action
+requires fresh independent authorization. An unresolved or abnormal attempt
 retains its hold; no retry, renewal or blind CLOSE. Do not reopen accepted
 infrastructure absent a concrete defect.
 
