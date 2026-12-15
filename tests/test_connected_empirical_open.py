@@ -3525,6 +3525,41 @@ def finalized_open(prepared, peer, monkeypatch, request):
         service.dispose()
 
 
+@pytest.mark.parametrize(
+    ("finalized_open", "actual"),
+    [(False, False), (True, True)],
+    indirect=["finalized_open"],
+    ids=["synthetic", "actual"],
+)
+def test_close_presentation_wire_parity(
+    prepared, finalized_open, close_request, actual
+):
+    owner, _, _, _, scope, issuer = prepared
+    assert finalized_open is not None
+    closing = commit(GateJournal(owner), close_request)
+    suffix = "_actual" if actual else ""
+    with issuer.begin() as db:
+        row = db.execute(
+            text(f"""
+                SELECT * FROM public.mrml_present_empirical_close{suffix}
+                    (:intent, :account, :operator)
+            """),
+            {
+                "intent": closing.id,
+                "account": scope.account_id,
+                "operator": "fixture-operator",
+            },
+        ).one()
+        presentation = present_empirical_close(
+            db, scope, closing.id, "fixture-operator", actual=actual
+        )
+    assert row.canonical == closing.canonical_request
+    assert row.fingerprint == closing.fingerprint
+    assert row.policy_digest == SHA256
+    assert row.wire_digest == presentation.wire.digest
+    assert presentation.wire.method == "DELETE"
+
+
 def test_close_presentation_requires_native_backed_acceptance(prepared, close_request):
     owner, _, _, opening, scope, issuer = prepared
     issue(prepared)
