@@ -11,6 +11,40 @@ _ORIGINAL = "e51321b71a560724414884791164b24e05f1fe95e3cdd7f3d3a8913649ef53b5"
 _SUCCESSOR = "22f5e2ccd65f11b352e0691c225afe5cd9ae630337abe8e86fc47b5472ca502c"
 
 
+_NATIVE_WIRE = """concat(
+                '["IG","demo",', to_json(a.account_id)::text,
+                ',"DELETE","https://demo-api.ig.com/gateway/deal/positions/otc",',
+                '[["Accept","application/json"],["Content-Type","application/json"],',
+                '["VERSION","1"]],"',
+                encode(convert_to(concat(
+                    '{"dealId":', terms.deal, ',"direction":', terms.direction,
+                    ',"orderType":"MARKET","timeInForce":"FILL_OR_KILL","size":0.10}'
+                ), 'UTF8'), 'hex'), '"]'
+            )"""
+_VERSIONED_WIRE = """CASE WHEN prior.binding IS NOT NULL THEN (
+                SELECT w.wire FROM mrml_authority.empirical_close_wire(
+                    p.digest, a.account_id, prior.binding->>'deal',
+                    CASE prior.binding->>'side' WHEN 'BUY' THEN 'SELL'
+                        WHEN 'SELL' THEN 'BUY' END
+                ) w
+            ) END"""
+
+
+def _patch_presentations(*, upgrade: bool) -> None:
+    before, after = (
+        (_NATIVE_WIRE, _VERSIONED_WIRE) if upgrade else (_VERSIONED_WIRE, _NATIVE_WIRE)
+    )
+    connection = op.get_bind()
+    for suffix in ("", "_actual"):
+        signature = f"public.mrml_present_empirical_close{suffix}(uuid,text,text)"
+        definition: str = connection.exec_driver_sql(
+            "SELECT pg_get_functiondef(%s::regprocedure)", (signature,)
+        ).scalar_one()
+        if definition.count(before) != 1:
+            raise RuntimeError(f"Unexpected CLOSE presentation definition: {signature}")
+        connection.exec_driver_sql(definition.replace(before, after))
+
+
 def _replace_constraint(*, successor: bool) -> None:
     # The diagnostic branch and empirical identity checks reproduce 0022.
     digests = f"'{_ORIGINAL}', '{_SUCCESSOR}'" if successor else f"'{_ORIGINAL}'"
@@ -92,6 +126,18 @@ def upgrade() -> None:
                 mrml_authority.empirical_close_wire(text,text,text,text) FROM PUBLIC;
         """)
 
+        op.execute("""
+            DO $$ BEGIN
+                IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'mrml_admission_owner')
+                THEN
+                    GRANT EXECUTE ON FUNCTION
+                        mrml_authority.empirical_close_wire(text,text,text,text)
+                        TO mrml_admission_owner;
+                END IF;
+            END $$
+        """)
+        _patch_presentations(upgrade=True)
+
 
 def downgrade() -> None:
     if op.get_context().dialect.name != "postgresql":
@@ -104,5 +150,6 @@ def downgrade() -> None:
             END IF;
         END $$
     """)
+    _patch_presentations(upgrade=False)
     op.execute("DROP FUNCTION mrml_authority.empirical_close_wire(text,text,text,text)")
     _replace_constraint(successor=False)
