@@ -1,6 +1,20 @@
-# MRML Roadmap (v0.15, W4D-B3 recovery acceptance 2026-12-15)
+# MRML Roadmap (v0.16, actual demo experiment checkpoint 2026-12-15)
 
-> **Current acceptance (2026-12-15).** W4D-B3 incident recovered on
+> **Current experiment checkpoint (2026-12-15).** A fresh isolated 0039
+> deployment on the same IG demo account passed 33/33 consolidated checks.
+> Actual B3 OPEN succeeded: 0.10 EUR/USD Mini SELL, HTTP 200, independent
+> attribution and `expected` reconciliation with committed hold resolution.
+> The separately approved B4 full CLOSE returned HTTP 400, classified
+> `unknown`; independent reconciliation was unresolved, with no CLOSE read
+> records. The operator manually closed the position and reported a flat
+> demo account (+3.79 SEK realized). This is not native final flat acceptance.
+> Both experimental action slots are consumed; retain the unresolved CLOSE
+> hold and all evidence. Final disablement verification, evidence archival
+> and original-deployment restoration remain outstanding. **B3 demonstrated;
+> B4 and rc1 terminal acceptance outstanding.** See the
+> [actual demo experiment](audit/MRML_W4D_ACTUAL_DEMO_EXPERIMENT_20261215.md).
+>
+> **Original recovery acceptance (2026-12-15, before the experiment).** W4D-B3 incident recovered on
 > `komplett/mrml` at `0039_empirical_pretransport`; all three installations
 > at `634253826c2f44dc422a12eacfc7305aada5511b` (PR #73).
 > The 0038 actual OPEN stopped before committed preflight and broker mutation.
@@ -12,7 +26,7 @@
 > [recovery acceptance](audit/MRML_W4D_B3_RECOVERY_ACCEPTANCE_20261215.md)
 > and [corrective design](audit/MRML_W4D_B3_PRETRANSPORT.md).
 
-> **Earlier acceptance (2026-12-14).** W4A/W4B accepted on
+> **Historical acceptance (2026-12-14, before actual mutation).** W4A/W4B accepted on
 > `komplett/mrml` at `0037_empirical_actual_demo`, all three installed
 > applications at `6c673a14233d9924947c74c60300819b3648e7d2`.
 > W4C accepted: two actual read-only captures, all 16 HTTP exchanges
@@ -40,9 +54,10 @@ framework is a prerequisite. See the [rc1 lifecycle contract](architecture/MRML_
 ### Current position and scope reset
 
 W1–W3 implementation, W4A/W4B maintainer deployment and W4C read-only
-broker acceptance are complete. The remaining empirical gate is the actual
-B3/B4 lifecycle, not missing general platform foundations. Preserve the existing architecture and safety
-invariants. The cost of duplicated Python/SQL decoding, role provisioning,
+broker acceptance are complete. Actual B3 OPEN has now been independently
+reconciled in the isolated experiment. B4 returned HTTP 400; the remaining
+empirical gate is a complete actual lifecycle, not missing general platform
+foundations. Preserve the existing architecture and safety invariants. The cost of duplicated Python/SQL decoding, role provisioning,
 migrations and differential verification must not turn rc1 into an open-ended
 production assurance programme. Retain the protected authority boundary
 and F18 fix; replace exhaustive F34 representation equivalence with the
@@ -57,7 +72,7 @@ Do not start another general predicate-hardening phase.
 | W1 — Finish PR #65 | Native-backed atomic OPEN result, exact source-linked journal projection, successor transition and hold resolution; connected synthetic OPEN and bounded adversarial acceptance | Complete |
 | W2 — Connected CLOSE | Fresh exact attributed residual, separate approval/consumption, one-shot full CLOSE, independent final flat reconciliation; complete synthetic lifecycle and abnormal/uncertain refusal tests | Complete |
 | W3 — Actual demo adapter and minimal terminal workflow | Fixed demo transport and same-session safeguards, bounded mutation I/O, separate finalizer, minimal operator commands and abnormal runbook; offline review and CI | Complete |
-| W4 — Consolidated deployment and B3/B4 | W4A/W4B and W4C accepted; W4D-B3 terminal non-execution recovery accepted at 0039; fresh separately authorized successful actual lifecycle outstanding | In progress |
+| W4 — Consolidated deployment and B3/B4 | W4A/W4B/W4C and original B3 recovery accepted; isolated actual B3 demonstrated; B4 HTTP 400, unresolved hold, manual closure; complete actual lifecycle outstanding | In progress |
 | W5 — Package rc1 | Versioned artifacts, instructions/configuration, sanitized acceptance evidence and explicit limitations | Pending |
 
 W1 completed in merged PR #65 at `3db5d5ccc5229bfc60d2e3559f60cfafa165ff36`.
@@ -94,27 +109,34 @@ are accepted; no new execution authority was created. See the
 The historical exception is unconfirmed; the documented IG session
 contract discrepancy was reproduced offline and corrected.
 
-### Remaining work from the accepted W4D-B3 recovery checkpoint
+### Remaining work after the actual demo experiment
 
-| Checkpoint | Exit criterion | Focused effort |
+| Checkpoint | Exit criterion | Status |
 | --- | --- | --- |
-| W4D — Subsequent lifecycle feasibility and preparation | Verify a genuinely separate IG demo account and isolated deployment as the preferred route; preserve original spent scope and historical evidence. If infeasible, separately review minimum same-account continuation; no implicit renewal | Pending feasibility |
-| W4D — Actual B3/B4 lifecycle | Separately authorized exact OPEN then independently approved full CLOSE; native attribution and reconciliation, final independent flat evidence and terminal replay; disable execution after acceptance | 0.5–1 day after preparation |
-| W5 — rc1 packaging | Versioned artifacts, sanitized evidence, operational instructions and explicit limitations | 0.5–1 day |
+| W4D — Preserve and restore | Verify disabled execution; retain experimental journal, hold, markers, database/configuration/state backups and manual closure evidence; restore and verify original accepted deployment | Pending |
+| W4D — Bounded CLOSE diagnosis | Offline capture of actual DELETE wire/framing, compare IG contract and method-override convention, review error observability and reconciliation limitations; establish evidence for any minimal correction | Pending |
+| W4D — Complete actual B3/B4 lifecycle | Separately reviewed deployment/account route, fresh authorization, exact OPEN then independently approved full CLOSE, native final flat evidence and terminal replay | Blocked by CLOSE interoperability investigation and deployment feasibility |
+| W5 — rc1 packaging | Versioned artifacts, sanitized evidence, operational instructions and explicit limitations | Pending actual lifecycle acceptance |
 
-The earlier **1–2 focused days** estimate applies only to actual lifecycle
-acceptance and packaging after a suitable subsequent deployment is ready.
-Account availability and preparation effort are not yet established. Reuse
-existing observation and timing methodology. Prefer a genuinely separate
-demo account and isolated deployment, subject to verification; this is not
-an approved account cutover or a change to the single-account rc1 contract.
-The original recovery deployment remains disabled with its spent OPEN slot
-and retained markers. Do not reset the slot, alias the old account, or
-remove historical evidence. W4C and terminal recovery do not establish
-successful mutation timing or authorize B3/B4. Any subsequent actual action
-requires fresh independent authorization. An unresolved or abnormal attempt
-retains its hold; no retry, renewal or blind CLOSE. Do not reopen accepted
-infrastructure absent a concrete defect.
+The same-account fresh-installation experiment was explicitly accepted after
+only one demo account was found available. It is not a successor admission
+in the original journal or approval of general same-account multiplicity.
+Preserve both the original spent scope and the experimental consumed slots.
+The earlier 1–2 focused days estimate is not a current completion estimate:
+CLOSE diagnosis and subsequent experimental feasibility remain unresolved.
+Do not schedule another connected experiment merely to obtain an error body.
+
+The remaining investigation is concentrated on actual IG CLOSE REST
+interoperability and diagnostic evidence. The HTTP 400 rejection reason is
+unknown; neither a native DELETE-body defect nor a need for method override
+has been established. If a correction is later approved, bind the exact
+changed transport to the independently approved frozen wire, not an automatic
+fallback. No policy relaxation, general hardening programme, new migration
+or PR is authorized by this documentation checkpoint. A later change must
+be justified by concrete evidence and separately agreed. Keep the existing
+one-shot dispatch, independent approval and uncertainty containment.
+No retry, renewal, blind CLOSE or fabricated terminal result. Manual broker
+closure is not MRML terminal acceptance.
 
 Historical context: the December 8 deployed 0019 checkpoint and December 10
 scope-reset planning are retained in the dated audit records and Git history.
