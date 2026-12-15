@@ -788,7 +788,20 @@ class IGClient:
             or self._active_account_id != account_id
             or payload.get("accountId") != account_id
             or (confirm_client and payload.get("clientId") != self._client_id)
-            or (require_dealing and payload.get("dealingEnabled") is not True)
+            # GET /session v1 confirms identity. Entitlement belongs to
+            # the original v2 login. Reject any conflicting optional echo.
+            or (
+                confirm_client
+                and "dealingEnabled" in payload
+                and payload["dealingEnabled"] is not True
+            )
+            or (
+                require_dealing
+                and (
+                    session.dealing_enabled is not True
+                    or session.dealing_enabled_malformed
+                )
+            )
             or not isinstance(currency, str)
             or re.fullmatch(r"[A-Z]{3}", currency) is None
         ):

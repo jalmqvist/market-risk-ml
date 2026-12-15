@@ -767,6 +767,7 @@ def test_scoped_api_denials_and_backing_privileges(rehearsal):
                         "record_empirical_open_attribution",
                         "empirical_native_successor_predicate",
                         "finalize_empirical_open",
+                        "finalize_empirical_non_execution",
                         "read_empirical_open_finalization",
                         "lock_empirical_open_finalization_scope",
                         "archive_empirical_open_marker",

@@ -33,7 +33,13 @@ from mrml.data._ig_dispatch import (
     _freeze_request,
     _FrozenRequest,
 )
-from mrml.data.ig import IGClient, _native_wire_object, validate_deal_reference
+from mrml.data.ig import (
+    IGClient,
+    IGSessionError,
+    IGTransportError,
+    _native_wire_object,
+    validate_deal_reference,
+)
 from mrml.data.ig_empirical_policy import APPROVED
 from mrml.data.protected_acquisition import (
     AcquisitionRefused,
@@ -100,6 +106,17 @@ class _Continuity:
 
     def check(self) -> None:
         self.observe(datetime.now(UTC), monotonic())
+
+
+def _report_preflight_failure(attempt: UUID, phase: str, clock: _Continuity) -> None:
+    # The protected daemon disables all Python logging, including dependencies.
+    # Emit only worker-generated identifiers, constant phase labels and timing.
+    try:
+        remaining = int((float(clock.tick_before) - monotonic()) * 1000)
+        message = f"dispatch attempt={attempt} phase={phase} remaining_ms={remaining}\n"
+        os.write(2, message.encode("ascii"))
+    except OSError:
+        pass  # Diagnostics must not change the original refusal.
 
 
 class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
@@ -297,55 +314,82 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
                 verify_worker()
                 binding["marker_xid"] = self._phase(db, binding, "mark")
                 verify_worker()
-                self._commit_phase(db, "marker")
-            verify_worker()
+                try:
+                    self._commit_phase(db, "marker")
+                except Exception:
+                    if self._lane == "connected-demo-actual":
+                        _report_preflight_failure(attempt, "marker_commit", clock)
+                    raise
+            phase = "continuity"
+            try:
+                verify_worker()
 
-            # An additional authenticated session read independently confirms
-            # current broker identity and entitlement. Original flat inventory
-            # and market evidence keep their original, tighter deadlines.
-            preflight_started_wall, preflight_started_tick = (
-                datetime.now(UTC),
-                monotonic(),
-            )
-            transport.preflight_enabled = True
-            transport.read_before = float(clock.tick_before)
-            currency = client._check_execution_session(
-                self._config.account_id,
-                live,
-                confirm_client=True,
-                require_dealing=True,
-            )
-            preflight = transport.reads[-1]
-            clock.observe(preflight_started_wall, preflight_started_tick)
-            clock.observe(preflight.timing.started_at, preflight.timing.started_tick)
-            clock.observe(preflight.timing.received_at, preflight.timing.received_tick)
-            verify_worker()
-            if currency != "SEK" or (
-                preflight.kind != "preflight"
-                or monotonic() - preflight_started_tick
-                >= APPROVED.timing.request.total_seconds()
-                or datetime.now(UTC) - preflight_started_wall >= APPROVED.timing.request
-            ):
-                raise AcquisitionRefused(
-                    "Empirical immediate session preflight refused"
+                # An additional authenticated session read independently confirms
+                # current broker identity. Original flat inventory
+                # and market evidence keep their original, tighter deadlines.
+                preflight_started_wall, preflight_started_tick = (
+                    datetime.now(UTC),
+                    monotonic(),
                 )
-            with self._transaction() as db:
-                self._phase(
-                    db,
-                    binding,
-                    "preflight",
-                    [
-                        json.loads(canonical(preflight))
-                        | {
-                            "session": str(live.generation),
-                            "account": self._config.account_id,
-                            "currency": currency,
-                            "dealing_enabled": True,
-                        }
-                    ],
+                transport.preflight_enabled = True
+                transport.read_before = float(clock.tick_before)
+                phase = "session"
+                currency = client._check_execution_session(
+                    self._config.account_id,
+                    live,
+                    confirm_client=True,
+                    require_dealing=True,
+                )
+                phase = "timing"
+                preflight = transport.reads[-1]
+                clock.observe(preflight_started_wall, preflight_started_tick)
+                clock.observe(
+                    preflight.timing.started_at, preflight.timing.started_tick
+                )
+                clock.observe(
+                    preflight.timing.received_at, preflight.timing.received_tick
                 )
                 verify_worker()
-                self._commit_phase(db, "preflight")
+                if currency != "SEK" or (
+                    preflight.kind != "preflight"
+                    or monotonic() - preflight_started_tick
+                    >= APPROVED.timing.request.total_seconds()
+                    or datetime.now(UTC) - preflight_started_wall
+                    >= APPROVED.timing.request
+                ):
+                    raise AcquisitionRefused(
+                        "Empirical immediate session preflight refused"
+                    )
+                phase = "preflight_sql"
+                with self._transaction() as db:
+                    self._phase(
+                        db,
+                        binding,
+                        "preflight",
+                        [
+                            json.loads(canonical(preflight))
+                            | {
+                                "session": str(live.generation),
+                                "account": self._config.account_id,
+                                "currency": currency,
+                                "dealing_enabled": live.dealing_enabled,
+                                "entitlement_source": "login_v2",
+                                "identity_source": "session_v1",
+                            }
+                        ],
+                    )
+                    phase = "continuity"
+                    verify_worker()
+                    phase = "preflight_commit"
+                    self._commit_phase(db, "preflight")
+            except Exception as error:
+                if isinstance(error, IGTransportError):
+                    phase = "transport"
+                elif isinstance(error, IGSessionError):
+                    phase = "session_validation"
+                if self._lane == "connected-demo-actual":
+                    _report_preflight_failure(attempt, phase, clock)
+                raise
             with (
                 _locked_marker(ownership) as (owner, check_owner),
                 self._transaction() as db,

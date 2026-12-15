@@ -312,7 +312,7 @@ def database_checks(
     if not consolidated and correct_revision != [(_REVISION,)]:
         return {"database_revision_0019": False}
     checks = (
-        {"database_revision_0038": True, **_consolidated_roles(db)}
+        {"database_revision_0039": True, **_consolidated_roles(db)}
         if consolidated
         else {"database_revision_0019": True, **role_checks(db, deployed=deployed)}
     )
@@ -377,6 +377,11 @@ def database_checks(
                         WHERE r.scope_id = h.scope_id AND r.hold_id = h.id
                           AND mrml_authority.empirical_open_gate_replay(
                             r.claim_id, r.transition_id) IS NOT NULL)
+                      OR EXISTS (SELECT FROM mrml_authority.empirical_non_execution n
+                        JOIN mrml_authority.dispatch_attempts a ON a.id = n.attempt_id
+                        WHERE a.scope_id = h.scope_id AND n.hold_id = h.id
+                          AND a.admission_hold_id = h.id
+                          AND n.source_digest = a.evidence_digest)
                       OR EXISTS (SELECT FROM mrml_authority.empirical_close_results r
                         WHERE r.scope_id = h.scope_id AND r.hold_id = h.id
                           AND mrml_authority.empirical_close_gate_replay(
