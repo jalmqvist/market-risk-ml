@@ -1,15 +1,23 @@
 """Offline checks for the native deadline-aware transfer boundary."""
 
+import hashlib
+import json
 from dataclasses import replace
 from time import monotonic
+from uuid import UUID
 
 import pycurl
 import pytest
 
 from mrml.broker.evidence import Scope
 from mrml.data import _ig_demo_http
+from mrml.data import _protected_acquisition_diagnostics as diagnostics
+from mrml.data._empirical_actual_demo import ProtectedActualDemoWorker
+from mrml.data._empirical_open_reconciliation import (
+    ProtectedSyntheticEmpiricalOpenReads,
+)
 from mrml.data._ig_demo_http import _DemoHTTP
-from mrml.data._ig_dispatch import _FrozenRequest
+from mrml.data._ig_dispatch import _FixtureReply, _FrozenRequest
 from mrml.data.ig import DEMO_GATEWAY
 
 _CREDENTIALS = {
@@ -104,3 +112,167 @@ def test_native_transport_refuses_synchronous_dns(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="asynchronous DNS"):
         _DemoHTTP()
+
+
+def _journal_message(monkeypatch, body, *, status=400, operation="CLOSE"):
+    messages = []
+
+    class Journal:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def sendto(self, message, flags, address):
+            assert flags == diagnostics.socket.MSG_DONTWAIT
+            assert address == "/run/systemd/journal/socket"
+            messages.append(message.decode("ascii"))
+
+    monkeypatch.setattr(diagnostics.socket, "socket", lambda *_: Journal())
+    attempt = UUID("a7a5e3d4-85a3-4f4b-94b6-06e26d010d19")
+    diagnostics.report_mutation_http_error(attempt, operation, status, body)
+    return messages
+
+
+@pytest.mark.parametrize("operation", ["OPEN", "CLOSE"])
+def test_http_error_diagnostic_contains_validated_code_and_exact_digest(
+    monkeypatch, operation
+):
+    body = json.dumps(
+        {
+            "errorCode": "error.position.not-found",
+            "CST": "synthetic-cst",
+            "X-SECURITY-TOKEN": "synthetic-token",
+            "apiKey": "synthetic-api-key",
+        }
+    ).encode()
+
+    (message,) = _journal_message(monkeypatch, body, operation=operation)
+
+    assert "MESSAGE=ig_mutation_http_error version=1" in message
+    assert "attempt_id=a7a5e3d4-85a3-4f4b-94b6-06e26d010d19" in message
+    assert f"operation={operation} http_status=400" in message
+    assert "error_code=error.position.not-found" in message
+    assert f"response_sha256={hashlib.sha256(body).hexdigest()}" in message
+    assert all(
+        secret not in message
+        for secret in ("synthetic-cst", "synthetic-token", "synthetic-api-key")
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"not-json",
+        b'{"status":"error"}',
+        b"[]",
+        b'{"errorCode":"first","errorCode":"second"}',
+        b'{"errorCode":4}',
+        b'{"errorCode":"bad\\nMESSAGE=forged"}',
+        b'{"errorCode":"bad\\u0000code"}',
+        b'{"errorCode":"bad value"}',
+        b'{"errorCode":"synthetic-secret-token"}',
+        b'{"errorCode":"' + b"x" * 129 + b'"}',
+        b'{"errorCode":"bad","nested":{"x":1,"x":2}}',
+        b'{"errorCode":"bad"}\xff',
+        b'{"errorCode":' + b" " * 8192 + b'"error.code"}',
+    ],
+)
+def test_http_error_diagnostic_rejects_untrusted_error_codes(monkeypatch, body):
+    (message,) = _journal_message(monkeypatch, body)
+
+    assert "error_code=null" in message
+    assert body.decode("latin-1") not in message
+
+
+def test_http_error_diagnostic_bounds_parsing_and_never_logs_other_fields(monkeypatch):
+    prefix = b'{"errorCode":"error.valid"}'
+    body = prefix + b" " * (8193 - len(prefix))
+
+    (message,) = _journal_message(monkeypatch, body)
+
+    assert "error_code=null" in message
+    assert f"response_sha256={hashlib.sha256(body).hexdigest()}" in message
+
+
+def test_http_error_diagnostic_survives_extraction_failure(monkeypatch):
+    def fail(_):
+        raise RuntimeError("sensitive synthetic error")
+
+    monkeypatch.setattr(diagnostics, "_ig_error_code", fail)
+    (message,) = _journal_message(monkeypatch, b'{"errorCode":"error.valid"}')
+
+    assert "error_code=null" in message
+    assert "sensitive synthetic error" not in message
+
+
+def test_success_response_and_transport_without_response_emit_no_http_event(
+    monkeypatch,
+):
+    assert _journal_message(monkeypatch, b'{"errorCode":"ignored"}', status=200) == []
+
+
+@pytest.mark.parametrize(
+    ("method", "operation"),
+    [("POST", "OPEN"), ("DELETE", "CLOSE")],
+)
+def test_actual_worker_emits_after_dispatch_hook_without_affecting_it(
+    monkeypatch, method, operation
+):
+    worker = object.__new__(ProtectedActualDemoWorker)
+    body = b'{"errorCode":"error.position.rejected"}'
+    worker._mutation_response = (method, _FixtureReply(400, body))
+    attempt = UUID("a7a5e3d4-85a3-4f4b-94b6-06e26d010d19")
+    emitted = []
+    monkeypatch.setattr(
+        diagnostics,
+        "report_mutation_http_error",
+        lambda *args: emitted.append(args),
+    )
+    reconciled = []
+    monkeypatch.setattr(
+        ProtectedSyntheticEmpiricalOpenReads,
+        "_after_dispatch",
+        lambda *args: reconciled.append(args[1:]),
+    )
+
+    worker._after_dispatch(attempt, UUID(int=1), None)
+
+    assert reconciled == [(attempt, UUID(int=1), None)]
+    assert emitted == [(attempt, operation, 400, body)]
+    assert worker._mutation_response is None
+
+
+def test_actual_worker_suppresses_diagnostic_emission_failure(monkeypatch):
+    worker = object.__new__(ProtectedActualDemoWorker)
+    worker._mutation_response = ("DELETE", _FixtureReply(400, b"{}"))
+
+    def fail(*_):
+        raise RuntimeError("synthetic log failure")
+
+    monkeypatch.setattr(diagnostics, "report_mutation_http_error", fail)
+    monkeypatch.setattr(
+        ProtectedSyntheticEmpiricalOpenReads, "_after_dispatch", lambda *_: None
+    )
+
+    worker._after_dispatch(UUID(int=1), UUID(int=2), None)
+
+    assert worker._mutation_response is None
+
+
+def test_actual_worker_preserves_reconciliation_failure(monkeypatch):
+    worker = object.__new__(ProtectedActualDemoWorker)
+    worker._mutation_response = ("DELETE", _FixtureReply(400, b"{}"))
+    emitted = []
+
+    def fail(*_):
+        raise ValueError("synthetic reconciliation failure")
+
+    monkeypatch.setattr(ProtectedSyntheticEmpiricalOpenReads, "_after_dispatch", fail)
+    monkeypatch.setattr(
+        diagnostics, "report_mutation_http_error", lambda *args: emitted.append(args)
+    )
+    with pytest.raises(ValueError, match="synthetic reconciliation failure"):
+        worker._after_dispatch(UUID(int=1), UUID(int=2), None)
+    assert len(emitted) == 1

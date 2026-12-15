@@ -3,9 +3,11 @@
 from decimal import Decimal
 from time import monotonic
 from typing import cast
+from uuid import UUID
 
 from requests import Session
 
+from mrml.data import _protected_acquisition_diagnostics as diagnostics
 from mrml.data._empirical_open_capture import _ReadOnlySyntheticSession
 from mrml.data._empirical_open_dispatch import _Continuity
 from mrml.data._empirical_open_reconciliation import (
@@ -27,6 +29,7 @@ class ProtectedActualDemoWorker(ProtectedSyntheticEmpiricalOpenReads):
 
     def __init__(self, config: ProtectedAcquisitionConfig) -> None:
         self._http = _DemoHTTP()
+        self._mutation_response: tuple[str, _FixtureReply] | None = None
         super().__init__(config, self._http, None)
 
     def _client(self) -> IGClient:
@@ -55,6 +58,26 @@ class ProtectedActualDemoWorker(ProtectedSyntheticEmpiricalOpenReads):
         before = float(min(clock.tick_before, Decimal(str(clock.tick)) + wall_left))
         if monotonic() >= before:
             raise AcquisitionRefused("Original demo send deadline elapsed")
-        return self._http._mutate(
+        reply = self._http._mutate(
             wire, {"X-IG-API-KEY": self._config.api_key, **client._tokens}, before
         )
+        self._mutation_response = (
+            (wire.method, reply) if isinstance(reply, _FixtureReply) else None
+        )
+        return reply
+
+    def _after_dispatch(self, attempt: UUID, principal: UUID, client: IGClient) -> None:
+        try:
+            super()._after_dispatch(attempt, principal, client)
+        finally:
+            response, self._mutation_response = self._mutation_response, None
+            if response is not None:
+                method, reply = response
+                operation = {"POST": "OPEN", "DELETE": "CLOSE"}.get(method)
+                if operation is not None and reply.status != 200:
+                    try:
+                        diagnostics.report_mutation_http_error(
+                            attempt, operation, reply.status, reply.body
+                        )
+                    except Exception:
+                        pass

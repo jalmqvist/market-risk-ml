@@ -114,7 +114,7 @@ contract discrepancy was reproduced offline and corrected.
 | Checkpoint | Exit criterion | Status |
 | --- | --- | --- |
 | W4D — Preserve and restore | Verify disabled execution; retain experimental journal, hold, markers, database/configuration/state backups and manual closure evidence; restore and verify original accepted deployment | Pending |
-| W4D — Bounded CLOSE diagnosis | Offline capture of actual DELETE wire/framing, compare IG contract and method-override convention, review error observability and reconciliation limitations; establish evidence for any minimal correction | Pending |
+| W4D — Bounded CLOSE diagnosis | D1 confirmed that installed PycURL/libcurl transmit the exact native DELETE JSON body; add bounded, sanitized HTTP error diagnostics while retaining native DELETE. The historical HTTP 400 cause remains unidentified. | Diagnostics-only correction B4.1; no transport conclusion |
 | W4D — Complete actual B3/B4 lifecycle | Separately reviewed deployment/account route, fresh authorization, exact OPEN then independently approved full CLOSE, native final flat evidence and terminal replay | Blocked by CLOSE interoperability investigation and deployment feasibility |
 | W5 — rc1 packaging | Versioned artifacts, sanitized evidence, operational instructions and explicit limitations | Pending actual lifecycle acceptance |
 
@@ -137,6 +137,12 @@ be justified by concrete evidence and separately agreed. Keep the existing
 one-shot dispatch, independent approval and uncertainty containment.
 No retry, renewal, blind CLOSE or fabricated terminal result. Manual broker
 closure is not MRML terminal acceptance.
+
+W4D-B4.1 is a narrowly scoped diagnostics-only correction. It reports a
+sanitized IG error code, when conservatively available, after the existing
+HTTP outcome is durably recorded. It does not identify the historical CLOSE
+rejection or change the blocked B4/rc1 acceptance gates. See the
+[B4.1 implementation record](audit/MRML_W4D_B4_1_IG_MUTATION_ERROR_DIAGNOSTICS_20261215.md).
 
 Historical context: the December 8 deployed 0019 checkpoint and December 10
 scope-reset planning are retained in the dated audit records and Git history.
