@@ -86,7 +86,10 @@ def _freeze_request(
     fingerprint: str,
     *,
     predecessor: Position | None = None,
+    policy_version: str = "0.1.0",
 ) -> _FrozenRequest:
+    if policy_version not in ("0.1.0", "0.1.1"):
+        raise DispatchRefused("Unsupported empirical wire policy")
     if (
         scope != Scope("IG", "demo", configured_account)
         or not configured_account.strip()
@@ -156,20 +159,23 @@ def _freeze_request(
             not in {("BUY", "SELL"), ("SELL", "BUY")}
         ):
             raise DispatchRefused("Exact attributed full CLOSE required")
-        method, api_version = "DELETE", "1"
+        method, api_version = ("DELETE" if policy_version == "0.1.0" else "POST"), "1"
         fields["dealId"] = predecessor.deal_id
     # The sole fractional JSON number is fixed to the reviewed candidate scale.
     fields_json = json.dumps(fields, sort_keys=True, separators=(",", ":"))
     body = (fields_json[:-1] + ',"size":0.10}').encode("ascii")
+    headers: tuple[tuple[str, str], ...] = (
+        ("Accept", "application/json"),
+        ("Content-Type", "application/json"),
+        ("VERSION", api_version),
+    )
+    if request.operation == "CLOSE" and policy_version == "0.1.1":
+        headers += (("_method", "DELETE"),)
     return _FrozenRequest(
         scope,
         method,
         DEMO_GATEWAY + _PATH,
-        (
-            ("Accept", "application/json"),
-            ("Content-Type", "application/json"),
-            ("VERSION", api_version),
-        ),
+        headers,
         body,
         fingerprint,
         reference,

@@ -80,6 +80,54 @@ def test_deterministic_candidate_open_and_close():
         assert replace(opening, **changes).digest != opening.digest
 
 
+def test_versioned_close_wire_preserves_body_and_binds_transport():
+    canonical = _json(_canonical(CLOSE))
+    fingerprint = hashlib.sha256(canonical.encode()).hexdigest()
+    old = freeze(CLOSE, predecessor=POSITION)
+    new = dispatch._freeze_request(
+        SCOPE,
+        SCOPE.account_id,
+        canonical,
+        fingerprint,
+        predecessor=POSITION,
+        policy_version="0.1.1",
+    )
+    assert (old.method, old.headers[-1]) == ("DELETE", ("VERSION", "1"))
+    assert (new.method, new.headers[-2:]) == (
+        "POST",
+        (("VERSION", "1"), ("_method", "DELETE")),
+    )
+    assert new.body == old.body
+    assert old.digest == (
+        "acfa54d470c09f9876487f0388c82d6504ad6d3c588c470b1205e987c86f545a"
+    )
+    assert new.digest == (
+        "905866e0f3c477ecb702d59f5d7a420d87a8d9df5f05f2c306f9cc6d0b650afb"
+    )
+    assert new.digest != old.digest
+    assert replace(new, headers=new.headers[:-1]).digest != new.digest
+    assert (
+        replace(new, headers=new.headers[:-1] + (("_method", "PATCH"),)).digest
+        != new.digest
+    )
+    assert dispatch._freeze_request(
+        SCOPE,
+        SCOPE.account_id,
+        _json(_canonical(OPEN)),
+        hashlib.sha256(_json(_canonical(OPEN)).encode()).hexdigest(),
+        policy_version="0.1.1",
+    ) == freeze(OPEN)
+    with pytest.raises(dispatch.DispatchRefused):
+        dispatch._freeze_request(
+            SCOPE,
+            SCOPE.account_id,
+            canonical,
+            fingerprint,
+            predecessor=POSITION,
+            policy_version="0.1.2",
+        )
+
+
 @pytest.mark.parametrize(
     "changes",
     [

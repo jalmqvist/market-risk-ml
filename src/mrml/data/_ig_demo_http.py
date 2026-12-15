@@ -85,18 +85,20 @@ class _DemoHTTP:
     def _mutate(
         self, wire: _FrozenRequest, credentials: Mapping[str, str], send_before: float
     ) -> _FixtureReply | str:
-        version = dict(wire.headers).get("VERSION")
+        common = (
+            ("Accept", "application/json"),
+            ("Content-Type", "application/json"),
+        )
+        contracts = {
+            ("POST", common + (("VERSION", "2"),)),
+            ("DELETE", common + (("VERSION", "1"),)),
+            ("POST", common + (("VERSION", "1"), ("_method", "DELETE"))),
+        }
         if (
             wire.url != _POSITION_URL
             or wire.scope.provider != "IG"
             or wire.scope.environment != "demo"
-            or (wire.method, version) not in {("POST", "2"), ("DELETE", "1")}
-            or wire.headers
-            != (
-                ("Accept", "application/json"),
-                ("Content-Type", "application/json"),
-                ("VERSION", version),
-            )
+            or (wire.method, wire.headers) not in contracts
             or set(credentials) != {"X-IG-API-KEY", "CST", "X-SECURITY-TOKEN"}
         ):
             raise ValueError("Exact reviewed demo mutation required")
