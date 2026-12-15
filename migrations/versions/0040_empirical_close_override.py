@@ -45,6 +45,52 @@ def _replace_constraint(*, successor: bool) -> None:
 def upgrade() -> None:
     if op.get_context().dialect.name == "postgresql":
         _replace_constraint(successor=True)
+        op.execute(f"""
+            CREATE FUNCTION mrml_authority.empirical_close_wire(
+                policy_digest text, account text, deal text, direction text
+            ) RETURNS TABLE (wire text, wire_digest text)
+            LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+            DECLARE body text; physical_method text; override_header text;
+            BEGIN
+                IF policy_digest IS NULL OR account IS NULL OR deal IS NULL
+                    OR direction IS NULL
+                    OR account COLLATE "C" !~ '^[A-Za-z0-9_-]+$'
+                    OR deal COLLATE "C" !~ '^[A-Za-z0-9]{{1,30}}$'
+                    OR direction NOT IN ('BUY', 'SELL') THEN
+                    RAISE EXCEPTION 'Invalid empirical CLOSE wire input'
+                        USING ERRCODE = '22023';
+                END IF;
+                IF policy_digest = '{_ORIGINAL}' THEN
+                    physical_method := 'DELETE'; override_header := '';
+                ELSIF policy_digest = '{_SUCCESSOR}' THEN
+                    physical_method := 'POST';
+                    override_header := ',["_method","DELETE"]';
+                ELSE
+                    RAISE EXCEPTION 'Unrecognized empirical policy digest'
+                        USING ERRCODE = '22023';
+                END IF;
+                body := concat(
+                    '{{"dealId":', to_json(deal)::text,
+                    ',"direction":', to_json(direction)::text,
+                    ',"orderType":"MARKET","timeInForce":"FILL_OR_KILL",',
+                    '"size"', ':', '0.10}}'
+                );
+                wire := concat(
+                    '["IG","demo",', to_json(account)::text, ',',
+                    to_json(physical_method)::text,
+                    ',"https://demo-api.ig.com/gateway/deal/positions/otc",',
+                    '[["Accept","application/json"],',
+                    '["Content-Type","application/json"],["VERSION","1"]',
+                    override_header, '],"',
+                    encode(convert_to(body, 'UTF8'), 'hex'), '"]'
+                );
+                wire_digest := mrml_authority.acquisition_digest(wire);
+                RETURN NEXT;
+            END;
+            $$;
+            REVOKE ALL ON FUNCTION
+                mrml_authority.empirical_close_wire(text,text,text,text) FROM PUBLIC;
+        """)
 
 
 def downgrade() -> None:
@@ -58,4 +104,5 @@ def downgrade() -> None:
             END IF;
         END $$
     """)
+    op.execute("DROP FUNCTION mrml_authority.empirical_close_wire(text,text,text,text)")
     _replace_constraint(successor=False)
