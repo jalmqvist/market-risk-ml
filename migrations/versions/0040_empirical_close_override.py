@@ -10,6 +10,40 @@ _CONSTRAINT = "mini_policy_definitions_reviewed_contract"
 _ORIGINAL = "e51321b71a560724414884791164b24e05f1fe95e3cdd7f3d3a8913649ef53b5"
 _SUCCESSOR = "22f5e2ccd65f11b352e0691c225afe5cd9ae630337abe8e86fc47b5472ca502c"
 
+_PREDICATE = "mrml_acquisition_api.empirical_native_successor_predicate(uuid,uuid,text)"
+_OLD_POLICY_CHECK = f"""opening->'action'->>'policy_sha256' IS DISTINCT FROM
+                    '{_ORIGINAL}'"""
+_POLICY_MATCH = f"""coalesce(
+                    source->>'policy_digest' IN ('{_ORIGINAL}', '{_SUCCESSOR}')
+                    AND opening->'action'->>'policy_sha256' = source->>'policy_digest'
+                    AND opening->>'policy_id' = source->>'policy'
+                    AND opening->'action'->>'authorization' = source->>'authorization'
+                    AND mrml_authority.acquisition_digest(opening->>'policy_canonical')
+                        = source->>'policy_digest'
+                    AND CASE WHEN pg_input_is_valid(
+                        opening->>'policy_approved_at', 'timestamp with time zone'
+                    ) AND pg_input_is_valid(
+                        source->>'policy_approved_at', 'timestamp with time zone'
+                    ) THEN (opening->>'policy_approved_at')::timestamptz =
+                        (source->>'policy_approved_at')::timestamptz
+                    ELSE false END, false)"""
+_NEW_POLICY_CHECK = "NOT " + _POLICY_MATCH
+
+
+def _patch_policy_predicate(*, upgrade: bool) -> None:
+    before, after = (
+        (_OLD_POLICY_CHECK, _NEW_POLICY_CHECK)
+        if upgrade
+        else (_NEW_POLICY_CHECK, _OLD_POLICY_CHECK)
+    )
+    connection = op.get_bind()
+    definition: str = connection.exec_driver_sql(
+        "SELECT pg_get_functiondef(%s::regprocedure)", (_PREDICATE,)
+    ).scalar_one()
+    if definition.count(before) != 1:
+        raise RuntimeError("Unexpected native successor policy definition")
+    connection.exec_driver_sql(definition.replace(before, after))
+
 
 _NATIVE_WIRE = """concat(
                 '["IG","demo",', to_json(a.account_id)::text,
@@ -137,6 +171,7 @@ def upgrade() -> None:
             END $$
         """)
         _patch_presentations(upgrade=True)
+        _patch_policy_predicate(upgrade=True)
 
 
 def downgrade() -> None:
@@ -150,6 +185,7 @@ def downgrade() -> None:
             END IF;
         END $$
     """)
+    _patch_policy_predicate(upgrade=False)
     _patch_presentations(upgrade=False)
     op.execute("DROP FUNCTION mrml_authority.empirical_close_wire(text,text,text,text)")
     _replace_constraint(successor=False)
