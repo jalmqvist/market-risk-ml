@@ -1,5 +1,6 @@
 """Protected issuer and broker-read boundary for the empirical OPEN lane."""
 
+import hashlib
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -54,6 +55,7 @@ from mrml.broker.protected_reconciliation import (
     ProtectedOpenReconciliation,
     ReconciliationRefused,
 )
+from mrml.data import _empirical_actual_demo as actual_demo
 from mrml.data import _empirical_open_capture as empirical
 from mrml.data import _empirical_open_dispatch as dispatch
 from mrml.data import _empirical_open_reconciliation as reconciliation
@@ -4192,6 +4194,12 @@ def test_actual_demo_dispatch_failure_stays_held(prepared, peer, monkeypatch, fa
     )
     reply = "lost_response" if failure == "interrupted" else _FixtureReply(200, b"{}")
     fixture = SyntheticOpenFixture(reply, [])
+    diagnostics = []
+    monkeypatch.setattr(
+        actual_demo.diagnostics,
+        "report_mutation_http_error",
+        lambda *args: diagnostics.append(args),
+    )
     worker = _actual_http_worker(
         monkeypatch, config, broker, fixture, presentation.wire
     )
@@ -4231,6 +4239,80 @@ def test_actual_demo_dispatch_failure_stays_held(prepared, peer, monkeypatch, fa
     with pytest.raises(AcquisitionWriteUnconfirmed):
         ProtectedActualDemoWorker(config)._admit(opening.id, peer)
     assert fixture.calls == ([] if failure == "expired" else [presentation.wire])
+    assert diagnostics == []
+
+
+@pytest.mark.parametrize("diagnostic_failure", [False, True])
+def test_actual_demo_http_error_stays_unknown_and_reports_after_commit(
+    prepared, peer, monkeypatch, diagnostic_failure
+):
+    owner, _, config, opening, _, issuer = prepared
+    with issuer.begin() as conn:
+        presentation = present_empirical_open(
+            conn,
+            Scope("IG", "demo", config.account_id),
+            opening.id,
+            "fixture-operator",
+            actual=True,
+        )
+        issue_empirical_open(
+            conn, presentation, presentation.started_at + timedelta(seconds=90)
+        )
+    _enable_actual_fixture(owner, presentation.scope_id)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses,
+        [
+            Stream({**SESSION_INFO, "dealingEnabled": True}),
+            RequestException("Synthetic reconciliation failure"),
+        ],
+    )
+    body = (
+        b'{"errorCode":"error.position.rejected",'
+        b'"CST":"synthetic-cst","X-SECURITY-TOKEN":"synthetic-token"}'
+    )
+    fixture = SyntheticOpenFixture(_FixtureReply(400, body), [])
+    observed = []
+
+    def report(attempt, operation, status, response):
+        with owner.connect() as conn:
+            row = conn.execute(
+                text("""
+                SELECT o.outcome, o.response_status, o.response_sha256,
+                    mrml_authority.native_hold_state(a.admission_hold_id)
+                FROM mrml_authority.dispatch_attempts a
+                JOIN mrml_authority.empirical_dispatch_outcomes o
+                    ON o.attempt_id = a.id
+                WHERE a.id = :attempt
+            """),
+                {"attempt": attempt},
+            ).one()
+        observed.append((attempt, operation, status, response, row))
+        if diagnostic_failure:
+            raise RuntimeError("Synthetic diagnostic emission failure")
+
+    monkeypatch.setattr(actual_demo.diagnostics, "report_mutation_http_error", report)
+    worker = _actual_http_worker(
+        monkeypatch, config, broker, fixture, presentation.wire
+    )
+    with pytest.raises(AcquisitionRefused):
+        worker._admit(opening.id, peer)
+
+    assert len(observed) == 1
+    _, operation, status, response, row = observed[0]
+    assert (operation, status, response) == ("OPEN", 400, body)
+    assert row == ("unknown", 400, hashlib.sha256(body).hexdigest(), "pending")
+    assert fixture.calls == [presentation.wire]
+    with owner.connect() as conn:
+        assert conn.execute(
+            text("""
+            SELECT o.outcome,
+                mrml_authority.native_hold_state(a.admission_hold_id)
+            FROM mrml_authority.dispatch_attempts a
+            JOIN mrml_authority.empirical_dispatch_outcomes o
+                ON o.attempt_id = a.id
+        """)
+        ).one() == ("unknown", "pending")
 
 
 def test_actual_demo_refuses_synthetic_approval(prepared, peer, monkeypatch):

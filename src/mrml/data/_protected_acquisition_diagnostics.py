@@ -1,11 +1,15 @@
 """Fixed, best-effort journal events for authorized diagnostic acquisitions."""
 
+import hashlib
+import json
+import re
 import socket
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
+from uuid import UUID
 
 import psycopg
 from requests.exceptions import RequestException
@@ -17,6 +21,8 @@ from mrml.data.ig import (
     IGMalformedResponse,
     IGSessionError,
     IGTransportError,
+    _native_wire_constant,
+    _native_wire_object,
 )
 from mrml.data.protected_acquisition import (
     AcquisitionRefused,
@@ -57,6 +63,10 @@ class Failure(StrEnum):
     IO_ERROR = "io_error"
     UNCONFIRMED = "unconfirmed"
     UNEXPECTED = "unexpected"
+
+
+_ERROR_BODY_PARSE_LIMIT = 8192
+_ERROR_CODE = re.compile(r"error\.[A-Za-z0-9][A-Za-z0-9._-]{0,121}", re.ASCII)
 
 
 class ClockRegression(AcquisitionRefused):
@@ -115,6 +125,56 @@ def report(stage: Stage, failure: Failure) -> None:
     # journal must never block the worker, change the response, or log an error.
     with suppress(Exception):
         _journal(stage, failure)
+
+
+def _ig_error_code(body: bytes) -> str | None:
+    if type(body) is not bytes or len(body) > _ERROR_BODY_PARSE_LIMIT:
+        return None
+    try:
+        value = json.loads(
+            body.decode("utf-8"),
+            object_pairs_hook=_native_wire_object,
+            parse_constant=_native_wire_constant,
+        )
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    if type(value) is not dict or type(value.get("errorCode")) is not str:
+        return None
+    code = value["errorCode"]
+    return code if _ERROR_CODE.fullmatch(code) else None
+
+
+def report_mutation_http_error(
+    attempt: UUID, operation: str, status: int, body: bytes
+) -> None:
+    """Best-effort sanitized response detail; never an execution classification."""
+    with suppress(Exception):
+        if (
+            type(attempt) is not UUID
+            or operation not in {"OPEN", "CLOSE"}
+            or type(status) is not int
+            or not 100 <= status <= 599
+            or status == 200
+            or type(body) is not bytes
+        ):
+            return
+        try:
+            error_code = _ig_error_code(body)
+        except Exception:
+            error_code = None
+        digest = hashlib.sha256(body).hexdigest()
+        message = (
+            "MESSAGE=ig_mutation_http_error version=1 "
+            f"attempt_id={attempt} operation={operation} http_status={status} "
+            f"error_code={error_code or 'null'} response_sha256={digest}\n"
+            "PRIORITY=4\n"
+        )
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as journal:
+            journal.sendto(
+                message.encode("ascii"),
+                socket.MSG_DONTWAIT,
+                "/run/systemd/journal/socket",
+            )
 
 
 @dataclass
