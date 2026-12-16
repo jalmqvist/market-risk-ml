@@ -44,7 +44,7 @@ from mrml.data._protected_service_inventory import (
     RECONCILIATION_ROLE,
     catalog_checks,
 )
-from mrml.data.ig_empirical_policy import CANONICAL, SHA256
+from mrml.data.ig_empirical_policy import SUCCESSOR_CANONICAL, SUCCESSOR_SHA256
 
 _REVISION = "0019_protected_recovery"
 
@@ -215,7 +215,12 @@ def _empirical_policy_matches(db: psycopg.Connection, config: ServiceConfig) -> 
         JOIN mrml_authority.mini_policy_definitions d ON d.id = p.policy_id
         WHERE p.retired_at IS NULL
     """).fetchall() == [
-        (config.scope, "ig-demo-sek-eurusd-mini-rc1", SHA256, CANONICAL)
+        (
+            config.scope,
+            "ig-demo-sek-eurusd-mini-rc1",
+            SUCCESSOR_SHA256,
+            SUCCESSOR_CANONICAL,
+        )
     ]
 
 
@@ -312,7 +317,7 @@ def database_checks(
     if not consolidated and correct_revision != [(_REVISION,)]:
         return {"database_revision_0019": False}
     checks = (
-        {"database_revision_0039": True, **_consolidated_roles(db)}
+        {"database_revision_0040": True, **_consolidated_roles(db)}
         if consolidated
         else {"database_revision_0019": True, **role_checks(db, deployed=deployed)}
     )

@@ -4750,17 +4750,29 @@ def test_historical_actual_send_refused_after_0040_upgrade(
     )
     phase = worker._phase
     upgraded = []
+    refused = []
 
     def upgrade_before_send(db, binding, stage, payload=None):
         if stage == "send":
             command.upgrade(native_db[2], "0040_empirical_close_override")
+            assert db.execute(
+                "SELECT clock_timestamp() < %s::timestamptz", (binding["deadline"],)
+            ).fetchone()[0]
             upgraded.append(True)
-        return phase(db, binding, stage, payload)
+        try:
+            return phase(db, binding, stage, payload)
+        except psycopg.Error as error:
+            refused.append(str(error))
+            raise
 
     monkeypatch.setattr(worker, "_phase", upgrade_before_send)
-    with pytest.raises((psycopg.Error, AcquisitionRefused, AdmissionRecoveryPending)):
+    with pytest.raises(AcquisitionRefused):
         worker._admit(opening.id, peer)
     assert upgraded == [True]
+    assert (
+        len(refused) == 1
+        and "Empirical dispatch gate or deadline refused" in refused[0]
+    )
     assert fixture.calls == []
     with owner.connect() as conn:
         assert conn.execute(
