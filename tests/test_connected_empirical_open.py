@@ -77,7 +77,15 @@ from mrml.data._empirical_open_reconciliation import (
 from mrml.data._ig_demo_http import _DemoHTTP
 from mrml.data._ig_dispatch import _FixtureReply
 from mrml.data.ig import IGClient, IGConfirmation, IGNativeExposure
-from mrml.data.ig_empirical_policy import CANONICAL, SHA256
+from mrml.data.ig_empirical_policy import (
+    CANONICAL,
+    ENCODING,
+    EVALUATOR,
+    PROFILE,
+    SHA256,
+    SUCCESSOR_CANONICAL,
+    SUCCESSOR_SHA256,
+)
 from mrml.data.ig_native_market import IGReadTiming
 from mrml.data.protected_acquisition import (
     AcquisitionRefused,
@@ -3558,6 +3566,76 @@ def test_close_presentation_wire_parity(
     assert row.policy_digest == SHA256
     assert row.wire_digest == presentation.wire.digest
     assert presentation.wire.method == "DELETE"
+
+
+@pytest.mark.parametrize(
+    ("finalized_open", "actual"),
+    [(False, False), (True, True)],
+    indirect=["finalized_open"],
+    ids=["synthetic", "actual"],
+)
+def test_close_presentation_refuses_changed_policy(
+    prepared, finalized_open, close_request, actual
+):
+    owner, _, _, _, scope, issuer = prepared
+    assert finalized_open is not None
+    closing = commit(GateJournal(owner), close_request)
+    with issuer.begin() as db:
+        before = present_empirical_close(
+            db, scope, closing.id, "fixture-operator", actual=actual
+        )
+    with owner.begin() as db:
+        predecessor_before = db.scalar(
+            text("SELECT mrml_authority.empirical_close_predecessor(:scope)"),
+            {"scope": before.scope_id},
+        )
+        assert predecessor_before is not None
+        db.execute(
+            text("""
+                UPDATE mrml_authority.mini_policy_approvals
+                SET retired_at = clock_timestamp(), retired_by = current_user
+                WHERE policy_id = :policy
+            """),
+            {"policy": before.policy_id},
+        )
+        successor = db.execute(
+            text("""
+                INSERT INTO mrml_authority.mini_policy_definitions
+                    (scope_id, profile, encoding, assessment_contract, canonical)
+                VALUES (:scope, :profile, :encoding, :evaluator, :canonical)
+                RETURNING id, digest
+            """),
+            {
+                "scope": before.scope_id,
+                "profile": PROFILE,
+                "encoding": ENCODING,
+                "evaluator": EVALUATOR,
+                "canonical": SUCCESSOR_CANONICAL,
+            },
+        ).one()
+        assert successor.digest == SUCCESSOR_SHA256
+        db.execute(
+            text("""
+                INSERT INTO mrml_authority.mini_policy_approvals
+                    (policy_id, scope_id, profile, digest)
+                VALUES (:policy, :scope, :profile, :digest)
+            """),
+            {
+                "policy": successor.id,
+                "scope": before.scope_id,
+                "profile": PROFILE,
+                "digest": successor.digest,
+            },
+        )
+        predecessor_after = db.scalar(
+            text("SELECT mrml_authority.empirical_close_predecessor(:scope)"),
+            {"scope": before.scope_id},
+        )
+        assert predecessor_after == predecessor_before
+    with issuer.begin() as db, pytest.raises(ApprovalRefused):
+        present_empirical_close(
+            db, scope, closing.id, "fixture-operator", actual=actual
+        )
 
 
 def test_close_presentation_requires_native_backed_acceptance(prepared, close_request):

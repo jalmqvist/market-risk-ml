@@ -62,6 +62,32 @@ _VERSIONED_WIRE = """CASE WHEN prior.binding IS NOT NULL THEN (
                         WHEN 'SELL' THEN 'BUY' END
                 ) w
             ) END"""
+_PRESENT_POLICY = (
+    "AND p.profile = 'ig-demo-sek-eurusd-mini-rc1' AND p.retired_at IS NULL"
+)
+_PRESENT_CONTINUITY = _PRESENT_POLICY + """
+            AND EXISTS (
+                SELECT FROM mrml_authority.dispatch_attempts opening
+                JOIN mrml_authority.empirical_open_approvals approval
+                    ON (approval.scope_id, approval.intent_id,
+                        approval.authorization_id, approval.principal_id,
+                        approval.policy_id, approval.policy_digest,
+                        approval.policy_approved_at, approval.fingerprint,
+                        approval.wire_digest, approval.operation) =
+                       (opening.scope_id, opening.intent_id, opening.authorization_id,
+                        opening.principal_id, opening.policy_id, opening.policy_digest,
+                        opening.policy_approved_at, opening.fingerprint,
+                        opening.wire_sha256, opening.operation)
+                WHERE opening.id::text = prior.binding->>'attempt'
+                    AND opening.scope_id = a.id AND opening.operation = 'OPEN'
+                    AND (opening.policy_id, opening.policy_digest,
+                         opening.policy_approved_at) =
+                        (p.policy_id, p.digest, p.approved_at)
+                    AND opening.policy_digest IN (
+                        'e51321b71a560724414884791164b24e05f1fe95e3cdd7f3d3a8913649ef53b5',
+                        '22f5e2ccd65f11b352e0691c225afe5cd9ae630337abe8e86fc47b5472ca502c'
+                    )
+            )"""
 
 
 def _patch_presentations(*, upgrade: bool) -> None:
@@ -76,7 +102,16 @@ def _patch_presentations(*, upgrade: bool) -> None:
         ).scalar_one()
         if definition.count(before) != 1:
             raise RuntimeError(f"Unexpected CLOSE presentation definition: {signature}")
-        connection.exec_driver_sql(definition.replace(before, after))
+        policy_before, policy_after = (
+            (_PRESENT_POLICY, _PRESENT_CONTINUITY)
+            if upgrade
+            else (_PRESENT_CONTINUITY, _PRESENT_POLICY)
+        )
+        if definition.count(policy_before) != 1:
+            raise RuntimeError(f"Unexpected CLOSE presentation policy: {signature}")
+        connection.exec_driver_sql(
+            definition.replace(before, after).replace(policy_before, policy_after)
+        )
 
 
 def _replace_constraint(*, successor: bool) -> None:
