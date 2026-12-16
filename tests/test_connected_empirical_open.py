@@ -4603,6 +4603,66 @@ def test_actual_demo_http_error_stays_unknown_and_reports_after_commit(
         ).one() == ("unknown", "pending")
 
 
+@pytest.mark.parametrize("native_db", ["0039_empirical_pretransport"], indirect=True)
+def test_unknown_historical_actual_evidence_survives_0040_upgrade(
+    native_db, prepared, peer, monkeypatch
+):
+    owner, _, config, opening, scope, issuer = prepared
+    with issuer.begin() as conn:
+        presentation = present_empirical_open(
+            conn, scope, opening.id, "fixture-operator", actual=True
+        )
+        issue_empirical_open(
+            conn, presentation, presentation.started_at + timedelta(seconds=90)
+        )
+    _enable_actual_fixture(owner, presentation.scope_id)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses,
+        [
+            Stream({**SESSION_INFO, "dealingEnabled": True}),
+            RequestException("Synthetic reconciliation failure"),
+        ],
+    )
+    fixture = SyntheticOpenFixture(_FixtureReply(400, b"{}"), [])
+    worker = _actual_http_worker(
+        monkeypatch, config, broker, fixture, presentation.wire
+    )
+    with pytest.raises(AcquisitionRefused):
+        worker._admit(opening.id, peer)
+    assert fixture.calls == [presentation.wire]
+
+    def snapshot():
+        with owner.connect() as conn:
+            return conn.execute(
+                text("""
+                SELECT to_jsonb(ap), to_jsonb(a), to_jsonb(o),
+                    to_jsonb(h), to_jsonb(d),
+                    mrml_authority.native_hold_state(h.id)
+                FROM mrml_authority.dispatch_attempts a
+                JOIN mrml_authority.empirical_open_approvals ap
+                    ON ap.authorization_id = a.authorization_id
+                JOIN mrml_authority.empirical_dispatch_outcomes o
+                    ON o.attempt_id = a.id
+                JOIN mrml_authority.native_recovery_holds h
+                    ON h.id = a.admission_hold_id
+                JOIN mrml_authority.empirical_open_decisions d
+                    ON d.id = a.empirical_decision_id
+            """)
+            ).one()
+
+    before = snapshot()
+    assert before[2]["outcome"] == "unknown"
+    assert before[-1] == "pending"
+    assert before[1]["policy_digest"] == SHA256
+    assert before[4]["operation"] == "OPEN"
+    command.upgrade(native_db[2], "0040_empirical_close_override")
+    assert snapshot() == before
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        worker._admit(opening.id, peer)
+    assert fixture.calls == [presentation.wire]
+
+
 def test_actual_demo_refuses_synthetic_approval(prepared, peer, monkeypatch):
     owner, _, config, opening, _, _ = prepared
     presentation = issue(prepared)
