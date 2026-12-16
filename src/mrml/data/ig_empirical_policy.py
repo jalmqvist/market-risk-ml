@@ -221,7 +221,18 @@ SUCCESSOR_SHA256: Final = digest(SUCCESSOR_CANONICAL)
 
 
 def decode_empirical_policy(canonical: str, expected_digest: str) -> EmpiricalPolicy:
-    """The rc1 evaluator implements exactly one reviewed policy version."""
-    if canonical != CANONICAL or expected_digest != SHA256:
-        raise ValueError("Exact reviewed empirical policy bytes and digest required")
-    return APPROVED
+    """Recognize exact reviewed policy bytes without granting authority."""
+    if canonical == CANONICAL and expected_digest == SHA256:
+        return APPROVED
+    if canonical == SUCCESSOR_CANONICAL and expected_digest == SUCCESSOR_SHA256:
+        return SUCCESSOR
+    raise ValueError("Exact reviewed empirical policy bytes and digest required")
+
+
+def empirical_policy_for_digest(expected_digest: str) -> EmpiricalPolicy:
+    """Resolve a trusted protected policy digest to its reviewed definition."""
+    if expected_digest == SHA256:
+        return APPROVED
+    if expected_digest == SUCCESSOR_SHA256:
+        return SUCCESSOR
+    raise ValueError("Exact reviewed empirical policy digest required")

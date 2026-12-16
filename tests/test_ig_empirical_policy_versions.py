@@ -27,8 +27,14 @@ def test_original_policy_bytes_and_selection_remain_fixed():
     assert decode_empirical_policy(CANONICAL, SHA256) == APPROVED
     assert APPROVED.version == "0.1.0"
     assert APPROVED.closing_wire.method == "DELETE"
-    with pytest.raises(ValueError):
-        decode_empirical_policy(SUCCESSOR_CANONICAL, SUCCESSOR_SHA256)
+    assert decode_empirical_policy(SUCCESSOR_CANONICAL, SUCCESSOR_SHA256) == SUCCESSOR
+    for canonical, digest in (
+        (CANONICAL, SUCCESSOR_SHA256),
+        (SUCCESSOR_CANONICAL, SHA256),
+        (SUCCESSOR_CANONICAL + " ", SUCCESSOR_SHA256),
+    ):
+        with pytest.raises(ValueError):
+            decode_empirical_policy(canonical, digest)
 
 
 def test_successor_is_deterministic_and_separate():

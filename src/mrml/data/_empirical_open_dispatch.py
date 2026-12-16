@@ -40,7 +40,7 @@ from mrml.data.ig import (
     _native_wire_object,
     validate_deal_reference,
 )
-from mrml.data.ig_empirical_policy import APPROVED
+from mrml.data.ig_empirical_policy import APPROVED, empirical_policy_for_digest
 from mrml.data.protected_acquisition import (
     AcquisitionRefused,
     ProtectedAcquisitionConfig,
@@ -239,13 +239,18 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
             if prior is not None
             else None
         )
-        wire = _freeze_request(
-            receipt.action.scope,
-            self._config.account_id,
-            receipt.action.canonical,
-            receipt.action.fingerprint,
-            predecessor=position,
-        )
+        try:
+            policy = empirical_policy_for_digest(receipt.action.policy_sha256)
+            wire = _freeze_request(
+                receipt.action.scope,
+                self._config.account_id,
+                receipt.action.canonical,
+                receipt.action.fingerprint,
+                predecessor=position,
+                policy_version=policy.version,
+            )
+        except ValueError:
+            raise AcquisitionRefused("Unrecognized empirical policy or wire") from None
         if wire.digest != receipt.action.wire_sha256:
             raise AcquisitionRefused("Exact approved wire unavailable")
         attempt, worker = uuid4(), uuid4()

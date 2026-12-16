@@ -13,7 +13,7 @@ from mrml.broker.journal import _request_from_canonical
 from mrml.data._ig_dispatch import DispatchRefused, _freeze_request
 from mrml.data.ig import IGNativeExposure
 from mrml.data.ig_broker_state import IGSessionObservation
-from mrml.data.ig_empirical_policy import APPROVED, SHA256, decode_empirical_policy
+from mrml.data.ig_empirical_policy import APPROVED, decode_empirical_policy
 from mrml.data.ig_mini_risk import (
     Issues,
     MiniCandidateConversion,
@@ -94,7 +94,6 @@ class Eligibility:
     dispatch_authorized: ClassVar[bool] = False
     evidence_lane: ClassVar[str] = "synthetic-policy-evaluation"
     source_freshness_verified: ClassVar[bool] = False
-    policy_sha256: ClassVar[str] = SHA256
     refusals: tuple[tuple[str, str], ...]
     uncertainties: tuple[tuple[str, str], ...]
     valid_before: datetime | None = None
@@ -104,6 +103,10 @@ class Eligibility:
     available_sek: Decimal | None = None
     required_sek: Decimal | None = None
     headroom_sek: Decimal | None = None
+
+    @property
+    def policy_sha256(self) -> str | None:
+        return getattr(self, "_evaluated_policy_sha256", None)
 
     @property
     def eligible(self) -> bool:
@@ -500,7 +503,7 @@ def evaluate_empirical(
             tuple(issues) + (("action_approval", "missing"),), uncertainty
         )
     try:
-        decode_empirical_policy(canonical_policy, action.policy_sha256)
+        policy = decode_empirical_policy(canonical_policy, action.policy_sha256)
         version = json.loads(action.canonical)["version"]
         intent = _request_from_canonical(action.canonical, version=version)
     except (ValueError, KeyError, TypeError, RecursionError):
@@ -572,8 +575,9 @@ def evaluate_empirical(
                 action.canonical,
                 action.fingerprint,
                 predecessor=position,
+                policy_version=policy.version,
             )
-            terms = APPROVED.opening_wire if opening else APPROVED.closing_wire
+            terms = policy.opening_wire if opening else policy.closing_wire
             values = {
                 "approved_side": intent.side,
                 "allocated_reference": intent.request_reference,
@@ -584,14 +588,16 @@ def evaluate_empirical(
                 key: values[source] for key, source in terms.action_fields
             }
             prefix = json.dumps(expected, sort_keys=True, separators=(",", ":"))[:-1]
-            reviewed_body = (prefix + f',"size":{APPROVED.quantity_token}}}').encode(
+            reviewed_body = (prefix + f',"size":{policy.quantity_token}}}').encode(
                 "ascii"
             )
+            override = getattr(terms, "headers", ())
             if (
                 wire.body != reviewed_body
                 or wire.method != terms.method
-                or wire.url != APPROVED.gateway + APPROVED.path
-                or wire.headers != APPROVED.headers + (("VERSION", terms.version),)
+                or wire.url != policy.gateway + policy.path
+                or wire.headers
+                != policy.headers + (("VERSION", terms.version),) + override
                 or wire.digest != action.wire_sha256
             ):
                 issues.append(("approved_wire_binding", "conflict"))
@@ -654,7 +660,7 @@ def evaluate_empirical(
     valid_before, mono_before = (
         validity[:2] if validity and not issues else (None, None)
     )
-    return Eligibility(
+    result = Eligibility(
         tuple(issues),
         uncertainty,
         valid_before,
@@ -665,3 +671,6 @@ def evaluate_empirical(
         required,
         headroom,
     )
+    # Keep the existing serialized evidence shape unchanged.
+    object.__setattr__(result, "_evaluated_policy_sha256", action.policy_sha256)
+    return result

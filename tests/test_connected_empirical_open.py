@@ -96,18 +96,25 @@ from mrml.data.protected_acquisition import (
 @pytest.fixture
 def prepared(native_db, request):
     owner, url, _, _, _, _, config = native_db
+    requested = getattr(request, "param", "BUY")
+    side, successor = (requested, False) if isinstance(requested, str) else requested
     opening = commit(
         GateJournal(owner),
         replace(
             REQUEST_V2,
             request_reference="empirical-open",
-            side=getattr(request, "param", "BUY"),
+            side=side,
         ),
     )
     scope = Scope("IG", "demo", config.account_id)
     with owner.begin() as conn:
-        policy = publish_empirical_policy(conn, config.account_id, CANONICAL, SHA256)
-        approve_empirical_policy(conn, config.account_id, policy, SHA256)
+        canonical, digest = (
+            (SUCCESSOR_CANONICAL, SUCCESSOR_SHA256)
+            if successor
+            else (CANONICAL, SHA256)
+        )
+        policy = publish_empirical_policy(conn, config.account_id, canonical, digest)
+        approve_empirical_policy(conn, config.account_id, policy, digest)
         conn.exec_driver_sql("ALTER ROLE mrml_issuer LOGIN")
     issuer = create_engine(url.set(username="mrml_issuer"))
     try:
@@ -3569,13 +3576,17 @@ def test_close_presentation_wire_parity(
 
 
 @pytest.mark.parametrize(
-    ("finalized_open", "actual"),
-    [(False, False), (True, True)],
-    indirect=["finalized_open"],
-    ids=["synthetic", "actual"],
+    ("prepared", "finalized_open", "actual", "target_successor"),
+    [
+        (("BUY", False), False, False, True),
+        (("BUY", False), True, True, True),
+        (("BUY", True), False, False, False),
+    ],
+    indirect=["prepared", "finalized_open"],
+    ids=["synthetic", "actual", "successor-to-historical"],
 )
 def test_close_presentation_refuses_changed_policy(
-    prepared, finalized_open, close_request, actual
+    prepared, finalized_open, close_request, actual, target_successor
 ):
     owner, _, _, _, scope, issuer = prepared
     assert finalized_open is not None
@@ -3610,10 +3621,10 @@ def test_close_presentation_refuses_changed_policy(
                 "profile": PROFILE,
                 "encoding": ENCODING,
                 "evaluator": EVALUATOR,
-                "canonical": SUCCESSOR_CANONICAL,
+                "canonical": SUCCESSOR_CANONICAL if target_successor else CANONICAL,
             },
         ).one()
-        assert successor.digest == SUCCESSOR_SHA256
+        assert successor.digest == (SUCCESSOR_SHA256 if target_successor else SHA256)
         db.execute(
             text("""
                 INSERT INTO mrml_authority.mini_policy_approvals
@@ -3636,6 +3647,43 @@ def test_close_presentation_refuses_changed_policy(
         present_empirical_close(
             db, scope, closing.id, "fixture-operator", actual=actual
         )
+
+
+@pytest.mark.parametrize("prepared", [("BUY", True)], indirect=True)
+def test_successor_open_and_close_presentation(prepared, finalized_open, close_request):
+    owner, _, _, _, scope, issuer = prepared
+    assert finalized_open is not None
+    closing = commit(GateJournal(owner), close_request)
+    with issuer.begin() as db:
+        row = db.execute(
+            text("""
+                SELECT * FROM public.mrml_present_empirical_close
+                    (:intent, :account, :operator)
+            """),
+            {
+                "intent": closing.id,
+                "account": scope.account_id,
+                "operator": "fixture-operator",
+            },
+        ).one()
+        presentation = present_empirical_close(
+            db, scope, closing.id, "fixture-operator"
+        )
+        with pytest.raises(ApprovalRefused):
+            present_empirical_close(
+                db,
+                replace(scope, account_id="wrong-account"),
+                closing.id,
+                "fixture-operator",
+            )
+        with pytest.raises(ApprovalRefused):
+            present_empirical_close(db, scope, closing.id, "wrong-operator")
+    assert presentation.policy_digest == SUCCESSOR_SHA256
+    assert row.wire_digest == presentation.wire.digest
+    assert row.canonical == closing.canonical_request
+    assert row.fingerprint == closing.fingerprint
+    assert presentation.wire.method == "POST"
+    assert presentation.wire.headers[-1] == ("_method", "DELETE")
 
 
 def test_close_presentation_requires_native_backed_acceptance(prepared, close_request):
