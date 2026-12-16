@@ -4663,6 +4663,116 @@ def test_unknown_historical_actual_evidence_survives_0040_upgrade(
     assert fixture.calls == [presentation.wire]
 
 
+@pytest.mark.parametrize("native_db", ["0039_empirical_pretransport"], indirect=True)
+def test_unknown_historical_close_evidence_survives_0040_upgrade(
+    native_db, prepared, finalized_open, close_request, peer, monkeypatch
+):
+    owner, _, config, _, scope, issuer = prepared
+    _, position, _ = finalized_open
+    closing = commit(GateJournal(owner), close_request)
+    with issuer.begin() as conn:
+        presentation = present_empirical_close(
+            conn, scope, closing.id, "fixture-operator"
+        )
+        issue_empirical_close(
+            conn, presentation, presentation.started_at + timedelta(seconds=115)
+        )
+    time.sleep(60)
+    broker = transport(
+        monkeypatch,
+        market=native_v2_payload(),
+        funds=25,
+        positions={"positions": [position]},
+    )
+    broker.responses = chain(
+        broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True})]
+    )
+    fixture = SyntheticOpenFixture(_FixtureReply(400, b"{}"), [])
+    worker = ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)
+    worker._admit_close(closing.id, peer)
+    assert fixture.calls == [presentation.wire]
+
+    def snapshot():
+        with owner.connect() as conn:
+            return conn.execute(
+                text("""
+                SELECT to_jsonb(ap), to_jsonb(a), to_jsonb(o),
+                    to_jsonb(h), to_jsonb(d),
+                    mrml_authority.native_hold_state(h.id),
+                    (SELECT count(*) FROM mrml_authority.empirical_close_results)
+                FROM mrml_authority.dispatch_attempts a
+                JOIN mrml_authority.empirical_open_approvals ap
+                    ON ap.authorization_id = a.authorization_id
+                JOIN mrml_authority.empirical_dispatch_outcomes o
+                    ON o.attempt_id = a.id
+                JOIN mrml_authority.native_recovery_holds h
+                    ON h.id = a.admission_hold_id
+                JOIN mrml_authority.empirical_open_decisions d
+                    ON d.id = a.empirical_decision_id
+                WHERE a.operation = 'CLOSE'
+            """)
+            ).one()
+
+    before = snapshot()
+    assert before[2]["outcome"] == "unknown"
+    assert before[1]["policy_digest"] == SHA256
+    assert before[4]["operation"] == "CLOSE"
+    assert before[-2:] == ("pending", 0)
+    command.upgrade(native_db[2], "0040_empirical_close_override")
+    assert snapshot() == before
+    with pytest.raises((AcquisitionRefused, AdmissionRecoveryPending)):
+        worker._admit_close(closing.id, peer)
+    assert fixture.calls == [presentation.wire]
+
+
+@pytest.mark.parametrize("native_db", ["0039_empirical_pretransport"], indirect=True)
+def test_historical_actual_send_refused_after_0040_upgrade(
+    native_db, prepared, peer, monkeypatch
+):
+    owner, _, config, opening, scope, issuer = prepared
+    with issuer.begin() as conn:
+        presentation = present_empirical_open(
+            conn, scope, opening.id, "fixture-operator", actual=True
+        )
+        issue_empirical_open(
+            conn, presentation, presentation.started_at + timedelta(seconds=90)
+        )
+    _enable_actual_fixture(owner, presentation.scope_id)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True})]
+    )
+    fixture = SyntheticOpenFixture(
+        _FixtureReply(200, b'{"dealReference":"fixture"}'), []
+    )
+    worker = _actual_http_worker(
+        monkeypatch, config, broker, fixture, presentation.wire
+    )
+    phase = worker._phase
+    upgraded = []
+
+    def upgrade_before_send(db, binding, stage, payload=None):
+        if stage == "send":
+            command.upgrade(native_db[2], "0040_empirical_close_override")
+            upgraded.append(True)
+        return phase(db, binding, stage, payload)
+
+    monkeypatch.setattr(worker, "_phase", upgrade_before_send)
+    with pytest.raises((psycopg.Error, AcquisitionRefused, AdmissionRecoveryPending)):
+        worker._admit(opening.id, peer)
+    assert upgraded == [True]
+    assert fixture.calls == []
+    with owner.connect() as conn:
+        assert conn.execute(
+            text("""
+            SELECT a.policy_digest,
+                mrml_authority.native_hold_state(a.admission_hold_id),
+                (SELECT count(*) FROM mrml_authority.empirical_dispatch_outcomes)
+            FROM mrml_authority.dispatch_attempts a
+        """)
+        ).one() == (SHA256, "pending", 0)
+
+
 def test_actual_demo_refuses_synthetic_approval(prepared, peer, monkeypatch):
     owner, _, config, opening, _, _ = prepared
     presentation = issue(prepared)
