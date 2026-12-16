@@ -27,8 +27,9 @@ and [FAQ](https://labs.ig.com/faq.html). The matching broker response digests do
 The maintainer reports a separately authorized standalone Python requests 2.34.2
 experiment against the intended IG demo account, without MRML imports or
 PostgreSQL access. Initial positions and working orders were both zero. After a
-fresh manual protected EUR/USD Mini OPEN of 0.10, REST readback provided the
-exact position identity, direction and quantity. One separately confirmed CLOSE
+fresh manual EUR/USD Mini OPEN of 0.10 through the IG demo web interface with
+a protective stop, REST readback provided the exact position identity, direction
+and quantity. One separately confirmed CLOSE
 was sent as POST version 1 with `_method: DELETE`, an opposite direction, MARKET,
 FILL_OR_KILL and numeric size 0.10; there was no mutation retry or fallback.
 

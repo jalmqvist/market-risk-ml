@@ -44,6 +44,7 @@ def test_override_transport_refuses_inconsistent_contracts(monkeypatch):
         b'{"size":0.10}',
         "fixture",
         None,
+        "CLOSE",
     )
     monkeypatch.setattr(transport, "_transfer", lambda *args: pytest.fail("sent"))
     base = wire.headers[:2]
@@ -67,6 +68,11 @@ def test_override_transport_refuses_inconsistent_contracts(monkeypatch):
         transport._mutate(
             replace(wire, url=wire.url + "/other"), _CREDENTIALS, monotonic() + 1
         )
+    for operation in (None, "OPEN", "OTHER"):
+        with pytest.raises(ValueError):
+            transport._mutate(
+                replace(wire, operation=operation), _CREDENTIALS, monotonic() + 1
+            )
 
 
 def test_override_localhost_receives_one_exact_request_on_http_error(monkeypatch):
@@ -130,6 +136,7 @@ def test_override_localhost_receives_one_exact_request_on_http_error(monkeypatch
         b'"timeInForce":"FILL_OR_KILL","size":0.10}',
         "fixture",
         None,
+        "CLOSE",
     )
     try:
         reply = _DemoHTTP()._mutate(wire, _CREDENTIALS, monotonic() + 1)
@@ -189,8 +196,14 @@ def test_native_transfer_sends_exact_bytes_once_without_fallback(
         b'{"size":0.10}',
         "fixture",
         None,
+        "OPEN" if method == "POST" else "CLOSE",
     )
     transport = _DemoHTTP()
+    for operation in (None, "CLOSE" if method == "POST" else "OPEN"):
+        with pytest.raises(ValueError):
+            transport._mutate(
+                replace(wire, operation=operation), _CREDENTIALS, monotonic() + 1
+            )
     for url in (
         "https://api.ig.com/gateway/deal/positions/otc",
         "https://fixture.invalid/gateway/deal/positions/otc",

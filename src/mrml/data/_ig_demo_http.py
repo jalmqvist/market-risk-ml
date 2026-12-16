@@ -90,15 +90,15 @@ class _DemoHTTP:
             ("Content-Type", "application/json"),
         )
         contracts = {
-            ("POST", common + (("VERSION", "2"),)),
-            ("DELETE", common + (("VERSION", "1"),)),
-            ("POST", common + (("VERSION", "1"), ("_method", "DELETE"))),
+            ("OPEN", "POST", common + (("VERSION", "2"),)),
+            ("CLOSE", "DELETE", common + (("VERSION", "1"),)),
+            ("CLOSE", "POST", common + (("VERSION", "1"), ("_method", "DELETE"))),
         }
         if (
             wire.url != _POSITION_URL
             or wire.scope.provider != "IG"
             or wire.scope.environment != "demo"
-            or (wire.method, wire.headers) not in contracts
+            or (wire.operation, wire.method, wire.headers) not in contracts
             or set(credentials) != {"X-IG-API-KEY", "CST", "X-SECURITY-TOKEN"}
         ):
             raise ValueError("Exact reviewed demo mutation required")
