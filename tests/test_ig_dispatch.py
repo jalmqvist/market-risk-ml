@@ -27,6 +27,7 @@ from mrml.broker.gate import GateJournal
 from mrml.broker.journal import ApprovedRequest, _canonical, _json
 from mrml.broker.reservation import ReservationJournal
 from mrml.data import _ig_dispatch as dispatch
+from mrml.data._empirical_open_dispatch import ProtectedSyntheticEmpiricalDispatch
 from mrml.data.ig import DEMO_GATEWAY, IGClient
 from mrml.data.ig_eurusd_mini import MINI
 
@@ -98,6 +99,7 @@ def test_versioned_close_wire_preserves_body_and_binds_transport():
         (("VERSION", "1"), ("_method", "DELETE")),
     )
     assert new.body == old.body
+    assert new.operation == old.operation == "CLOSE"
     assert old.digest == (
         "acfa54d470c09f9876487f0388c82d6504ad6d3c588c470b1205e987c86f545a"
     )
@@ -126,6 +128,25 @@ def test_versioned_close_wire_preserves_body_and_binds_transport():
             predecessor=POSITION,
             policy_version="0.1.2",
         )
+
+
+def test_override_close_acknowledgement_uses_logical_operation():
+    canonical = _json(_canonical(CLOSE))
+    wire = dispatch._freeze_request(
+        SCOPE,
+        SCOPE.account_id,
+        canonical,
+        hashlib.sha256(canonical.encode()).hexdigest(),
+        predecessor=POSITION,
+        policy_version="0.1.1",
+    )
+    outcome = ProtectedSyntheticEmpiricalDispatch._outcome(
+        dispatch._FixtureReply(200, b'{"dealReference":"close-result"}'),
+        wire,
+        open_reference="rc1-open",
+    )
+    assert outcome["outcome"] == "acknowledged"
+    assert outcome["reference"] == "close-result"
 
 
 @pytest.mark.parametrize(

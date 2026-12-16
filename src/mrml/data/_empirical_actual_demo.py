@@ -29,7 +29,7 @@ class ProtectedActualDemoWorker(ProtectedSyntheticEmpiricalOpenReads):
 
     def __init__(self, config: ProtectedAcquisitionConfig) -> None:
         self._http = _DemoHTTP()
-        self._mutation_response: tuple[str, _FixtureReply] | None = None
+        self._mutation_response: tuple[str | None, _FixtureReply] | None = None
         super().__init__(config, self._http, None)
 
     def _client(self) -> IGClient:
@@ -62,7 +62,7 @@ class ProtectedActualDemoWorker(ProtectedSyntheticEmpiricalOpenReads):
             wire, {"X-IG-API-KEY": self._config.api_key, **client._tokens}, before
         )
         self._mutation_response = (
-            (wire.method, reply) if isinstance(reply, _FixtureReply) else None
+            (wire.operation, reply) if isinstance(reply, _FixtureReply) else None
         )
         return reply
 
@@ -72,9 +72,8 @@ class ProtectedActualDemoWorker(ProtectedSyntheticEmpiricalOpenReads):
         finally:
             response, self._mutation_response = self._mutation_response, None
             if response is not None:
-                method, reply = response
-                operation = {"POST": "OPEN", "DELETE": "CLOSE"}.get(method)
-                if operation is not None and reply.status != 200:
+                operation, reply = response
+                if operation in ("OPEN", "CLOSE") and reply.status != 200:
                     try:
                         diagnostics.report_mutation_http_error(
                             attempt, operation, reply.status, reply.body

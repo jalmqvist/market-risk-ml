@@ -468,7 +468,7 @@ class ProtectedSyntheticEmpiricalDispatch(ProtectedSyntheticEmpiricalAdmission):
                     and set(data) == {"dealReference"}
                     and isinstance(data["dealReference"], str)
                 ):
-                    if wire.method == "DELETE":
+                    if wire.operation == "CLOSE":
                         reference = data["dealReference"]
                         validate_deal_reference(reference)
                         if reference != open_reference:

@@ -336,15 +336,15 @@ def test_success_response_and_transport_without_response_emit_no_http_event(
 
 
 @pytest.mark.parametrize(
-    ("method", "operation"),
-    [("POST", "OPEN"), ("DELETE", "CLOSE")],
+    "operation",
+    ["OPEN", "CLOSE"],
 )
 def test_actual_worker_emits_after_dispatch_hook_without_affecting_it(
-    monkeypatch, method, operation
+    monkeypatch, operation
 ):
     worker = object.__new__(ProtectedActualDemoWorker)
     body = b'{"errorCode":"error.position.rejected"}'
-    worker._mutation_response = (method, _FixtureReply(400, body))
+    worker._mutation_response = (operation, _FixtureReply(400, body))
     attempt = UUID("a7a5e3d4-85a3-4f4b-94b6-06e26d010d19")
     emitted = []
     monkeypatch.setattr(
@@ -368,7 +368,7 @@ def test_actual_worker_emits_after_dispatch_hook_without_affecting_it(
 
 def test_actual_worker_suppresses_diagnostic_emission_failure(monkeypatch):
     worker = object.__new__(ProtectedActualDemoWorker)
-    worker._mutation_response = ("DELETE", _FixtureReply(400, b"{}"))
+    worker._mutation_response = ("CLOSE", _FixtureReply(400, b"{}"))
 
     def fail(*_):
         raise RuntimeError("synthetic log failure")
@@ -385,7 +385,7 @@ def test_actual_worker_suppresses_diagnostic_emission_failure(monkeypatch):
 
 def test_actual_worker_preserves_reconciliation_failure(monkeypatch):
     worker = object.__new__(ProtectedActualDemoWorker)
-    worker._mutation_response = ("DELETE", _FixtureReply(400, b"{}"))
+    worker._mutation_response = ("CLOSE", _FixtureReply(400, b"{}"))
     emitted = []
 
     def fail(*_):

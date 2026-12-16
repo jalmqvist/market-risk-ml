@@ -60,6 +60,7 @@ class _FrozenRequest:
     body: bytes
     fingerprint: str
     broker_reference: str | None
+    operation: str | None = None
 
     @property
     def digest(self) -> str:
@@ -179,6 +180,7 @@ def _freeze_request(
         body,
         fingerprint,
         reference,
+        request.operation,
     )
 
 
