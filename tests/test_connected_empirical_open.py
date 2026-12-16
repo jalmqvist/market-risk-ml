@@ -3323,7 +3323,7 @@ def _enable_actual_fixture(owner, scope_id):
         )
 
 
-def _demo_operator_services(prepared, monkeypatch):
+def _demo_operator_services(prepared, monkeypatch, *, expect_historical_policy=False):
     from test_protected_service import metadata
 
     from mrml.data import protected_service_admin as admin
@@ -3348,7 +3348,10 @@ def _demo_operator_services(prepared, monkeypatch):
             admin.stage_login(db, config, role, password)
             admin.change_login(db, config, role, enabled=True)
     with admin._admin(config) as db:
-        assert all(admin.database_checks(db, config, deployed=True).values())
+        checks = admin.database_checks(db, config, deployed=True)
+        if expect_historical_policy:
+            assert checks.pop("reviewed_empirical_policy") is False
+        assert all(checks.values())
 
     def dsn(role):
         return url.set(
@@ -5171,7 +5174,9 @@ def test_held_pretransport_deployment(prepared, peer, monkeypatch, native_db):
     from mrml.data._protected_service_config import SERVICE_ROLE
 
     owner, _, config, opening, scope, issuer = prepared
-    admission, reconciliation, _ = _demo_operator_services(prepared, monkeypatch)
+    admission, reconciliation, _ = _demo_operator_services(
+        prepared, monkeypatch, expect_historical_policy=True
+    )
     command.downgrade(native_db[2], "0038_empirical_unused_approval")
     with issuer.begin() as db:
         approval = present_empirical_open(
@@ -5213,11 +5218,13 @@ def test_held_pretransport_deployment(prepared, peer, monkeypatch, native_db):
                 f"REVOKE CONNECT ON DATABASE {native_db[1].database} FROM {role}"
             )
     time.sleep(float(wait) + 0.05)
-    command.upgrade(native_db[2], "0039_empirical_pretransport")
+    command.upgrade(native_db[2], "0040_empirical_close_override")
     provision(owner)
     with admin._admin(admission.config) as db:
         checks = admin.database_checks(db, admission.config, deployed=False)
-        assert not checks.pop("account_hold_clear") and all(checks.values())
+        assert not checks.pop("account_hold_clear")
+        assert not checks.pop("reviewed_empirical_policy")
+        assert all(checks.values())
     for role in (SERVICE_ROLE, admin.RECONCILIATION_ROLE):
         with admin._admin(admission.config, writable=True) as db:
             admin.stage_login(db, admission.config, role, "fixture-only-protected")
@@ -5233,7 +5240,9 @@ def test_held_pretransport_deployment(prepared, peer, monkeypatch, native_db):
     assert not status["active"] and not status["unresolved_hold"]
     assert status["slots"] == {"OPEN": True}
     with admin._admin(admission.config) as db:
-        assert all(admin.database_checks(db, admission.config, deployed=True).values())
+        checks = admin.database_checks(db, admission.config, deployed=True)
+        assert not checks.pop("reviewed_empirical_policy")
+        assert all(checks.values())
         primary, marker, source = db.execute("""
             SELECT e.primary_snapshot_sha256, e.marker_snapshot_sha256, n.source_digest
             FROM mrml_authority.native_recovery_events e
