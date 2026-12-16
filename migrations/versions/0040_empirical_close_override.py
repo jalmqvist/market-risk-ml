@@ -65,7 +65,9 @@ _VERSIONED_WIRE = """CASE WHEN prior.binding IS NOT NULL THEN (
 _PRESENT_POLICY = (
     "AND p.profile = 'ig-demo-sek-eurusd-mini-rc1' AND p.retired_at IS NULL"
 )
-_PRESENT_CONTINUITY = _PRESENT_POLICY + """
+_PRESENT_CONTINUITY = (
+    _PRESENT_POLICY
+    + """
             AND EXISTS (
                 SELECT FROM mrml_authority.dispatch_attempts opening
                 JOIN mrml_authority.empirical_open_approvals approval
@@ -88,6 +90,149 @@ _PRESENT_CONTINUITY = _PRESENT_POLICY + """
                         '22f5e2ccd65f11b352e0691c225afe5cd9ae630337abe8e86fc47b5472ca502c'
                     )
             )"""
+)
+
+
+def _opening_policy_match(
+    attempt: str, scope: str, policy: str, digest: str, approved: str
+) -> str:
+    return f"""EXISTS (
+                SELECT FROM mrml_authority.dispatch_attempts opening
+                JOIN mrml_authority.empirical_open_approvals approval
+                    ON (approval.scope_id, approval.intent_id,
+                        approval.authorization_id, approval.principal_id,
+                        approval.policy_id, approval.policy_digest,
+                        approval.policy_approved_at, approval.fingerprint,
+                        approval.wire_digest, approval.operation) =
+                       (opening.scope_id, opening.intent_id, opening.authorization_id,
+                        opening.principal_id, opening.policy_id, opening.policy_digest,
+                        opening.policy_approved_at, opening.fingerprint,
+                        opening.wire_sha256, opening.operation)
+                WHERE opening.id::text = {attempt}
+                    AND opening.scope_id::text = {scope}
+                    AND opening.operation = 'OPEN'
+                    AND opening.policy_id::text = {policy}
+                    AND opening.policy_digest = {digest}
+                    AND opening.policy_approved_at = {approved}
+                    AND opening.policy_digest IN ('{_ORIGINAL}', '{_SUCCESSOR}')
+            )"""
+
+
+_READ_OLD = "AND a.predecessor_attempt::text = prior.binding->>'attempt'"
+_READ_NEW = (
+    _READ_OLD
+    + "\n            AND "
+    + _opening_policy_match(
+        "prior.binding->>'attempt'",
+        "a.scope_id::text",
+        "a.policy_id::text",
+        "a.policy_digest",
+        "a.policy_approved_at",
+    )
+)
+_REPLAY_OLD = "AND document->'predecessor' = prior"
+_REPLAY_NEW = (
+    _REPLAY_OLD
+    + """
+            AND document->>'policy_id' = source->>'policy'
+            AND document#>>'{action,policy_sha256}' = source->>'policy_digest'
+            AND document#>>'{action,authorization}' = source->>'authorization'
+            AND mrml_authority.acquisition_digest(document->>'policy_canonical') =
+                source->>'policy_digest'
+            AND (document->>'policy_approved_at')::timestamptz =
+                (source->>'policy_approved_at')::timestamptz"""
+    + "\n            AND "
+    + _opening_policy_match(
+        "prior->>'attempt'",
+        "source->>'scope'",
+        "source->>'policy'",
+        "source->>'policy_digest'",
+        "(source->>'policy_approved_at')::timestamptz",
+    )
+)
+_ADMISSION_OLD = "AND evidence->'predecessor' = prior"
+_ADMISSION_NEW = (
+    _ADMISSION_OLD
+    + "\n                    AND "
+    + _opening_policy_match(
+        "prior->>'attempt'",
+        "a.scope_id::text",
+        "a.policy_id::text",
+        "a.policy_digest",
+        "a.policy_approved_at",
+    )
+)
+
+
+def _patch_close_continuity(*, upgrade: bool) -> None:
+    connection = op.get_bind()
+    for signature, old, new in (
+        (
+            "mrml_acquisition_api.read_empirical_close_predecessor(uuid,uuid)",
+            _READ_OLD,
+            _READ_NEW,
+        ),
+        (
+            "mrml_authority.empirical_close_evidence(jsonb,text)",
+            _REPLAY_OLD,
+            _REPLAY_NEW,
+        ),
+        (
+            "mrml_acquisition_api.write_empirical_open(uuid,text,timestamptz)",
+            _ADMISSION_OLD,
+            _ADMISSION_NEW,
+        ),
+    ):
+        before, after = (old, new) if upgrade else (new, old)
+        definition: str = connection.exec_driver_sql(
+            "SELECT pg_get_functiondef(%s::regprocedure)", (signature,)
+        ).scalar_one()
+        if definition.count(before) != 1:
+            raise RuntimeError(f"Unexpected CLOSE continuity definition: {signature}")
+        connection.exec_driver_sql(definition.replace(before, after).replace("%", "%%"))
+
+
+_ISSUANCE_OLD = "OR NOT coalesce(binding.approved_at <= started"
+_ISSUANCE_NEW = (
+    f"OR binding.policy_digest IS DISTINCT FROM '{_SUCCESSOR}'\n                "
+    + _ISSUANCE_OLD
+)
+_DISPATCH_OLD = "AND checked < approval.expires_at"
+_DISPATCH_NEW = (
+    _DISPATCH_OLD
+    + f"""
+                AND (decision.evidence_lane <> 'connected-demo-actual'
+                    OR approval.policy_digest = '{_SUCCESSOR}')"""
+)
+
+
+def _patch_actual_authority(*, upgrade: bool) -> None:
+    connection = op.get_bind()
+    signatures = [
+        (
+            "public.mrml_issue_empirical_"
+            f"{operation}_actual(uuid,text,text,uuid,uuid,uuid,text,text,"
+            "timestamp with time zone,timestamp with time zone)",
+            _ISSUANCE_OLD,
+            _ISSUANCE_NEW,
+        )
+        for operation in ("open", "close")
+    ]
+    signatures.append(
+        (
+            "mrml_acquisition_api.empirical_dispatch_phase(jsonb,text,jsonb)",
+            _DISPATCH_OLD,
+            _DISPATCH_NEW,
+        )
+    )
+    for signature, old, new in signatures:
+        before, after = (old, new) if upgrade else (new, old)
+        definition: str = connection.exec_driver_sql(
+            "SELECT pg_get_functiondef(%s::regprocedure)", (signature,)
+        ).scalar_one()
+        if definition.count(before) != 1:
+            raise RuntimeError(f"Unexpected actual authority definition: {signature}")
+        connection.exec_driver_sql(definition.replace(before, after).replace("%", "%%"))
 
 
 def _patch_presentations(*, upgrade: bool) -> None:
@@ -207,6 +352,8 @@ def upgrade() -> None:
         """)
         _patch_presentations(upgrade=True)
         _patch_policy_predicate(upgrade=True)
+        _patch_close_continuity(upgrade=True)
+        _patch_actual_authority(upgrade=True)
 
 
 def downgrade() -> None:
@@ -220,6 +367,8 @@ def downgrade() -> None:
             END IF;
         END $$
     """)
+    _patch_actual_authority(upgrade=False)
+    _patch_close_continuity(upgrade=False)
     _patch_policy_predicate(upgrade=False)
     _patch_presentations(upgrade=False)
     op.execute("DROP FUNCTION mrml_authority.empirical_close_wire(text,text,text,text)")
