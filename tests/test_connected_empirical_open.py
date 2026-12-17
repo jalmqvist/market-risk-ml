@@ -2142,7 +2142,8 @@ def test_empirical_postdispatch_reads_are_durable(
             SELECT version_num IN (
                 '0034_empirical_open_atomic', '0035_empirical_full_close',
                 '0036_empirical_close_terminal', '0037_empirical_actual_demo',
-                '0038_empirical_unused_approval', '0039_empirical_pretransport'
+                '0038_empirical_unused_approval', '0039_empirical_pretransport',
+                '0040_empirical_close_override'
             )
             FROM public.alembic_version
         """)
@@ -5163,8 +5164,15 @@ def test_actual_pretransport_recovery(
         assert len(writes) == 2
         monkeypatch.setattr(reconciliation, "connect", connect)
         assert recover()["final"] == "pre_transport_non_execution"
-        with pytest.raises(DBAPIError, match="Preserve terminal"):
+        with pytest.raises(
+            DBAPIError, match="Cannot discard successor empirical policy history"
+        ):
             command.downgrade(native_db[2], "0038_empirical_unused_approval")
+        with owner.connect() as db:
+            assert db.scalar(
+                text("SELECT version_num FROM public.alembic_version")
+            ) == "0040_empirical_close_override"
+        assert recover()["final"] == "pre_transport_non_execution"
 
 
 def test_held_pretransport_deployment(prepared, peer, monkeypatch, native_db):
