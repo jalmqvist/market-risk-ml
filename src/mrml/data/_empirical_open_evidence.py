@@ -288,6 +288,7 @@ def replay_empirical_open(
         )
         if (
             not result.eligible
+            or result.policy_sha256 != action.policy_sha256
             or result.valid_before is None
             or result.monotonic_before is None
             or canonical(result) != canonical(data["eligibility"])

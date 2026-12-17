@@ -11,6 +11,7 @@ from sqlalchemy.engine import Connection
 from mrml.broker.approval import ApprovalRefused
 from mrml.broker.evidence import Position, Scope
 from mrml.data._ig_dispatch import _freeze_request, _FrozenRequest
+from mrml.data.ig_empirical_policy import empirical_policy_for_digest
 
 
 @dataclass(frozen=True, repr=False)
@@ -76,9 +77,18 @@ def _present_empirical(
         if predecessor is not None
         else None
     )
-    wire = _freeze_request(
-        scope, scope.account_id, row.canonical, row.fingerprint, predecessor=position
-    )
+    try:
+        policy = empirical_policy_for_digest(row.policy_digest)
+        wire = _freeze_request(
+            scope,
+            scope.account_id,
+            row.canonical,
+            row.fingerprint,
+            predecessor=position,
+            policy_version=policy.version,
+        )
+    except ValueError:
+        raise ApprovalRefused("Unrecognized empirical policy or wire") from None
     if wire.digest != row.wire_digest:
         raise ApprovalRefused("Protected and rendered empirical wire digests differ")
     return EmpiricalOpenPresentation(

@@ -704,7 +704,7 @@ def test_consolidated_independent_role_lifecycle(isolated_db, tmp_path):
         approve_empirical_policy,
         publish_empirical_policy,
     )
-    from mrml.data.ig_empirical_policy import CANONICAL, SHA256
+    from mrml.data.ig_empirical_policy import SUCCESSOR_CANONICAL, SUCCESSOR_SHA256
 
     owner, url, migration = isolated_db
     command.upgrade(migration, "0019_protected_recovery")
@@ -712,7 +712,7 @@ def test_consolidated_independent_role_lifecycle(isolated_db, tmp_path):
     config = metadata(tmp_path, account=ACCOUNT.account_id, url=url)
     with admin._admin(config) as db:
         assert all(admin.role_checks(db, deployed=False).values())
-    command.upgrade(migration, "0039_empirical_pretransport")
+    command.upgrade(migration, "0040_empirical_close_override")
     provision(owner)
     create(ExecutionJournal(owner), scope=ACCOUNT, request=REQUEST_V2)
     with owner.begin() as db:
@@ -733,8 +733,10 @@ def test_consolidated_independent_role_lifecycle(isolated_db, tmp_path):
         """),
             {"scope": scope, "principal": next(iter(config.operators.values()))},
         )
-        policy = publish_empirical_policy(db, config.account, CANONICAL, SHA256)
-        approve_empirical_policy(db, config.account, policy, SHA256)
+        policy = publish_empirical_policy(
+            db, config.account, SUCCESSOR_CANONICAL, SUCCESSOR_SHA256
+        )
+        approve_empirical_policy(db, config.account, policy, SUCCESSOR_SHA256)
 
     admission_role, reconciler = (
         protected_config.SERVICE_ROLE,

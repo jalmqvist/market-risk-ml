@@ -77,7 +77,15 @@ from mrml.data._empirical_open_reconciliation import (
 from mrml.data._ig_demo_http import _DemoHTTP
 from mrml.data._ig_dispatch import _FixtureReply
 from mrml.data.ig import IGClient, IGConfirmation, IGNativeExposure
-from mrml.data.ig_empirical_policy import CANONICAL, SHA256
+from mrml.data.ig_empirical_policy import (
+    CANONICAL,
+    ENCODING,
+    EVALUATOR,
+    PROFILE,
+    SHA256,
+    SUCCESSOR_CANONICAL,
+    SUCCESSOR_SHA256,
+)
 from mrml.data.ig_native_market import IGReadTiming
 from mrml.data.protected_acquisition import (
     AcquisitionRefused,
@@ -88,18 +96,25 @@ from mrml.data.protected_acquisition import (
 @pytest.fixture
 def prepared(native_db, request):
     owner, url, _, _, _, _, config = native_db
+    requested = getattr(request, "param", "BUY")
+    side, successor = (requested, False) if isinstance(requested, str) else requested
     opening = commit(
         GateJournal(owner),
         replace(
             REQUEST_V2,
             request_reference="empirical-open",
-            side=getattr(request, "param", "BUY"),
+            side=side,
         ),
     )
     scope = Scope("IG", "demo", config.account_id)
     with owner.begin() as conn:
-        policy = publish_empirical_policy(conn, config.account_id, CANONICAL, SHA256)
-        approve_empirical_policy(conn, config.account_id, policy, SHA256)
+        canonical, digest = (
+            (SUCCESSOR_CANONICAL, SUCCESSOR_SHA256)
+            if successor
+            else (CANONICAL, SHA256)
+        )
+        policy = publish_empirical_policy(conn, config.account_id, canonical, digest)
+        approve_empirical_policy(conn, config.account_id, policy, digest)
         conn.exec_driver_sql("ALTER ROLE mrml_issuer LOGIN")
     issuer = create_engine(url.set(username="mrml_issuer"))
     try:
@@ -2127,7 +2142,8 @@ def test_empirical_postdispatch_reads_are_durable(
             SELECT version_num IN (
                 '0034_empirical_open_atomic', '0035_empirical_full_close',
                 '0036_empirical_close_terminal', '0037_empirical_actual_demo',
-                '0038_empirical_unused_approval', '0039_empirical_pretransport'
+                '0038_empirical_unused_approval', '0039_empirical_pretransport',
+                '0040_empirical_close_override'
             )
             FROM public.alembic_version
         """)
@@ -3308,7 +3324,7 @@ def _enable_actual_fixture(owner, scope_id):
         )
 
 
-def _demo_operator_services(prepared, monkeypatch):
+def _demo_operator_services(prepared, monkeypatch, *, expect_historical_policy=False):
     from test_protected_service import metadata
 
     from mrml.data import protected_service_admin as admin
@@ -3333,7 +3349,10 @@ def _demo_operator_services(prepared, monkeypatch):
             admin.stage_login(db, config, role, password)
             admin.change_login(db, config, role, enabled=True)
     with admin._admin(config) as db:
-        assert all(admin.database_checks(db, config, deployed=True).values())
+        checks = admin.database_checks(db, config, deployed=True)
+        if expect_historical_policy:
+            assert checks.pop("reviewed_empirical_policy") is False
+        assert all(checks.values())
 
     def dsn(role):
         return url.set(
@@ -3525,6 +3544,198 @@ def finalized_open(prepared, peer, monkeypatch, request):
         service.dispose()
 
 
+@pytest.mark.parametrize(
+    ("prepared", "finalized_open", "actual"),
+    [(("BUY", False), False, False), (("BUY", True), True, True)],
+    indirect=["prepared", "finalized_open"],
+    ids=["synthetic", "actual"],
+)
+def test_close_presentation_wire_parity(
+    prepared, finalized_open, close_request, actual
+):
+    owner, _, _, _, scope, issuer = prepared
+    assert finalized_open is not None
+    closing = commit(GateJournal(owner), close_request)
+    suffix = "_actual" if actual else ""
+    with issuer.begin() as db:
+        row = db.execute(
+            text(f"""
+                SELECT * FROM public.mrml_present_empirical_close{suffix}
+                    (:intent, :account, :operator)
+            """),
+            {
+                "intent": closing.id,
+                "account": scope.account_id,
+                "operator": "fixture-operator",
+            },
+        ).one()
+        presentation = present_empirical_close(
+            db, scope, closing.id, "fixture-operator", actual=actual
+        )
+    assert row.canonical == closing.canonical_request
+    assert row.fingerprint == closing.fingerprint
+    assert row.policy_digest == (SUCCESSOR_SHA256 if actual else SHA256)
+    assert row.wire_digest == presentation.wire.digest
+    assert presentation.wire.method == ("POST" if actual else "DELETE")
+
+
+@pytest.mark.parametrize(
+    ("prepared", "finalized_open", "actual", "target_successor"),
+    [
+        (("BUY", False), False, False, True),
+        (("BUY", True), True, True, False),
+        (("BUY", True), False, False, False),
+    ],
+    indirect=["prepared", "finalized_open"],
+    ids=["synthetic", "actual", "successor-to-historical"],
+)
+def test_close_presentation_refuses_changed_policy(
+    prepared, finalized_open, close_request, actual, target_successor
+):
+    owner, _, _, _, scope, issuer = prepared
+    assert finalized_open is not None
+    closing = commit(GateJournal(owner), close_request)
+    with issuer.begin() as db:
+        before = present_empirical_close(
+            db, scope, closing.id, "fixture-operator", actual=actual
+        )
+    with owner.begin() as db:
+        predecessor_before = db.scalar(
+            text("SELECT mrml_authority.empirical_close_predecessor(:scope)"),
+            {"scope": before.scope_id},
+        )
+        assert predecessor_before is not None
+        db.execute(
+            text("""
+                UPDATE mrml_authority.mini_policy_approvals
+                SET retired_at = clock_timestamp(), retired_by = current_user
+                WHERE policy_id = :policy
+            """),
+            {"policy": before.policy_id},
+        )
+        successor = db.execute(
+            text("""
+                INSERT INTO mrml_authority.mini_policy_definitions
+                    (scope_id, profile, encoding, assessment_contract, canonical)
+                VALUES (:scope, :profile, :encoding, :evaluator, :canonical)
+                RETURNING id, digest
+            """),
+            {
+                "scope": before.scope_id,
+                "profile": PROFILE,
+                "encoding": ENCODING,
+                "evaluator": EVALUATOR,
+                "canonical": SUCCESSOR_CANONICAL if target_successor else CANONICAL,
+            },
+        ).one()
+        assert successor.digest == (SUCCESSOR_SHA256 if target_successor else SHA256)
+        db.execute(
+            text("""
+                INSERT INTO mrml_authority.mini_policy_approvals
+                    (policy_id, scope_id, profile, digest)
+                VALUES (:policy, :scope, :profile, :digest)
+            """),
+            {
+                "policy": successor.id,
+                "scope": before.scope_id,
+                "profile": PROFILE,
+                "digest": successor.digest,
+            },
+        )
+        predecessor_after = db.scalar(
+            text("SELECT mrml_authority.empirical_close_predecessor(:scope)"),
+            {"scope": before.scope_id},
+        )
+        assert predecessor_after == predecessor_before
+    with issuer.begin() as db, pytest.raises(ApprovalRefused):
+        present_empirical_close(
+            db, scope, closing.id, "fixture-operator", actual=actual
+        )
+
+
+@pytest.mark.parametrize("prepared", [("BUY", True)], indirect=True)
+def test_successor_open_and_close_presentation(prepared, finalized_open, close_request):
+    owner, _, _, _, scope, issuer = prepared
+    assert finalized_open is not None
+    closing = commit(GateJournal(owner), close_request)
+    with issuer.begin() as db:
+        row = db.execute(
+            text("""
+                SELECT * FROM public.mrml_present_empirical_close
+                    (:intent, :account, :operator)
+            """),
+            {
+                "intent": closing.id,
+                "account": scope.account_id,
+                "operator": "fixture-operator",
+            },
+        ).one()
+        presentation = present_empirical_close(
+            db, scope, closing.id, "fixture-operator"
+        )
+        with pytest.raises(ApprovalRefused):
+            present_empirical_close(
+                db,
+                replace(scope, account_id="wrong-account"),
+                closing.id,
+                "fixture-operator",
+            )
+        with pytest.raises(ApprovalRefused):
+            present_empirical_close(db, scope, closing.id, "wrong-operator")
+    assert presentation.policy_digest == SUCCESSOR_SHA256
+    assert row.wire_digest == presentation.wire.digest
+    assert row.canonical == closing.canonical_request
+    assert row.fingerprint == closing.fingerprint
+    assert presentation.wire.method == "POST"
+    assert presentation.wire.headers[-1] == ("_method", "DELETE")
+
+
+@pytest.mark.parametrize("prepared", [("BUY", True)], indirect=True)
+def test_successor_close_readback_refuses_corrupt_policy_binding(
+    prepared, finalized_open, close_request
+):
+    owner, url, config, _, scope, issuer = prepared
+    assert finalized_open is not None
+    closing = commit(GateJournal(owner), close_request)
+    with issuer.begin() as conn:
+        presentation = present_empirical_close(
+            conn, scope, closing.id, "fixture-operator"
+        )
+        issue_empirical_close(
+            conn, presentation, presentation.started_at + timedelta(seconds=90)
+        )
+    principal = next(iter(config.operators.values()))
+    read = text("""
+        SELECT mrml_acquisition_api.read_empirical_close_predecessor(
+            :intent, :principal)
+    """)
+    args = {"intent": closing.id, "principal": principal}
+    service = create_engine(url.set(username="mrml_admission_service"))
+    try:
+        with service.connect() as conn:
+            assert conn.scalar(read, args) is not None
+        # Isolated corruption exercises refusal; rollback restores immutable evidence.
+        with owner.connect() as conn, conn.begin() as transaction:
+            conn.exec_driver_sql("SET LOCAL session_replication_role = replica")
+            conn.execute(
+                text("""
+                    UPDATE mrml_authority.empirical_open_approvals
+                    SET policy_digest = :digest WHERE authorization_id = :approval
+                """),
+                {"digest": SHA256, "approval": presentation.authorization_id},
+            )
+            conn.exec_driver_sql("SET LOCAL session_replication_role = origin")
+            conn.exec_driver_sql(
+                "SET LOCAL SESSION AUTHORIZATION mrml_admission_service"
+            )
+            assert conn.scalar(read, args) is None
+            transaction.rollback()
+        with service.connect() as conn:
+            assert conn.scalar(read, args) is not None
+    finally:
+        service.dispose()
+
+
 def test_close_presentation_requires_native_backed_acceptance(prepared, close_request):
     owner, _, _, opening, scope, issuer = prepared
     issue(prepared)
@@ -3536,7 +3747,12 @@ def test_close_presentation_requires_native_backed_acceptance(prepared, close_re
             present_empirical_close(db, scope, opening.id, "fixture-operator")
 
 
-@pytest.mark.parametrize("prepared", ["BUY", "SELL"], indirect=True)
+@pytest.mark.parametrize(
+    "prepared",
+    ["BUY", "SELL", ("BUY", True), ("SELL", True)],
+    indirect=True,
+    ids=["historical-buy", "historical-sell", "successor-buy", "successor-sell"],
+)
 def test_connected_protected_close(
     prepared, finalized_open, close_request, peer, monkeypatch
 ):
@@ -3700,7 +3916,11 @@ def test_connected_protected_close(
         worker = workers[outcomes.index(True)]
     assert fixture.calls == [approval.wire]
     wire = fixture.calls[0]
-    assert wire.method == "DELETE"
+    if approval.policy_digest == SUCCESSOR_SHA256:
+        assert wire.method == "POST"
+        assert wire.headers[-1] == ("_method", "DELETE")
+    else:
+        assert wire.method == "DELETE"
     assert wire.url.endswith("/positions/otc")
     assert dict(wire.headers)["VERSION"] == "1"
     assert wire.body == (
@@ -3822,8 +4042,11 @@ def test_close_upgrade_preserves_finalized_open(
     [
         pytest.param("BUY", False, False, id="BUY-synthetic"),
         pytest.param("SELL", False, False, id="SELL-synthetic"),
-        pytest.param("BUY", True, True, id="actual"),
-        pytest.param("SELL", "operator", "operator", id="actual-operator"),
+        pytest.param(("BUY", True), True, True, id="actual"),
+        pytest.param(("SELL", True), "operator", "operator", id="actual-operator"),
+        pytest.param(("BUY", True), False, False, id="successor-buy-synthetic"),
+        pytest.param(("SELL", True), False, False, id="successor-sell-synthetic"),
+        pytest.param(("BUY", True), True, True, id="successor-actual"),
     ],
     indirect=["prepared", "finalized_open"],
 )
@@ -3851,6 +4074,19 @@ def test_connected_terminal_close(
         presentation = present_empirical_close(
             conn, scope, closing.id, "fixture-operator", actual=bool(actual)
         )
+        if presentation.policy_digest == SUCCESSOR_SHA256:
+            assert presentation.wire.operation == "CLOSE"
+            assert presentation.wire.method == "POST"
+            assert presentation.wire.headers[-2:] == (
+                ("VERSION", "1"),
+                ("_method", "DELETE"),
+            )
+            assert presentation.wire.body == (
+                b'{"dealId":"BOOKEDMINI","direction":"'
+                + close_request.side.encode()
+                + b'","orderType":"MARKET","timeInForce":"FILL_OR_KILL",'
+                + b'"size":0.10}'
+            )
         issue_empirical_close(
             conn, presentation, presentation.started_at + timedelta(seconds=115)
         )
@@ -3939,6 +4175,16 @@ def test_connected_terminal_close(
     assert fixture.calls == [presentation.wire]
     assert len(broker.calls) == 15
     with owner.connect() as conn:
+        assert (
+            conn.scalar(
+                text("""
+                SELECT wire_digest FROM mrml_authority.empirical_open_approvals
+                WHERE authorization_id = :authorization
+            """),
+                {"authorization": presentation.authorization_id},
+            )
+            == presentation.wire.digest
+        )
         close_attempt = conn.scalar(
             text("""
             SELECT id FROM mrml_authority.dispatch_attempts WHERE operation = 'CLOSE'
@@ -3982,6 +4228,24 @@ def test_connected_terminal_close(
     finalize = text("""
         SELECT mrml_acquisition_api.finalize_empirical_close(:a,:p,:account)
     """)
+    if presentation.policy_digest == SUCCESSOR_SHA256:
+        # Synthetic corruption is rolled back; the immutable OPEN binding must
+        # not be reinterpreted under a different policy during replay.
+        with owner.connect() as conn, conn.begin() as transaction:
+            conn.exec_driver_sql("SET LOCAL session_replication_role = replica")
+            conn.execute(
+                text("""
+                    UPDATE mrml_authority.dispatch_attempts SET policy_digest = :digest
+                    WHERE id = :attempt
+                """),
+                {"digest": SHA256, "attempt": open_attempt},
+            )
+            conn.exec_driver_sql("SET LOCAL session_replication_role = origin")
+            conn.exec_driver_sql(
+                "SET LOCAL SESSION AUTHORIZATION mrml_reconciliation_service"
+            )
+            assert conn.scalar(finalize, args) is None
+            transaction.rollback()
     if close_request.side == "SELL" and not actual:
         # Substitute otherwise valid-looking native source rows inside disposable
         # transactions. The proof must still derive exact attribution from the source.
@@ -4101,6 +4365,11 @@ def test_connected_terminal_close(
             == "expected"
         )
     with owner.connect() as conn:
+        assert set(
+            conn.scalars(
+                text("SELECT operation FROM mrml_authority.empirical_open_decisions")
+            )
+        ) == {"OPEN", "CLOSE"}
         receipts = conn.scalars(
             text("""
             SELECT reads->0 FROM mrml_authority.empirical_dispatch_preflights
@@ -4126,6 +4395,27 @@ def test_connected_terminal_close(
     assert fixture.calls == [presentation.wire]
 
 
+def test_actual_issuance_refuses_historical_policy(prepared):
+    owner, _, _, opening, scope, issuer = prepared
+    with issuer.begin() as conn:
+        presentation = present_empirical_open(
+            conn, scope, opening.id, "fixture-operator", actual=True
+        )
+        assert presentation.policy_digest == SHA256
+        with pytest.raises(DBAPIError), conn.begin_nested():
+            issue_empirical_open(
+                conn, presentation, presentation.started_at + timedelta(seconds=90)
+            )
+    with owner.connect() as conn:
+        assert (
+            conn.scalar(
+                text("SELECT count(*) FROM mrml_authority.empirical_open_approvals")
+            )
+            == 0
+        )
+
+
+@pytest.mark.parametrize("prepared", [("BUY", True)], indirect=True)
 def test_actual_demo_default_disabled_and_open_credit_survives_failure(
     prepared, peer, monkeypatch
 ):
@@ -4174,6 +4464,7 @@ def test_actual_demo_default_disabled_and_open_credit_survives_failure(
 
 
 @pytest.mark.parametrize("failure", ["interrupted", "malformed", "expired"])
+@pytest.mark.parametrize("prepared", [("BUY", True)], indirect=True)
 def test_actual_demo_dispatch_failure_stays_held(prepared, peer, monkeypatch, failure):
     owner, _, config, opening, scope, issuer = prepared
     with issuer.begin() as conn:
@@ -4243,6 +4534,7 @@ def test_actual_demo_dispatch_failure_stays_held(prepared, peer, monkeypatch, fa
 
 
 @pytest.mark.parametrize("diagnostic_failure", [False, True])
+@pytest.mark.parametrize("prepared", [("BUY", True)], indirect=True)
 def test_actual_demo_http_error_stays_unknown_and_reports_after_commit(
     prepared, peer, monkeypatch, diagnostic_failure
 ):
@@ -4315,6 +4607,188 @@ def test_actual_demo_http_error_stays_unknown_and_reports_after_commit(
         ).one() == ("unknown", "pending")
 
 
+@pytest.mark.parametrize("native_db", ["0039_empirical_pretransport"], indirect=True)
+def test_unknown_historical_actual_evidence_survives_0040_upgrade(
+    native_db, prepared, peer, monkeypatch
+):
+    owner, _, config, opening, scope, issuer = prepared
+    with issuer.begin() as conn:
+        presentation = present_empirical_open(
+            conn, scope, opening.id, "fixture-operator", actual=True
+        )
+        issue_empirical_open(
+            conn, presentation, presentation.started_at + timedelta(seconds=90)
+        )
+    _enable_actual_fixture(owner, presentation.scope_id)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses,
+        [
+            Stream({**SESSION_INFO, "dealingEnabled": True}),
+            RequestException("Synthetic reconciliation failure"),
+        ],
+    )
+    fixture = SyntheticOpenFixture(_FixtureReply(400, b"{}"), [])
+    worker = _actual_http_worker(
+        monkeypatch, config, broker, fixture, presentation.wire
+    )
+    with pytest.raises(AcquisitionRefused):
+        worker._admit(opening.id, peer)
+    assert fixture.calls == [presentation.wire]
+
+    def snapshot():
+        with owner.connect() as conn:
+            return conn.execute(
+                text("""
+                SELECT to_jsonb(ap), to_jsonb(a), to_jsonb(o),
+                    to_jsonb(h), to_jsonb(d),
+                    mrml_authority.native_hold_state(h.id)
+                FROM mrml_authority.dispatch_attempts a
+                JOIN mrml_authority.empirical_open_approvals ap
+                    ON ap.authorization_id = a.authorization_id
+                JOIN mrml_authority.empirical_dispatch_outcomes o
+                    ON o.attempt_id = a.id
+                JOIN mrml_authority.native_recovery_holds h
+                    ON h.id = a.admission_hold_id
+                JOIN mrml_authority.empirical_open_decisions d
+                    ON d.id = a.empirical_decision_id
+            """)
+            ).one()
+
+    before = snapshot()
+    assert before[2]["outcome"] == "unknown"
+    assert before[-1] == "pending"
+    assert before[1]["policy_digest"] == SHA256
+    assert before[4]["operation"] == "OPEN"
+    command.upgrade(native_db[2], "0040_empirical_close_override")
+    assert snapshot() == before
+    with pytest.raises(AcquisitionWriteUnconfirmed):
+        worker._admit(opening.id, peer)
+    assert fixture.calls == [presentation.wire]
+
+
+@pytest.mark.parametrize("native_db", ["0039_empirical_pretransport"], indirect=True)
+def test_unknown_historical_close_evidence_survives_0040_upgrade(
+    native_db, prepared, finalized_open, close_request, peer, monkeypatch
+):
+    owner, _, config, _, scope, issuer = prepared
+    _, position, _ = finalized_open
+    closing = commit(GateJournal(owner), close_request)
+    with issuer.begin() as conn:
+        presentation = present_empirical_close(
+            conn, scope, closing.id, "fixture-operator"
+        )
+        issue_empirical_close(
+            conn, presentation, presentation.started_at + timedelta(seconds=115)
+        )
+    time.sleep(60)
+    broker = transport(
+        monkeypatch,
+        market=native_v2_payload(),
+        funds=25,
+        positions={"positions": [position]},
+    )
+    broker.responses = chain(
+        broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True})]
+    )
+    fixture = SyntheticOpenFixture(_FixtureReply(400, b"{}"), [])
+    worker = ProtectedSyntheticEmpiricalDispatch(config, broker, fixture)
+    worker._admit_close(closing.id, peer)
+    assert fixture.calls == [presentation.wire]
+
+    def snapshot():
+        with owner.connect() as conn:
+            return conn.execute(
+                text("""
+                SELECT to_jsonb(ap), to_jsonb(a), to_jsonb(o),
+                    to_jsonb(h), to_jsonb(d),
+                    mrml_authority.native_hold_state(h.id),
+                    (SELECT count(*) FROM mrml_authority.empirical_close_results)
+                FROM mrml_authority.dispatch_attempts a
+                JOIN mrml_authority.empirical_open_approvals ap
+                    ON ap.authorization_id = a.authorization_id
+                JOIN mrml_authority.empirical_dispatch_outcomes o
+                    ON o.attempt_id = a.id
+                JOIN mrml_authority.native_recovery_holds h
+                    ON h.id = a.admission_hold_id
+                JOIN mrml_authority.empirical_open_decisions d
+                    ON d.id = a.empirical_decision_id
+                WHERE a.operation = 'CLOSE'
+            """)
+            ).one()
+
+    before = snapshot()
+    assert before[2]["outcome"] == "unknown"
+    assert before[1]["policy_digest"] == SHA256
+    assert before[4]["operation"] == "CLOSE"
+    assert before[-2:] == ("pending", 0)
+    command.upgrade(native_db[2], "0040_empirical_close_override")
+    assert snapshot() == before
+    with pytest.raises((AcquisitionRefused, AdmissionRecoveryPending)):
+        worker._admit_close(closing.id, peer)
+    assert fixture.calls == [presentation.wire]
+
+
+@pytest.mark.parametrize("native_db", ["0039_empirical_pretransport"], indirect=True)
+def test_historical_actual_send_refused_after_0040_upgrade(
+    native_db, prepared, peer, monkeypatch
+):
+    owner, _, config, opening, scope, issuer = prepared
+    with issuer.begin() as conn:
+        presentation = present_empirical_open(
+            conn, scope, opening.id, "fixture-operator", actual=True
+        )
+        issue_empirical_open(
+            conn, presentation, presentation.started_at + timedelta(seconds=90)
+        )
+    _enable_actual_fixture(owner, presentation.scope_id)
+    broker = transport(monkeypatch, market=native_v2_payload(), funds=2000)
+    broker.responses = chain(
+        broker.responses, [Stream({**SESSION_INFO, "dealingEnabled": True})]
+    )
+    fixture = SyntheticOpenFixture(
+        _FixtureReply(200, b'{"dealReference":"fixture"}'), []
+    )
+    worker = _actual_http_worker(
+        monkeypatch, config, broker, fixture, presentation.wire
+    )
+    phase = worker._phase
+    upgraded = []
+    refused = []
+
+    def upgrade_before_send(db, binding, stage, payload=None):
+        if stage == "send":
+            command.upgrade(native_db[2], "0040_empirical_close_override")
+            assert db.execute(
+                "SELECT clock_timestamp() < %s::timestamptz", (binding["deadline"],)
+            ).fetchone()[0]
+            upgraded.append(True)
+        try:
+            return phase(db, binding, stage, payload)
+        except psycopg.Error as error:
+            refused.append(str(error))
+            raise
+
+    monkeypatch.setattr(worker, "_phase", upgrade_before_send)
+    with pytest.raises(AcquisitionRefused):
+        worker._admit(opening.id, peer)
+    assert upgraded == [True]
+    assert (
+        len(refused) == 1
+        and "Empirical dispatch gate or deadline refused" in refused[0]
+    )
+    assert fixture.calls == []
+    with owner.connect() as conn:
+        assert conn.execute(
+            text("""
+            SELECT a.policy_digest,
+                mrml_authority.native_hold_state(a.admission_hold_id),
+                (SELECT count(*) FROM mrml_authority.empirical_dispatch_outcomes)
+            FROM mrml_authority.dispatch_attempts a
+        """)
+        ).one() == (SHA256, "pending", 0)
+
+
 def test_actual_demo_refuses_synthetic_approval(prepared, peer, monkeypatch):
     owner, _, config, opening, _, _ = prepared
     presentation = issue(prepared)
@@ -4339,6 +4813,7 @@ def test_actual_demo_refuses_synthetic_approval(prepared, peer, monkeypatch):
 
 
 @pytest.mark.parametrize("expired_approval", [False, True])
+@pytest.mark.parametrize("prepared", [("BUY", True)], indirect=True)
 def test_operator_restart_preserves_uncertain_attempt(
     prepared, monkeypatch, expired_approval
 ):
@@ -4462,7 +4937,9 @@ def test_unused_open_upgrade_and_concurrent_issuance(prepared, native_db):
             ).all()
 
     original = history()
-    command.upgrade(migration, "head")
+    # This test covers the 0038 unused-approval rule. Revision 0040 separately
+    # disallows new actual-demo issuance under the historical policy.
+    command.upgrade(migration, "0038_empirical_unused_approval")
     assert history() == original
     time.sleep(0.45)
     ready = Barrier(2)
@@ -4500,6 +4977,7 @@ def test_unused_open_upgrade_and_concurrent_issuance(prepared, native_db):
 
 
 @pytest.mark.parametrize("commit_credit", [True, False])
+@pytest.mark.parametrize("prepared", [("BUY", True)], indirect=True)
 def test_unused_open_credit_race(prepared, commit_credit):
     owner, _, config, opening, scope, issuer = prepared
     second = commit(GateJournal(owner), replace(REQUEST_V2, request_reference="second"))
@@ -4542,6 +5020,7 @@ def test_unused_open_credit_race(prepared, commit_credit):
 
 
 @pytest.mark.parametrize("committed_preflight", [False, True])
+@pytest.mark.parametrize("prepared", [("BUY", True)], indirect=True)
 def test_actual_pretransport_recovery(
     prepared, peer, monkeypatch, committed_preflight, native_db
 ):
@@ -4685,8 +5164,15 @@ def test_actual_pretransport_recovery(
         assert len(writes) == 2
         monkeypatch.setattr(reconciliation, "connect", connect)
         assert recover()["final"] == "pre_transport_non_execution"
-        with pytest.raises(DBAPIError, match="Preserve terminal"):
+        with pytest.raises(
+            DBAPIError, match="Cannot discard successor empirical policy history"
+        ):
             command.downgrade(native_db[2], "0038_empirical_unused_approval")
+        with owner.connect() as db:
+            assert db.scalar(
+                text("SELECT version_num FROM public.alembic_version")
+            ) == "0040_empirical_close_override"
+        assert recover()["final"] == "pre_transport_non_execution"
 
 
 def test_held_pretransport_deployment(prepared, peer, monkeypatch, native_db):
@@ -4696,7 +5182,9 @@ def test_held_pretransport_deployment(prepared, peer, monkeypatch, native_db):
     from mrml.data._protected_service_config import SERVICE_ROLE
 
     owner, _, config, opening, scope, issuer = prepared
-    admission, reconciliation, _ = _demo_operator_services(prepared, monkeypatch)
+    admission, reconciliation, _ = _demo_operator_services(
+        prepared, monkeypatch, expect_historical_policy=True
+    )
     command.downgrade(native_db[2], "0038_empirical_unused_approval")
     with issuer.begin() as db:
         approval = present_empirical_open(
@@ -4738,11 +5226,13 @@ def test_held_pretransport_deployment(prepared, peer, monkeypatch, native_db):
                 f"REVOKE CONNECT ON DATABASE {native_db[1].database} FROM {role}"
             )
     time.sleep(float(wait) + 0.05)
-    command.upgrade(native_db[2], "0039_empirical_pretransport")
+    command.upgrade(native_db[2], "0040_empirical_close_override")
     provision(owner)
     with admin._admin(admission.config) as db:
         checks = admin.database_checks(db, admission.config, deployed=False)
-        assert not checks.pop("account_hold_clear") and all(checks.values())
+        assert not checks.pop("account_hold_clear")
+        assert not checks.pop("reviewed_empirical_policy")
+        assert all(checks.values())
     for role in (SERVICE_ROLE, admin.RECONCILIATION_ROLE):
         with admin._admin(admission.config, writable=True) as db:
             admin.stage_login(db, admission.config, role, "fixture-only-protected")
@@ -4758,7 +5248,9 @@ def test_held_pretransport_deployment(prepared, peer, monkeypatch, native_db):
     assert not status["active"] and not status["unresolved_hold"]
     assert status["slots"] == {"OPEN": True}
     with admin._admin(admission.config) as db:
-        assert all(admin.database_checks(db, admission.config, deployed=True).values())
+        checks = admin.database_checks(db, admission.config, deployed=True)
+        assert not checks.pop("reviewed_empirical_policy")
+        assert all(checks.values())
         primary, marker, source = db.execute("""
             SELECT e.primary_snapshot_sha256, e.marker_snapshot_sha256, n.source_digest
             FROM mrml_authority.native_recovery_events e
@@ -4773,6 +5265,7 @@ def test_held_pretransport_deployment(prepared, peer, monkeypatch, native_db):
     "entitlement",
     [{}, {"dealingEnabled": False}, {"dealingEnabled": None}, {"dealingEnabled": 1}],
 )
+@pytest.mark.parametrize("prepared", [("BUY", True)], indirect=True)
 def test_actual_login_entitlement_required(prepared, peer, monkeypatch, entitlement):
     owner, _, config, opening, scope, issuer = prepared
     with issuer.begin() as db:
@@ -4796,6 +5289,7 @@ def test_actual_login_entitlement_required(prepared, peer, monkeypatch, entitlem
 @pytest.mark.parametrize(
     "failure", ["transport", "session_validation", "preflight_sql"]
 )
+@pytest.mark.parametrize("prepared", [("BUY", True)], indirect=True)
 def test_sanitized_actual_preflight_failure(
     prepared, peer, monkeypatch, capfd, failure
 ):

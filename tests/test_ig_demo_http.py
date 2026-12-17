@@ -3,6 +3,8 @@
 import hashlib
 import json
 from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 from time import monotonic
 from uuid import UUID
 
@@ -25,6 +27,133 @@ _CREDENTIALS = {
     "CST": "fixture-cst",
     "X-SECURITY-TOKEN": "fixture-token",
 }
+
+
+def test_override_transport_refuses_inconsistent_contracts(monkeypatch):
+    transport = _DemoHTTP()
+    wire = _FrozenRequest(
+        Scope("IG", "demo", "fixture-account"),
+        "POST",
+        DEMO_GATEWAY + "/positions/otc",
+        (
+            ("Accept", "application/json"),
+            ("Content-Type", "application/json"),
+            ("VERSION", "1"),
+            ("_method", "DELETE"),
+        ),
+        b'{"size":0.10}',
+        "fixture",
+        None,
+        "CLOSE",
+    )
+    monkeypatch.setattr(transport, "_transfer", lambda *args: pytest.fail("sent"))
+    base = wire.headers[:2]
+    for method, headers in (
+        ("POST", base + (("VERSION", "1"),)),
+        ("POST", base + (("VERSION", "1"), ("_method", "PATCH"))),
+        ("POST", base + (("VERSION", "2"), ("_method", "DELETE"))),
+        ("DELETE", wire.headers),
+        ("POST", wire.headers + (("_method", "DELETE"),)),
+        ("POST", wire.headers + (("_METHOD", "DELETE"),)),
+        ("PUT", wire.headers),
+        ("POST", base + (("VERSION", "3"), ("_method", "DELETE"))),
+    ):
+        with pytest.raises(ValueError):
+            transport._mutate(
+                replace(wire, method=method, headers=headers),
+                _CREDENTIALS,
+                monotonic() + 1,
+            )
+    with pytest.raises(ValueError):
+        transport._mutate(
+            replace(wire, url=wire.url + "/other"), _CREDENTIALS, monotonic() + 1
+        )
+    for operation in (None, "OPEN", "OTHER"):
+        with pytest.raises(ValueError):
+            transport._mutate(
+                replace(wire, operation=operation), _CREDENTIALS, monotonic() + 1
+            )
+
+
+def test_override_localhost_receives_one_exact_request_on_http_error(monkeypatch):
+    received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            received.append((self.command, self.path, self.headers, body))
+            self.send_response(400)
+            self.end_headers()
+            self.wfile.write(b"fixture error")
+
+        def log_message(self, *_):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    original_curl = pycurl.Curl
+
+    class LocalCurl:
+        def __init__(self):
+            self.handle = original_curl()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            self.handle.close()
+
+        def setopt(self, key, value):
+            # Keep validation on the production URL; redirect only the fixture socket.
+            if key == pycurl.URL:
+                assert value == DEMO_GATEWAY + "/positions/otc"
+                value = (
+                    f"http://127.0.0.1:{server.server_port}/gateway/deal/positions/otc"
+                )
+            elif key == pycurl.PROTOCOLS:
+                value = pycurl.PROTO_HTTP
+            self.handle.setopt(key, value)
+
+        def perform(self):
+            self.handle.perform()
+
+        def getinfo(self, key):
+            return self.handle.getinfo(key)
+
+    monkeypatch.setattr(pycurl, "Curl", LocalCurl)
+    wire = _FrozenRequest(
+        Scope("IG", "demo", "fixture-account"),
+        "POST",
+        DEMO_GATEWAY + "/positions/otc",
+        (
+            ("Accept", "application/json"),
+            ("Content-Type", "application/json"),
+            ("VERSION", "1"),
+            ("_method", "DELETE"),
+        ),
+        b'{"dealId":"DEAL1","direction":"SELL","orderType":"MARKET",'
+        b'"timeInForce":"FILL_OR_KILL","size":0.10}',
+        "fixture",
+        None,
+        "CLOSE",
+    )
+    try:
+        reply = _DemoHTTP()._mutate(wire, _CREDENTIALS, monotonic() + 1)
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+    assert reply == _FixtureReply(400, b"fixture error")
+    assert len(received) == 1
+    method, path, headers, body = received[0]
+    assert (method, path, headers["VERSION"], headers["_method"], body) == (
+        "POST",
+        "/gateway/deal/positions/otc",
+        "1",
+        "DELETE",
+        wire.body,
+    )
 
 
 @pytest.mark.parametrize(("method", "version"), [("POST", "2"), ("DELETE", "1")])
@@ -67,8 +196,14 @@ def test_native_transfer_sends_exact_bytes_once_without_fallback(
         b'{"size":0.10}',
         "fixture",
         None,
+        "OPEN" if method == "POST" else "CLOSE",
     )
     transport = _DemoHTTP()
+    for operation in (None, "CLOSE" if method == "POST" else "OPEN"):
+        with pytest.raises(ValueError):
+            transport._mutate(
+                replace(wire, operation=operation), _CREDENTIALS, monotonic() + 1
+            )
     for url in (
         "https://api.ig.com/gateway/deal/positions/otc",
         "https://fixture.invalid/gateway/deal/positions/otc",
@@ -214,15 +349,15 @@ def test_success_response_and_transport_without_response_emit_no_http_event(
 
 
 @pytest.mark.parametrize(
-    ("method", "operation"),
-    [("POST", "OPEN"), ("DELETE", "CLOSE")],
+    "operation",
+    ["OPEN", "CLOSE"],
 )
 def test_actual_worker_emits_after_dispatch_hook_without_affecting_it(
-    monkeypatch, method, operation
+    monkeypatch, operation
 ):
     worker = object.__new__(ProtectedActualDemoWorker)
     body = b'{"errorCode":"error.position.rejected"}'
-    worker._mutation_response = (method, _FixtureReply(400, body))
+    worker._mutation_response = (operation, _FixtureReply(400, body))
     attempt = UUID("a7a5e3d4-85a3-4f4b-94b6-06e26d010d19")
     emitted = []
     monkeypatch.setattr(
@@ -246,7 +381,7 @@ def test_actual_worker_emits_after_dispatch_hook_without_affecting_it(
 
 def test_actual_worker_suppresses_diagnostic_emission_failure(monkeypatch):
     worker = object.__new__(ProtectedActualDemoWorker)
-    worker._mutation_response = ("DELETE", _FixtureReply(400, b"{}"))
+    worker._mutation_response = ("CLOSE", _FixtureReply(400, b"{}"))
 
     def fail(*_):
         raise RuntimeError("synthetic log failure")
@@ -263,7 +398,7 @@ def test_actual_worker_suppresses_diagnostic_emission_failure(monkeypatch):
 
 def test_actual_worker_preserves_reconciliation_failure(monkeypatch):
     worker = object.__new__(ProtectedActualDemoWorker)
-    worker._mutation_response = ("DELETE", _FixtureReply(400, b"{}"))
+    worker._mutation_response = ("CLOSE", _FixtureReply(400, b"{}"))
     emitted = []
 
     def fail(*_):

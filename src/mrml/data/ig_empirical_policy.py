@@ -1,7 +1,7 @@
 """Maintainer-reviewed immutable policy for the bounded rc1 demo experiment."""
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import timedelta
 from decimal import Decimal
 from typing import Final
@@ -54,6 +54,11 @@ class WireTerms:
     version: str
     static_body: tuple[tuple[str, str | int | bool], ...]
     action_fields: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class MethodOverrideWireTerms(WireTerms):
+    headers: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True)
@@ -198,9 +203,36 @@ def _number(value: object) -> str | int:
 CANONICAL: Final = encode_empirical_policy()
 SHA256: Final = digest(CANONICAL)
 
+# A recognized definition only: publication, approval and selection remain
+# separate protected operations. The active evaluator still accepts v0.1.0.
+SUCCESSOR: Final = replace(
+    APPROVED,
+    version="0.1.1",
+    closing_wire=MethodOverrideWireTerms(
+        method="POST",
+        version=APPROVED.closing_wire.version,
+        static_body=APPROVED.closing_wire.static_body,
+        action_fields=APPROVED.closing_wire.action_fields,
+        headers=(("_method", "DELETE"),),
+    ),
+)
+SUCCESSOR_CANONICAL: Final = encode_empirical_policy(SUCCESSOR)
+SUCCESSOR_SHA256: Final = digest(SUCCESSOR_CANONICAL)
+
 
 def decode_empirical_policy(canonical: str, expected_digest: str) -> EmpiricalPolicy:
-    """The rc1 evaluator implements exactly one reviewed policy version."""
-    if canonical != CANONICAL or expected_digest != SHA256:
-        raise ValueError("Exact reviewed empirical policy bytes and digest required")
-    return APPROVED
+    """Recognize exact reviewed policy bytes without granting authority."""
+    if canonical == CANONICAL and expected_digest == SHA256:
+        return APPROVED
+    if canonical == SUCCESSOR_CANONICAL and expected_digest == SUCCESSOR_SHA256:
+        return SUCCESSOR
+    raise ValueError("Exact reviewed empirical policy bytes and digest required")
+
+
+def empirical_policy_for_digest(expected_digest: str) -> EmpiricalPolicy:
+    """Resolve a trusted protected policy digest to its reviewed definition."""
+    if expected_digest == SHA256:
+        return APPROVED
+    if expected_digest == SUCCESSOR_SHA256:
+        return SUCCESSOR
+    raise ValueError("Exact reviewed empirical policy digest required")

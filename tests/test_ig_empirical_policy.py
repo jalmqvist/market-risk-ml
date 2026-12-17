@@ -50,6 +50,8 @@ from mrml.data.ig_empirical_policy import (
     ENCODING,
     PROFILE,
     SHA256,
+    SUCCESSOR_CANONICAL,
+    SUCCESSOR_SHA256,
     decode_empirical_policy,
     encode_empirical_policy,
 )
@@ -146,6 +148,18 @@ def test_reviewed_canonical_encoding_and_digest():
             decode_empirical_policy(changed, digest(changed))
     with pytest.raises(ValueError):
         decode_policy(CANONICAL, SHA256)
+
+
+def test_successor_open_eligibility_binds_reviewed_policy_and_wire():
+    opening = replace(action(), policy_sha256=SUCCESSOR_SHA256)
+    result = evaluate(canonical_policy=SUCCESSOR_CANONICAL, action=opening)
+    assert result.eligible, result.refusals
+    assert result.policy_sha256 == SUCCESSOR_SHA256
+    refused = evaluate(
+        canonical_policy=SUCCESSOR_CANONICAL,
+        action=replace(opening, wire_sha256="0" * 64),
+    )
+    assert not refused.eligible
 
 
 @pytest.mark.parametrize(("side", "price"), [("BUY", "10814.4"), ("SELL", "10813.1")])
@@ -372,6 +386,31 @@ def test_close_uses_separate_spread_and_current_protection_without_open_risk():
     )
     assert result.eligible, result.refusals
     assert result.economics is None and result.required_sek is None
+    successor_wire = _freeze_request(
+        SCOPE,
+        SCOPE.account_id,
+        binding.canonical,
+        binding.fingerprint,
+        predecessor=Position("CLOSE01", APPROVED.epic, "BUY", D(".10")),
+        policy_version="0.1.1",
+    )
+    successor_action = replace(
+        binding, policy_sha256=SUCCESSOR_SHA256, wire_sha256=successor_wire.digest
+    )
+    successor_result = evaluate(
+        canonical_policy=SUCCESSOR_CANONICAL,
+        action=successor_action,
+        predecessor=prior,
+        capture=capture(quote=wider_quote("5"), account=account),
+    )
+    assert successor_result.eligible, successor_result.refusals
+    assert successor_result.policy_sha256 == SUCCESSOR_SHA256
+    assert not evaluate(
+        canonical_policy=SUCCESSOR_CANONICAL,
+        action=replace(successor_action, wire_sha256=binding.wire_sha256),
+        predecessor=prior,
+        capture=capture(quote=wider_quote("5"), account=account),
+    ).eligible
     assert not evaluate(capture=capture(quote=wider_quote("2.001"))).eligible
     later = native_v4(broker_second=2, start=2, end=2.4)
     for spread, permitted in (("5", True), ("5.001", False)):
