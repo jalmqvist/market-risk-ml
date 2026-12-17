@@ -1,0 +1,14 @@
+# Build release artifacts from a clean Git export, not a local operational checkout.
+include alembic.ini
+include requirements-dev.txt
+include docker-compose.yml
+include Makefile
+include .env.example
+recursive-include migrations *.py *.mako
+recursive-include scripts *.py *.sql
+recursive-include deploy *.service *.socket *.example mrml-local
+recursive-include docs *.md
+recursive-include tests *.py *.json *.parquet *.csv
+recursive-include PARITY *.py *.md *.json *.csv *.parquet
+global-exclude *.pyc *.pyo
+prune **/__pycache__
