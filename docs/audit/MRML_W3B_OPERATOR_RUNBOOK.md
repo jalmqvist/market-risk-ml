@@ -16,6 +16,15 @@ See the [W4C record](MRML_W4C_BROKER_ACCEPTANCE_20261214.md). Resume with
 W4D operational preparation and separate authorization before arming.
 No B3/B4 authority follows from W4B or W4C acceptance.
 
+**RC1 acceptance update (2026-12-17).** The 0040 deployment and actual
+protected demo lifecycle passed at PR #76's merged implementation. See the
+[final acceptance](MRML_W4D_B4_4_ACTUAL_LIFECYCLE_ACCEPTANCE_20261217.md). The following instructions cover
+the successor release. An accepted historical scope remains spent; never
+reuse it or clear holds/slots to stage another experiment. A separately
+reviewed fresh scope/installation is required, and general repeated
+same-account execution is not supported. The earlier 0037 checkpoint above
+is historical.
+
 ## Stage the consolidated deployment
 
 1. Verify the reviewed application SHA, exact PostgreSQL cluster identifier,
@@ -26,7 +35,7 @@ No B3/B4 authority follows from W4B or W4C acceptance.
    0019 administrator tooling to revoke the existing admission login before
    migrating. Preserve the marker and evidence directories.
 2. On the dedicated database, run the reviewed release's
-   `alembic upgrade 0037_empirical_actual_demo` as the migration owner and
+   `alembic upgrade 0040_empirical_close_override` as the migration owner and
    `psql -v ON_ERROR_STOP=1 -f scripts/postgres/provision_roles.sql` as the
    database-owning administrator. Both restricted services must be NOLOGIN
    before provisioning or reprovisioning. Run the exact catalog comparison
@@ -42,9 +51,11 @@ No B3/B4 authority follows from W4B or W4C acceptance.
    service-scope row and active principal bindings in the database.
 4. Use the existing owner functions `publish_empirical_policy` and
    `approve_empirical_policy` in `mrml.broker.mini_policy_admin` with that
-   account and `CANONICAL` and `SHA256` from
+   account and `SUCCESSOR_CANONICAL` and `SUCCESSOR_SHA256` from
    `mrml.data.ig_empirical_policy`. Record the resulting policy ID privately.
-   Require the exact applicable approval. Ordinary and native operational
+   Require the exact applicable v0.1.1 approval (SHA-256
+   `22f5e2ccd65f11b352e0691c225afe5cd9ae630337abe8e86fc47b5472ca502c`).
+   Recognition of policy bytes is not operational approval. Ordinary and native operational
    decision barriers must both remain installed.
 5. Give each service a nologin OS identity, its own exclusive credential
    group and a mode-0700 state directory. Keep both socket files root-owned,
@@ -80,7 +91,7 @@ No B3/B4 authority follows from W4B or W4C acceptance.
    HBA and cross-identity file denials. As root run
    `check-consolidated --socket-gid GID --runtime-user mrml-runner
    --unauthorized-user OUTSIDER` with the administrator module. Require
-   the 0037 policy, scope, catalog, barrier, hold and disabled-state checks
+   the 0040 successor policy, scope, catalog, barrier, hold and disabled-state checks
    and both sets of installation, socket and effective access checks.
    Verify PycURL's one-second mutation
    and 1.5-second read caps in W4. If they cannot support safe operation,
@@ -142,7 +153,9 @@ COMMIT;
    `status`. Propose a full dependent CLOSE with
    `propose ACCOUNT CLOSE BUY --deal DEAL` after SELL OPEN, or SELL after
    BUY OPEN. Repeat independent `present` and `approve` for CLOSE and
-   inspect the exact DELETE v1 payload, predecessor and expiry. Execute the
+   inspect the exact POST v1 payload with `_method: DELETE`, predecessor and
+   expiry; stop if the physical method is native DELETE or the header is absent.
+   Execute the
    new intent and reconcile the exact CLOSE attempt. Require terminal
    replay plus independently collected complete flat positions and orders.
 
