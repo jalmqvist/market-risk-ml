@@ -1,6 +1,18 @@
-# MRML Roadmap (v0.16, actual demo experiment checkpoint 2026-12-15)
+# MRML Roadmap (v0.17, RC1 empirical acceptance 2026-12-17)
 
-> **Current experiment checkpoint (2026-12-15).** A fresh isolated 0039
+> **Current acceptance (2026-12-17).** PR #76 implementation
+> `c979425a3f489419d2bcdf9d44b14f2a4f044429`, migration 0040 and reviewed empirical policy v0.1.1
+> passed 1,776 tests with PostgreSQL enabled (7 MPML-dependent skips) and 33/33
+> consolidated deployment checks on komplett. A separately authorized
+> actual demo SELL OPEN and full BUY CLOSE both returned acknowledged,
+> expected and durably committed results. Independent receipt evidence
+> established ACCEPTED/CLOSED/SUCCESS, FULLY_CLOSED, zero positions and zero
+> working orders; read-only terminal replay returned expected with no
+> recovery pending. Both slots remain consumed and execution is disabled.
+> W4 is accepted; W5 packages this bounded proof of concept.
+> [Final acceptance](audit/MRML_W4D_B4_4_ACTUAL_LIFECYCLE_ACCEPTANCE_20261217.md).
+>
+> **Historical experiment checkpoint (2026-12-15).** A fresh isolated 0039
 > deployment on the same IG demo account passed 33/33 consolidated checks.
 > Actual B3 OPEN succeeded: 0.10 EUR/USD Mini SELL, HTTP 200, independent
 > attribution and `expected` reconciliation with committed hold resolution.
@@ -42,7 +54,7 @@
 > [Deployment acceptance](audit/MRML_W4B_DEPLOYMENT_ACCEPTANCE_20261212.md) ·
 > [Broker acceptance](audit/MRML_W4C_BROKER_ACCEPTANCE_20261214.md).
 
-## rc1 implementation focus (decision 2026-12-10; checkpoint 2026-12-15)
+## rc1 implementation focus (decision 2026-12-10; acceptance 2026-12-17)
 
 The release contract is unchanged: one configured IG demo SEK CFD account,
 EUR/USD Mini, one exact 0.10-contract market OPEN with the reviewed ordinary
@@ -53,11 +65,10 @@ framework is a prerequisite. See the [rc1 lifecycle contract](architecture/MRML_
 
 ### Current position and scope reset
 
-W1–W3 implementation, W4A/W4B maintainer deployment and W4C read-only
-broker acceptance are complete. Actual B3 OPEN has now been independently
-reconciled in the isolated experiment. B4 returned HTTP 400; the remaining
-empirical gate is a complete actual lifecycle, not missing general platform
-foundations. Preserve the existing architecture and safety invariants. The cost of duplicated Python/SQL decoding, role provisioning,
+W1–W4 are complete, including the actual protected demo lifecycle under the
+successor CLOSE contract. W5 is limited to release artifacts, instructions,
+sanitized evidence and explicit limitations; no further general platform
+implementation or empirical broker experiment is required for this release. Preserve the existing architecture and safety invariants. The cost of duplicated Python/SQL decoding, role provisioning,
 migrations and differential verification must not turn rc1 into an open-ended
 production assurance programme. Retain the protected authority boundary
 and F18 fix; replace exhaustive F34 representation equivalence with the
@@ -72,7 +83,7 @@ Do not start another general predicate-hardening phase.
 | W1 — Finish PR #65 | Native-backed atomic OPEN result, exact source-linked journal projection, successor transition and hold resolution; connected synthetic OPEN and bounded adversarial acceptance | Complete |
 | W2 — Connected CLOSE | Fresh exact attributed residual, separate approval/consumption, one-shot full CLOSE, independent final flat reconciliation; complete synthetic lifecycle and abnormal/uncertain refusal tests | Complete |
 | W3 — Actual demo adapter and minimal terminal workflow | Fixed demo transport and same-session safeguards, bounded mutation I/O, separate finalizer, minimal operator commands and abnormal runbook; offline review and CI | Complete |
-| W4 — Consolidated deployment and B3/B4 | W4A/W4B/W4C and original B3 recovery accepted; isolated actual B3 demonstrated; B4 HTTP 400, unresolved hold, manual closure; complete actual lifecycle outstanding | In progress |
+| W4 — Consolidated deployment and B3/B4 | 0040 exact catalog, 33/33 deployment checks, protected actual OPEN/full CLOSE and final flat evidence with terminal replay | Complete |
 | W5 — Package rc1 | Versioned artifacts, instructions/configuration, sanitized acceptance evidence and explicit limitations | Pending |
 
 W1 completed in merged PR #65 at `3db5d5ccc5229bfc60d2e3559f60cfafa165ff36`.
@@ -109,40 +120,24 @@ are accepted; no new execution authority was created. See the
 The historical exception is unconfirmed; the documented IG session
 contract discrepancy was reproduced offline and corrected.
 
-### Remaining work after the actual demo experiment
+### W4 closeout and W5
 
 | Checkpoint | Exit criterion | Status |
 | --- | --- | --- |
-| W4D — Preserve and restore | Verify disabled execution; retain experimental journal, hold, markers, database/configuration/state backups and manual closure evidence; restore and verify original accepted deployment | Pending |
-| W4D — Bounded CLOSE diagnosis | D1 confirmed that installed PycURL/libcurl transmit the exact native DELETE JSON body; add bounded, sanitized HTTP error diagnostics while retaining native DELETE. The historical HTTP 400 cause remains unidentified. | Diagnostics-only correction B4.1; no transport conclusion |
-| W4D — Complete actual B3/B4 lifecycle | Separately reviewed deployment/account route, fresh authorization, exact OPEN then independently approved full CLOSE, native final flat evidence and terminal replay | Blocked by CLOSE interoperability investigation and deployment feasibility |
-| W5 — rc1 packaging | Versioned artifacts, sanitized evidence, operational instructions and explicit limitations | Pending actual lifecycle acceptance |
+| W4D — Preserve historical experiments | Prior experimental databases/volumes and state retained; no reset of holds or consumed slots | Preserved; retain private evidence and backups |
+| W4D — CLOSE diagnosis and correction | Standalone demo POST override interoperability, versioned policy and migration 0040; preserve historical DELETE interpretation | Complete; original HTTP 400 reason unknown |
+| W4D — Complete actual B3/B4 lifecycle | Separately approved actual OPEN and full CLOSE; exact final flat evidence, committed holds and read-only terminal replay | Accepted |
+| W5 — rc1 packaging | Versioned artifacts, sanitized evidence, operational instructions and explicit limitations | In progress |
 
-The same-account fresh-installation experiment was explicitly accepted after
-only one demo account was found available. It is not a successor admission
-in the original journal or approval of general same-account multiplicity.
-Preserve both the original spent scope and the experimental consumed slots.
-The earlier 1–2 focused days estimate is not a current completion estimate:
-CLOSE diagnosis and subsequent experimental feasibility remain unresolved.
-Do not schedule another connected experiment merely to obtain an error body.
-
-The remaining investigation is concentrated on actual IG CLOSE REST
-interoperability and diagnostic evidence. The HTTP 400 rejection reason is
-unknown; neither a native DELETE-body defect nor a need for method override
-has been established. If a correction is later approved, bind the exact
-changed transport to the independently approved frozen wire, not an automatic
-fallback. No policy relaxation, general hardening programme, new migration
-or PR is authorized by this documentation checkpoint. A later change must
-be justified by concrete evidence and separately agreed. Keep the existing
-one-shot dispatch, independent approval and uncertainty containment.
-No retry, renewal, blind CLOSE or fabricated terminal result. Manual broker
-closure is not MRML terminal acceptance.
-
-W4D-B4.1 is a narrowly scoped diagnostics-only correction. It reports a
-sanitized IG error code, when conservatively available, after the existing
-HTTP outcome is durably recorded. It does not identify the historical CLOSE
-rejection or change the blocked B4/rc1 acceptance gates. See the
-[B4.1 implementation record](audit/MRML_W4D_B4_1_IG_MUTATION_ERROR_DIAGNOSTICS_20261215.md).
+The same-account fresh-installation experiment was explicitly accepted
+because one demo account was available; it is not successor admission in
+an earlier journal or general support for repeated same-account lifecycles.
+No consumed slot was reset. The earlier HTTP 400 cause remains unknown.
+The [B4.1 diagnostics](audit/MRML_W4D_B4_1_IG_MUTATION_ERROR_DIAGNOSTICS_20261215.md)
+and [B4.3 investigation](audit/MRML_W4D_B4_3_IG_CLOSE_METHOD_OVERRIDE_20261215.md)
+remain historical evidence. POST override is a distinct, approved successor
+wire, not automatic fallback. Historical unknown outcomes are not reclassified.
+No retry, renewal, blind CLOSE or fabricated terminal result is permitted.
 
 Historical context: the December 8 deployed 0019 checkpoint and December 10
 scope-reset planning are retained in the dated audit records and Git history.

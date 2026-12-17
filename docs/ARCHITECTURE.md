@@ -1,4 +1,4 @@
-# MRML Architecture (v0.5 platform-first, status updated 2026-12-07)
+# MRML Architecture (v0.5 platform-first, acceptance updated 2026-12-17)
 
 This document describes the current IG demo platform-first architecture.
 [The roadmap](ROADMAP.md) governs delivery status and acceptance; the
@@ -44,7 +44,15 @@ evaluation objectives, not prerequisites for a manual demo lifecycle.
 
 ## 3. Operational stages and clocks
 
-**Current — read-only IG demo and parked authority.** The offline journal,
+**Current — accepted bounded protected demo lifecycle.** On 2026-12-17,
+revision `c979425a` at migration 0040 produced the separately approved actual
+OPEN and full CLOSE, with native terminal flat evidence and read-only replay.
+The successor v0.1.1 CLOSE contract is POST version 1 with `_method: DELETE`;
+legacy DELETE remains interpretable for historical evidence, not new actual
+issuance. Actual execution was disabled at acceptance. Ordinary operational
+admission and live execution remain barred. See the [final acceptance](audit/MRML_W4D_B4_4_ACTUAL_LIFECYCLE_ACCEPTANCE_20261217.md).
+
+**Historical — read-only IG demo and parked authority (2026-12-07).** The offline journal,
 account gate and reconciliation record immutable evidence. Protected
 exact-action approval issuance and owner-only reservations keep approval
 and consumption separate. The protected acquisition API records evidence

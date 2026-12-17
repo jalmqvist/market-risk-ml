@@ -7,6 +7,15 @@ or acceptance of a broker mutation. Existing operational barriers remain
 effective. The [atomic admission contract](MRML_ATOMIC_ADMISSION_CONTRACT.md)
 continues to govern protected identity, transactions and recovery.
 
+**Acceptance update (2026-12-17).** The bounded release evidence below was
+demonstrated at migration 0040 with separately approved v0.1.1 policy.
+CLOSE is POST version 1 with `_method: DELETE`, bound into the exact approved
+wire. The earlier native DELETE is retained only for historical interpretation
+of the old actual-demo contract. Both attempts acknowledged and independently
+reconciled as expected; native inventory was flat and terminal replay
+succeeded. Actual execution was disabled; no general operational scope is
+expanded. See the [final acceptance](../audit/MRML_W4D_B4_4_ACTUAL_LIFECYCLE_ACCEPTANCE_20261217.md).
+
 ## 1. Release scope (frozen)
 
 The first pre-release demonstrates the smallest trustworthy vertical

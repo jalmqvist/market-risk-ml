@@ -1,6 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.1.0rc1 - 2026-12-17
+
+- Verified the standalone, manually authorized IG demo EUR/USD Mini 0.10
+  OPEN and exact dependent full CLOSE, with independent native confirmation,
+  final zero positions/working orders, committed holds and terminal replay.
+- Versioned the reviewed policy: v0.1.1 uses POST v1 with `_method: DELETE`;
+  migration 0040 preserves historical evidence and restricts new actual-demo
+  issuance and dispatch to the successor.
+- Consolidated protected admission and reconciliation services, independent
+  issuer, one-shot dispatch fences, exact PostgreSQL catalog, bounded read
+  budgets and durable uncertainty handling.
+- Maintainer evidence: 1,776 tests with PostgreSQL enabled passed; seven external MPML
+  skips; 33/33 deployment checks; actual execution disabled at acceptance.
+- Scope remains a single manually approved demo lifecycle. No live trading,
+  automatic strategy execution, repeated use of consumed slots, partial
+  closes, general portfolio or MPML/MSML execution integration is supported.
+  [Acceptance report](audit/MRML_W4D_B4_4_ACTUAL_LIFECYCLE_ACCEPTANCE_20261217.md).
+
+### Earlier scaffold development
 
 -   Synchronized README, roadmap and architecture with the verified
     status: real git-verified runtime tests 5 passed / 1 xfailed, binding

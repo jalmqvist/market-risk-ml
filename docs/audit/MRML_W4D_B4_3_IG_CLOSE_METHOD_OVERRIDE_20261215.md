@@ -60,3 +60,12 @@ This record does not assert completion of migration, integration, or catalog
 verification. The RC1 release gate remains an independently authorized actual
 OPEN and full CLOSE, terminal reconciliation and independently verified flat
 inventory.
+
+## Completion update, 2026-12-17
+
+PR #76 completed protected v0.1.1 integration, migration 0040, catalog and
+packaging verification. The maintainer's full disposable PostgreSQL suite
+passed (1,776 passed, 7 skipped). The subsequent isolated actual protected
+OPEN/full CLOSE was accepted. See the [final acceptance](MRML_W4D_B4_4_ACTUAL_LIFECYCLE_ACCEPTANCE_20261217.md).
+The historical HTTP 400 cause remains unknown; the successful wire contract
+is not a finding about the original rejection's root cause.

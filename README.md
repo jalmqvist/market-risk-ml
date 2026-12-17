@@ -9,35 +9,30 @@ and one separately approved full CLOSE, with independent readback through a
 minimal terminal workflow. Recommendation-driven operation and forward
 testing follow the platform acceptance.
 
-**Status (2026-12-07).** Read-only IG demo ingestion and PostgreSQL readback
-are verified. B0–B2 provide the journal, account gate and reconciliation
-foundation. The maintainer accepted `0019_protected_recovery` on
-`komplett/mrml`. The protected diagnostic service login is enabled; its function-owner role
-remains NOLOGIN. Both operational
-decision barriers, all seven empirical blockers and the production clock-quality
-refusal remain active. Operational admission and broker dispatch remain
-disabled. **Zero IG orders have been opened or closed through MRML.**
-3C.3A provides the diagnostic Unix socket service architecture and offline
-acceptance tooling. Local deployment and offline acceptance (3C.3B) are accepted on `komplett`.
-Both units are stopped. Diagnostic health and the restricted diagnostic intent
-are accepted. PR #59 upgrade and protected failure diagnostics are accepted. After a
-username-only credential correction, the third authorized acquisition and
-independent readback verified one committed native evidence record. L2A/L2B
-local and broker timing investigations are complete; production clock quality
-remains unset and all seven empirical blockers remain active. Operational
-execution is not authorized. The [rc1 lifecycle contract](docs/architecture/MRML_RC1_DEMO_LIFECYCLE_CONTRACT.md)
-freezes the first release scope and prioritizes protected reconciliation,
-minimal one-shot dispatch and a separately reviewed empirical demo protocol.
-[3C.3C checkpoint](docs/audit/MRML_E2C_2C3C3C_AUTHENTICATED_ACQUISITION_ACCEPTANCE.md)
-[Protected service audit](docs/audit/MRML_E2C_2C3C3A_PROTECTED_SERVICE_DEPLOYMENT.md) ·
-[3C.3B deployment acceptance](docs/audit/MRML_E2C_2C3C3B_DEPLOYMENT_ACCEPTANCE.md)
+**RC1 acceptance (2026-12-17).** The bounded protected IG demo lifecycle
+has been demonstrated on PostgreSQL 16 at migration
+`0040_empirical_close_override`. A separately approved 0.10-contract
+EUR/USD Mini SELL OPEN and full BUY CLOSE were acknowledged and independently
+reconciled, with exactly two dispatch attempts, committed holds, and complete
+final flat inventory. The CLOSE uses POST version 1 with `_method: DELETE`
+under the separately approved v0.1.1 empirical policy. The final deployed
+implementation was PR #76 merge `c979425a3f489419d2bcdf9d44b14f2a4f044429`.
+The full disposable PostgreSQL regression completed with 1,776 passed and
+7 MPML-dependent skips; consolidated workstation deployment passed 33/33 checks.
+Execution was disabled at the end of the experiment.
 
-The v0.1 target remains one operator-authorized demo OPEN and one separately
-approved full CLOSE for EUR/USD Mini `CS.D.EURUSD.CEEM.IP`, with independent
-readback, durable reconciliation and safe restart behavior.
-[0019 deployment acceptance](docs/audit/MRML_E2C_2C3C2_PROTECTED_RECOVERY.md#maintainer-deployment-acceptance-2026-12-07) ·
-[Pre-release readiness](docs/audit/MRML_IG_DEMO_PRERELEASE_READINESS_20261128.md#e2c-2c3c3a-implementation-checkpoint) ·
-[Mini ticket evidence](docs/audit/MRML_B2_S4C3B_EURUSD_MINI_TICKET_EVIDENCE.md)
+**Scope:** this is a single-operator, single-account demo platform proof of
+concept, not live trading or a general trading system. One protected OPEN
+and its dependent full CLOSE are supported within an independently reviewed
+scope. No automatic retries, replacement orders, repeated lifecycles on a
+spent scope, automated strategies, or live endpoints are authorized.
+Historical failed experiments and their unresolved evidence remain preserved.
+Ordinary operational execution remains barred; MPML/MSML integration and
+forward-testing are subsequent work.
+
+[RC1 actual lifecycle acceptance](docs/audit/MRML_W4D_B4_4_ACTUAL_LIFECYCLE_ACCEPTANCE_20261217.md) ·
+[RC1 lifecycle contract](docs/architecture/MRML_RC1_DEMO_LIFECYCLE_CONTRACT.md) ·
+[Protected operator runbook](docs/audit/MRML_W3B_OPERATOR_RUNBOOK.md)
 
 [Roadmap](docs/ROADMAP.md) · [Current architecture](docs/ARCHITECTURE.md) ·
 [B2-S3 account-gate audit](docs/audit/MRML_B2_S3_ACCOUNT_GATE_RECOVERY.md)
@@ -63,8 +58,9 @@ Review `.env` without committing or displaying credentials. Set
 operations. The application settings still contain historical OANDA
 practice-mode and MPML runner configuration; they are not prerequisites
 for the standalone IG demo read-only diagnostics. For IG operations use
-`MRML_IG_ENVIRONMENT=demo` with protected IG credentials. No live IG
-account, broker write or automatic strategy execution is supported.
+`MRML_IG_ENVIRONMENT=demo` with protected IG credentials. No live IG account or automatic strategy execution is supported.
+Broker mutation is restricted to the independently approved protected demo
+lifecycle; an ordinary local installation or `.env` does not enable it.
 The historical `DailyRunner` has its own `MRML_PAIR_UNIVERSE`,
 `MRML_PAIR_COMPOSITIONS`, risk and fixed-boundary settings; see the
 [archived integration record](docs/ROADMAP.md#existing-mpml-integration--implementation-record-2026-11-10)
@@ -107,8 +103,9 @@ docker compose down
 
 The Compose service runs PostgreSQL 16 with a named persistent volume and
 readiness healthcheck. **Starting the container does not initialize an
-application database or apply Alembic.** The accepted `komplett/mrml` platform
-revision is `0019_protected_recovery`. The separate historical `komplett/mrml_a3_s3`
+application database or apply Alembic.** The historical `komplett/mrml` platform reached `0039_empirical_pretransport`;
+its spent scope is retained. The isolated RC1 acceptance deployment reached
+`0040_empirical_close_override` on a separate PostgreSQL cluster. The separate historical `komplett/mrml_a3_s3`
 database remains at `0004_ig_gap_revisit`. The `ryzzie/mrml` notebook remains at
 its accepted `0012_protected_acquisition` baseline. Its later upgrades are
 intentionally deferred.
@@ -312,10 +309,10 @@ availability before broader market-data ingestion.
 - B2-S1/S2/S3 broker ledger, replay and account-gate tests are offline
   evidence only; they do not enable writing orders.
 
-No credentialed probe should be run unnecessarily. Before the first demo
-mutation, the B2-S4 safety review must establish complete current exposure,
-dealing rules, risk/margin and operator authorization; B3 and B4 need
-separate explicit approvals.
+No credentialed probe should be run unnecessarily. Every authorized demo
+lifecycle requires fresh complete exposure, dealing rules, risk/margin and
+operator authorization; B3 and B4 require separate exact approvals. The
+accepted experiment does not authorize subsequent broker actions.
 
 ## A1-IG demo connectivity diagnostic
 
